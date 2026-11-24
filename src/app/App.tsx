@@ -24,9 +24,17 @@ import { stopReadAloud } from '../services/speech/readAloud.js'
 import { CollapsedSider } from '../components/sider/CollapsedSider.js'
 import { closeMobileSider } from '../components/sider/mobileSiderState.js'
 import { MobileSider, Sider } from '../components/sider/Sider.js'
+import { ExperimentPreview } from '../features/experiment/ExperimentPreview.js'
 import styles from './App.module.css'
 
-export const App = () => {
+export const App = () =>
+  new URLSearchParams(window.location.search).get('mode') === 'experiment' ? (
+    <ExperimentPreview />
+  ) : (
+    <ChatApp />
+  )
+
+const ChatApp = () => {
   const t = useTranslate()
   const isMobile = useIsMobile()
   const locale = useSettings((state) => state.locale)

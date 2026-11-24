@@ -26,3 +26,32 @@ export const experimentExamples = {
     response: { action: 'unsupported', message: '这节课可以实验两盏灯的串联和并联。' },
   },
 } as const satisfies Record<string, { request: ExperimentRequest; response: ExperimentResponse }>
+
+export type ExperimentExampleResponse = ExperimentResponse | { action: 'example_not_found' }
+
+const normalizeExample = (text: string) => text.replace(/[\s，。！？,.!?]/g, '')
+
+export const interpretExperimentExample = ({
+  text,
+  clarification,
+}: ExperimentRequest): ExperimentExampleResponse => {
+  const input = normalizeExample(text)
+  const { request, response } = experimentExamples.clarify
+
+  if (
+    clarification?.question === response.question &&
+    normalizeExample(clarification.originalText) === normalizeExample(request.text)
+  ) {
+    if (input === '希望') {
+      return experimentExamples.parallel.response
+    }
+    if (input === '不希望') {
+      return experimentExamples.series.response
+    }
+  }
+
+  const example = Object.values(experimentExamples).find(
+    ({ request }) => normalizeExample(request.text) === input
+  )
+  return example ? example.response : { action: 'example_not_found' }
+}

@@ -1,5 +1,6 @@
 import clsx from 'clsx'
 import { memo, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import type { ReactNode, RefObject, TextareaHTMLAttributes } from 'react'
 import {
   IconGlobeLanguageOutline14,
   IconPaperclipOutline16,
@@ -162,43 +163,27 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
       }}
     >
       <DraftAttachments items={attachments} onRetry={retryFile} onRemove={removeFile} />
-      <div className={styles.textareaWrapper}>
-        <textarea
-          ref={textareaRef}
-          className={clsx(styles.textarea, recording && isMobile && styles.textareaHidden)}
-          placeholder={t('chatInputPlaceholderChat')}
-          rows={2}
-          // 移动端不自动聚焦，避免一打开就弹出键盘
-          autoFocus={!isMobile}
-          disabled={importingHistory}
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          onMouseDown={(event) => {
-            // 首次点击时手动聚焦，避免 Safari 把整个页面滚到输入框位置。
-            if (isMobile && event.button === 0 && document.activeElement !== event.currentTarget) {
-              event.preventDefault()
-              event.currentTarget.focus({ preventScroll: true })
-            }
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault()
-              send()
-            }
-          }}
-          onPaste={(event) => {
-            const files = Array.from(event.clipboardData.files)
-            if (files.length > 0) {
-              event.preventDefault()
-              acceptFiles(files)
-            }
-          }}
-        />
+      <ChatTextarea
+        textareaRef={textareaRef}
+        isMobile={isMobile}
+        className={recording && isMobile ? styles.textareaHidden : undefined}
+        placeholder={t('chatInputPlaceholderChat')}
+        // 移动端不自动聚焦，避免一打开就弹出键盘
+        autoFocus={!isMobile}
+        disabled={importingHistory}
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        onSend={send}
+        onPaste={(event) => {
+          const files = Array.from(event.clipboardData.files)
+          if (files.length > 0) {
+            event.preventDefault()
+            acceptFiles(files)
+          }
+        }}
+      >
         {recording && isMobile ? <Spectrum getAnalyser={voice.getAnalyser} /> : null}
-        <div className={styles.mirror} aria-hidden>
-          {`${text}\n`}
-        </div>
-      </div>
+      </ChatTextarea>
       <div className={styles.functionRow}>
         {/* 深度思考 / 智能搜索开关，tooltip 在按钮上方 */}
         <div ref={togglesRef} className={styles.toggles}>
@@ -287,5 +272,106 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
       </div>
       {dragging ? <DragMask /> : null}
     </div>
+  )
+}
+
+const ChatTextarea = ({
+  textareaRef,
+  isMobile,
+  value,
+  onSend,
+  children,
+  className,
+  ...props
+}: TextareaHTMLAttributes<HTMLTextAreaElement> & {
+  textareaRef: RefObject<HTMLTextAreaElement>
+  isMobile: boolean
+  value: string
+  onSend: () => void
+  children?: ReactNode
+}) => (
+  <div className={styles.textareaWrapper}>
+    <textarea
+      {...props}
+      ref={textareaRef}
+      className={clsx(styles.textarea, className)}
+      rows={2}
+      value={value}
+      onMouseDown={(event) => {
+        // 首次点击时手动聚焦，避免 Safari 把整个页面滚到输入框位置。
+        if (isMobile && event.button === 0 && document.activeElement !== event.currentTarget) {
+          event.preventDefault()
+          event.currentTarget.focus({ preventScroll: true })
+        }
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+          event.preventDefault()
+          onSend()
+        }
+      }}
+    />
+    {children}
+    <div className={styles.mirror} aria-hidden>
+      {`${value}\n`}
+    </div>
+  </div>
+)
+
+export const ExperimentChatInput = ({
+  text,
+  onTextChange,
+  onSend,
+  answering,
+}: {
+  text: string
+  onTextChange: (text: string) => void
+  onSend: (text: string) => void
+  answering: boolean
+}) => {
+  const isMobile = useIsMobile()
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const input = text.trim()
+  const send = () => {
+    if (input) {
+      onSend(input)
+      if (isMobile) {
+        textareaRef.current?.blur()
+      } else {
+        textareaRef.current?.focus()
+      }
+    }
+  }
+
+  return (
+    <form
+      className={clsx(styles.wrapper, styles.home, styles.experiment)}
+      onSubmit={(event) => {
+        event.preventDefault()
+        send()
+      }}
+    >
+      <ChatTextarea
+        textareaRef={textareaRef}
+        isMobile={isMobile}
+        aria-label={answering ? '回答实验追问' : '描述想搭的电路'}
+        placeholder={answering ? '回答“希望”或“不希望”' : '描述想搭的电路'}
+        value={text}
+        onChange={(event) => onTextChange(event.target.value)}
+        onSend={send}
+      />
+      <div className={styles.functionRow}>
+        <div className={styles.right}>
+          <button
+            type="submit"
+            className={clsx(styles.sendButton, !input && styles.disabled)}
+            aria-label="发送实验输入"
+            disabled={!input}
+          >
+            <IconSendOutline16 />
+          </button>
+        </div>
+      </div>
+    </form>
   )
 }
