@@ -1,77 +1,30 @@
-# chat-demo
+# 一句话搭电路 · circuit-lab
 
-English | [简体中文](README.zh-CN.md)
+一个为初中物理《串联和并联》设计的个人项目，基于 [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo)。首版目标是让学生用中文描述接法，先预测，再操作两盏灯和一个总开关，最后用闭合通路解释观察到的现象。
 
-《一句话搭电路》团队入口：[系统架构与 A/B 开发分工](docs/系统架构与分工.md) · [第二台电脑接入与双人 AI 开发指南](docs/双人AI协作开发.md)。
+[系统架构、开发顺序与上线验收](docs/系统架构.md) · [聊天底座中文说明](README.zh-CN.md)
 
-A static chat demo powered by the DeepSeek API. No application backend is required: the browser connects directly to the configured API service.
+## 本地运行
 
-You can [try the app online](https://deepseek-ai.github.io/chat-demo/) or download the archive from [Releases](https://github.com/deepseek-ai/deepseek-chat-demo/releases), extract it, and double-click `index.html` to use it locally without installation or a build. Enter your API key in Settings before your first chat.
-
-## Getting started
-
-Install Node.js 22.12+ and pnpm, then run:
+使用与仓库 CI 一致的 Node.js 24 和 pnpm 12.6.0。首次在新电脑开发时，在 Git Bash 中执行以下命令。已有本地副本时，直接进入项目目录。
 
 ```sh
-git clone https://github.com/deepseek-ai/chat-demo.git
-cd chat-demo
-pnpm install
+git clone https://github.com/mirtabesy821-source/circuit-lab.git
+cd circuit-lab
+pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-Open http://localhost:8090.
-
-To build the static site:
+打开 [本地网页](http://localhost:8090)。每次完成一个可操作的功能就运行类型检查、代码检查，并在浏览器走一遍对应实验。
 
 ```sh
-pnpm build
+pnpm type
+pnpm lint
+NODE_ENV=production pnpm exec rspack build -c rspack.config.ts
 ```
 
-The output is written to `dist/`. Deploy it to a static web server or open `dist/index.html` directly. Opening the file directly requires browser support for storage on `file://` pages and an API service that permits their cross-origin requests.
+构建产物在 `dist/`。课堂版计划通过 CloudBase 云函数访问 DeepSeek，项目密钥配置在服务端。
 
-## Features
+## 许可证
 
-- Multiple conversations with automatic titles, renaming, and deletion; edit prompts, regenerate replies, and switch between message branches.
-- Streaming replies, deep thinking, smart search, link reading, and source citations; stop generation or continue eligible replies.
-- Upload, paste, or drag and drop attachments; use voice input and read replies aloud. A live audio spectrum appears in the first row of the input area while recording on mobile.
-- Markdown, syntax highlighting, KaTeX math, and Mermaid diagrams.
-- Simplified Chinese and English, light and dark themes, mobile layouts, location settings, and chat history import and export.
-
-## Data and storage
-
-Your API key and settings are stored in the browser's localStorage. Conversations and original attachments are stored in IndexedDB. Local data is isolated by browser profile and site origin. Sending messages, uploading attachments, and using speech features sends the relevant content to the configured API service.
-
-History import and export in Settings use ZIP archives. After confirmation and successful validation, importing replaces all local conversations and attachments. Exports include conversations and locally available original images, but exclude API keys, settings, and original non-image attachments. See the [history import/export documentation (Chinese)](src/services/chat/history/README.md) for the archive format and preservation details.
-
-Settings → Data → Delete all chats clears all local conversations, original attachments, and unsent drafts after confirmation. It stops ongoing replies and returns to a new chat. Your API key and settings are preserved; files already uploaded to the API service are not deleted.
-
-## Development
-
-| Command       | Description                  |
-| ------------- | ---------------------------- |
-| `pnpm dev`    | Start the development server |
-| `pnpm build`  | Build into `dist/`           |
-| `pnpm type`   | Run TypeScript type checks   |
-| `pnpm lint`   | Lint with oxlint             |
-| `pnpm format` | Format with oxfmt            |
-
-[rspack.config.ts](rspack.config.ts) uses `https://api.deepseek.com` by default. Use `createConfig({ apiOrigin, devServer })` to customize the API origin and development server proxy.
-
-Chat uses `deepseek-flash` by default through Anthropic-compatible Messages / Files APIs. Speech features use ASR / TTS endpoints. Requests include extensions for search, link reading, titles, and `latest_reminder`, so the configured service must support the corresponding capabilities. Supported attachment formats are determined by server-side validation.
-
-```text
-src/
-  app/                 Application layout, themes, and global styles
-  components/          Chat, settings, Markdown, and other UI components
-  i18n/                English and Chinese translations
-  services/
-    api/               API requests, SSE, and protocol types
-    chat/              Conversations, message branches, storage, and history import/export
-    markdown/          Markdown parsing, syntax highlighting, and diagrams
-    speech/            Audio recording and read-aloud playback
-  utils/               Shared utilities
-```
-
-## License
-
-[MIT](LICENSE). The build copies the license to `dist/LICENSE`; include it when distributing the app. Third-party dependencies are subject to their own licenses.
+项目使用 [MIT 许可证](LICENSE)。分发构建产物时请保留 `dist/LICENSE`。第三方依赖遵循各自的许可证。
