@@ -1,0 +1,28 @@
+import type { ExperimentRequest, ExperimentResponse } from './contract.js'
+
+export const experimentExamples = {
+  parallel: {
+    request: { text: '两盏灯并联，一个总开关控制' },
+    response: { action: 'open_experiment', circuit: 'two_lamps_parallel', switchPosition: 'main' },
+  },
+  series: {
+    request: { text: '两盏灯串联，一个总开关控制' },
+    response: { action: 'open_experiment', circuit: 'two_lamps_series', switchPosition: 'main' },
+  },
+  compare: {
+    request: { text: '两灯同时亮灭，所以一定是串联' },
+    response: {
+      action: 'compare_experiments',
+      circuits: ['two_lamps_series', 'two_lamps_parallel'],
+      switchPosition: 'main',
+    },
+  },
+  clarify: {
+    request: { text: '帮我搭两盏灯' },
+    response: { action: 'clarify', question: '断开一盏灯后，你希望另一盏继续亮吗？' },
+  },
+  unsupported: {
+    request: { text: '帮我接一个电动机' },
+    response: { action: 'unsupported', message: '这节课可以实验两盏灯的串联和并联。' },
+  },
+} as const satisfies Record<string, { request: ExperimentRequest; response: ExperimentResponse }>
