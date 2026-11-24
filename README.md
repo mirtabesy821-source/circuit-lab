@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-《一句话搭电路》团队入口：[第二台电脑接入与双人 AI 开发指南](docs/双人AI协作开发.md)。
+《一句话搭电路》团队入口：[系统架构与 A/B 开发分工](docs/系统架构与分工.md) · [第二台电脑接入与双人 AI 开发指南](docs/双人AI协作开发.md)。
 
 A static chat demo powered by the DeepSeek API. No application backend is required: the browser connects directly to the configured API service.
 
