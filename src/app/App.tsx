@@ -3,6 +3,7 @@ import { PartPalette } from '../features/experiment/PartPalette.js'
 import { getSessionCanvas } from '../features/experiment/sessionCanvas.js'
 import { useTranslate } from '../i18n/index.js'
 import { useSettings } from '../services/settings.js'
+import { useAccount } from '../services/account.js'
 import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
 import {
   bindChatPersistence,
@@ -17,6 +18,7 @@ import { MobileHeader } from '../components/session/MobileHeader.js'
 import { CanvasWorkspace } from '../components/session/CanvasWorkspace.js'
 import { OperationGuide } from '../components/session/OperationGuide.js'
 import { SettingsDialog } from '../components/settings/SettingsDialog.js'
+import { AccountDialog } from '../components/settings/AccountDialog.js'
 import { Toast } from '../components/base/Toast.js'
 import { showToast } from '../components/base/toastState.js'
 import { onUploadNotice } from '../services/attachments.js'
@@ -31,6 +33,7 @@ export const App = () => {
   const t = useTranslate()
   const [mode, setMode] = useState<'ai' | 'build'>('ai')
   const isMobile = useIsMobile()
+  const accountOpen = useAccount(state => state.open)
   const locale = useSettings((state) => state.locale)
   // 移动端侧边栏以独立抽屉管理开合状态
   const siderCollapsed = useSettings((state) => state.siderCollapsed) && !isMobile
@@ -102,7 +105,8 @@ export const App = () => {
 
   return (
     <>
-      <div ref={frameRef} className={styles.frame}>
+      <div ref={frameRef} className={styles.frame} {...(accountOpen ? { inert: '' } : {})}>
+        <AccountDialog />
         {isMobile ? <MobileSider /> : siderCollapsed ? null : <Sider />}
         <main className={styles.main}>
           {saveError ? (

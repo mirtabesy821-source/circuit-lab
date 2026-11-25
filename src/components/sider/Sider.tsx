@@ -8,6 +8,7 @@ import {
   NewChatIcon,
 } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
+import { openAccount, useAccount } from '../../services/account.js'
 import { groupSessions, type HistoryGrouping } from '../../services/chat/sessionGroups.js'
 import { newChat, removeSession, useChatStore } from '../../services/chat/store.js'
 import type { SessionSummary } from '../../services/chat/types.js'
@@ -23,6 +24,7 @@ import styles from './Sider.module.css'
 /** 展开的侧边栏：名称与收起按钮、开启新对话、按时间分组的会话列表、底部设置；移动端放在抽屉里，收起按钮关闭抽屉 */
 export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const t = useTranslate()
+  const email = useAccount((state) => state.session?.email)
   const sessions = useChatStore((state) => state.sessions)
   const activeId = useChatStore((state) => state.activeId)
   const [now, setNow] = useState(Date.now)
@@ -160,9 +162,14 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         </div>
       </div>
       <div className={styles.bottom}>
-        <button type="button" className={styles.account} disabled title={t('accountPending')}>
+        <button
+          type="button"
+          className={styles.account}
+          onClick={openAccount}
+          title={email || t('accountLogin')}
+        >
           <span className={styles.avatar} aria-hidden="true" />
-          {t('accountLogin')}
+          <span className={styles.accountName}>{email || t('accountLogin')}</span>
         </button>
         <IconButton
           size="m"

@@ -15,6 +15,7 @@ declare const styles: {
   readonly "historySearch": string;
   readonly "historyEmpty": string;
   readonly "account": string;
+  readonly "accountName": string;
   readonly "avatar": string;
   readonly "collapsed": string;
   readonly "collapsedGroup": string;

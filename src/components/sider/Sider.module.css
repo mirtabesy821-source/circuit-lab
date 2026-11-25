@@ -225,6 +225,7 @@
   color: var(--dsw-alias-label-secondary);
 }
 .avatar {
+  flex-shrink: 0;
   position: relative;
   overflow: hidden;
   width: 31px;
@@ -309,4 +310,9 @@
     height: auto;
     padding: 12px 0;
   }
+}
+.accountName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
