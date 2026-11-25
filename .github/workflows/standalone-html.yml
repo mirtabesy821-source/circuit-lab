@@ -1,0 +1,64 @@
+name: Refresh standalone HTML
+
+on:
+  push:
+    branches: [integrate/lesson-01]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: standalone-html
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: integrate/lesson-01
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 12.6.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Publish the same HTML to the development branch and the main download
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_branch=integrate/lesson-01
+          source_commit=$(git rev-parse HEAD)
+          html=循图问电.html
+          main_dir="$RUNNER_TEMP/html-main"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          commit_html() {
+            git -C "$1" add -- "$html"
+            if ! git -C "$1" diff --cached --quiet; then
+              git -C "$1" commit -m "更新循图问电 HTML (${source_commit:0:8})"
+            fi
+          }
+          commit_html .
+          git worktree add --detach "$main_dir" HEAD
+          for attempt in 1 2 3; do
+            git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main" "+refs/heads/$source_branch:refs/remotes/origin/$source_branch"
+            if [[ "$(git rev-parse "origin/$source_branch")" != "$source_commit" ]]; then
+              echo "开发分支已有新提交，由新版本的工作流发布。"
+              exit 0
+            fi
+            git -C "$main_dir" checkout --detach origin/main
+            cp -- "$html" "$main_dir/$html"
+            commit_html "$main_dir"
+            main_commit=$(git -C "$main_dir" rev-parse HEAD)
+            if git push --atomic origin "HEAD:refs/heads/$source_branch" "$main_commit:refs/heads/main"; then
+              exit 0
+            fi
+          done
+          exit 1
