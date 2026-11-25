@@ -15,7 +15,7 @@ import {
   type Workspace,
 } from './editorGraph.js'
 import { inspectCircuit } from './inspectCircuit.js'
-import { layoutTextbookCircuit } from './textbookLayout.js'
+import { compactCircuitLayout, layoutTextbookCircuit } from './textbookLayout.js'
 
 type CanvasState = {
   drawing?: { replyId: string; workspace: Workspace; uploadId?: string }
@@ -122,6 +122,9 @@ export function completeCanvasReply(
     let drawing = changed
     if (!graph.parts.length) {
       drawing = layoutTextbookCircuit(changed)
+      if (drawing === changed) {
+        drawing = compactCircuitLayout(changed)
+      }
       const short = inspectCircuit(drawing).findings.find(
         (f) => f.id.startsWith('switch-short:') || f.id.startsWith('short:')
       )

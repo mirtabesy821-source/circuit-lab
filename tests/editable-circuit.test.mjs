@@ -169,6 +169,28 @@ test('manual edits retain coordinates in the wide and upper parts of the drawing
   assert.equal(moved.parts[0].y, 22)
 })
 
+test('add and move edits support flipped and rotation=270 while rejecting invalid orientation', () => {
+  const added = applyEdits(emptyGraph(), [
+    { op: 'add', id: 'E1', kind: 'cell', x: 180, y: 120, flipped: true },
+    { op: 'add', id: 'A1', kind: 'ammeter', x: 70, y: 180, rotation: 270 },
+    { op: 'add', id: 'J1', kind: 'junction', x: 40, y: 80 },
+  ])
+  assert.equal(added.parts[0].flipped, true)
+  assert.equal(added.parts[1].rotation, 270)
+  const moved = applyEdits(added, [
+    { op: 'move', id: 'E1', x: 200, y: 120, flipped: false },
+    { op: 'move', id: 'A1', x: 100, y: 180, rotation: null },
+  ])
+  assert.equal(moved.parts[0].flipped, undefined)
+  assert.equal(moved.parts[1].rotation, undefined)
+  assert.throws(() =>
+    applyEdits(added, [{ op: 'add', id: 'E2', kind: 'cell', x: 120, y: 120, rotation: 90 }])
+  )
+  assert.throws(() =>
+    applyEdits(added, [{ op: 'move', id: 'J1', x: 60, y: 80, rotation: 270 }])
+  )
+})
+
 const seriesWithLamp = (kind, a = 'X.a', b = 'X.b') => assemble(
   [['cell', 'E'], [kind, 'X'], ['lamp', 'L']],
   [['E.a', a], [b, 'L.a'], ['L.b', 'E.b']]

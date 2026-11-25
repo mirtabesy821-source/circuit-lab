@@ -479,6 +479,8 @@ function Circuit({
                       ...p,
                       x: orig?.x ?? p.x,
                       y: orig?.y ?? p.y,
+                      rotation: orig ? orig.rotation : p.rotation,
+                      flipped: orig ? orig.flipped : p.flipped,
                       closed: orig?.closed ?? p.kind !== 'switch',
                       setting: orig?.setting,
                     }

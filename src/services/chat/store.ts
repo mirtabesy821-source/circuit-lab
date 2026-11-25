@@ -1096,7 +1096,11 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               (prepared.question.files.length > 0
                 ? '\n\n请结合本轮附件中的题目作答。题意清楚时，同一轮给出与题图一致的电路图和对这道题的文字分析；缺少决定接法的条件时，请说明要补充哪处。'
                 : '') +
-              '\n\n画布协议 editable-v1。以下是当前选中电路的数据快照：\n' +
+              '\n\n画布协议 editable-v1。' +
+              (graph.parts.length === 0
+                ? '（当前为空白画布：符合标准题型时优先使用 open_experiment 模板；用 edit_circuit 新建 2～3 行电路时 y 取 80～310，同行串联元件让互连端子朝内顺向摆放。）'
+                : '') +
+              '以下是当前选中电路的数据快照：\n' +
               snapshot,
           },
           prepared.prefix,

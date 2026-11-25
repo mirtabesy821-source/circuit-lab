@@ -1,8 +1,10 @@
-import { LEFT_RAIL, PIN, RIGHT_RAIL, rowY } from './board.js'
+import { LEFT_RAIL, PIN, RIGHT_RAIL, VIEW_WIDTH, rowY } from './board.js'
 import {
+  editablePosition,
   isSupply,
   labelsOnWires,
   newPiece,
+  pairKey,
   terminals,
   type CircuitGraph,
   type Piece,
@@ -11,6 +13,7 @@ import {
 
 type Net = { devices: Piece[]; junctions: Piece[] }
 type Step = { part: Piece; left: Net; right: Net; reversed: boolean }
+type ShuntVoltmeter = { meter: Piece; target: Piece }
 
 // A wire-connected net keeps its identity even when its drawing gains a bend or a bus tap.
 function readNets(graph: CircuitGraph) {
@@ -29,20 +32,14 @@ function readNets(graph: CircuitGraph) {
     const net: Net = { devices: [], junctions: [] }
     const queue = [pin]
     netAt[pin] = net
-    let degreeSum = 0
     for (const member of queue) {
       const adjacent = neighbors[member]
-      degreeSum += adjacent.length
       for (const other of adjacent) {
         if (!netAt[other]) {
           queue.push(other)
           netAt[other] = net
         }
       }
-    }
-    // A redundant loop of wire can itself be the subject of a fault question.
-    if (degreeSum / 2 !== queue.length - 1) {
-      return
     }
   }
   for (const p of graph.parts) {
@@ -153,6 +150,59 @@ function readRows(devices: Piece[], supply: Piece, netAt: Record<string, Net>) {
   return supplyRow.some((s) => s.part === supply && s.reversed) ? rows.map(reverseRow) : rows
 }
 
+function findShuntVoltmeters(devices: Piece[], netAt: Record<string, Net>): ShuntVoltmeter[] {
+  const paired: ShuntVoltmeter[] = []
+  const usedTargets = new Set<string>()
+  for (const v of devices) {
+    if (v.kind !== 'voltmeter') {
+      continue
+    }
+    const va = netAt[v.id + '.a']
+    const vb = netAt[v.id + '.b']
+    const candidates = devices.filter((d) => {
+      if (isSupply(d) || d.kind === 'switch' || d.kind === 'voltmeter') {
+        return false
+      }
+      const da = netAt[d.id + '.a']
+      const db = netAt[d.id + '.b']
+      return (da === va && db === vb) || (da === vb && db === va)
+    })
+    if (candidates.length === 1 && !usedTargets.has(candidates[0].id)) {
+      usedTargets.add(candidates[0].id)
+      paired.push({ meter: v, target: candidates[0] })
+    }
+  }
+  return paired
+}
+
+function stripShunts(
+  devices: Piece[],
+  netAt: Record<string, Net>,
+  shunts: ShuntVoltmeter[]
+): { coreDevices: Piece[]; coreNetAt: Record<string, Net> } {
+  const meterSet = new Set(shunts.map((s) => s.meter))
+  const coreDevices = devices.filter((d) => !meterSet.has(d))
+  const cloned = new Map<Net, Net>()
+  for (const net of new Set(Object.values(netAt))) {
+    cloned.set(net, {
+      devices: net.devices.filter((d) => !meterSet.has(d)),
+      junctions: net.junctions,
+    })
+  }
+  const coreNetAt: Record<string, Net> = Object.create(null)
+  for (const [pin, net] of Object.entries(netAt)) {
+    const partId = pin.slice(0, pin.indexOf('.'))
+    if (shunts.some((s) => s.meter.id === partId)) {
+      continue
+    }
+    const mapped = cloned.get(net)
+    if (mapped) {
+      coreNetAt[pin] = mapped
+    }
+  }
+  return { coreDevices, coreNetAt }
+}
+
 /** Arrange a new two-terminal series/parallel drawing without changing its electrical nets. */
 export function layoutTextbookCircuit(graph: CircuitGraph): CircuitGraph {
   if (graph.changes || graph.focus || graph.explanation) {
@@ -168,7 +218,21 @@ export function layoutTextbookCircuit(graph: CircuitGraph): CircuitGraph {
     return graph
   }
   const netAt = readNets(graph)
-  const rows = netAt && readRows(devices, supplies[0], netAt)
+  if (!netAt) {
+    return graph
+  }
+  let shuntVoltmeters = findShuntVoltmeters(devices, netAt)
+  let rows: Step[][] | undefined
+  if (shuntVoltmeters.length > 0) {
+    const { coreDevices, coreNetAt } = stripShunts(devices, netAt, shuntVoltmeters)
+    rows = readRows(coreDevices, supplies[0], coreNetAt)
+    if (!rows) {
+      shuntVoltmeters = []
+    }
+  }
+  if (!rows) {
+    rows = readRows(devices, supplies[0], netAt)
+  }
   if (!rows) {
     return graph
   }
@@ -194,7 +258,21 @@ export function layoutTextbookCircuit(graph: CircuitGraph): CircuitGraph {
     added.push(p)
     return p.id + '.a'
   }
-  const rowHeights = rows.map((_, i) => rowY(i))
+  const shuntedIds = new Set(shuntVoltmeters.map((s) => s.target.id))
+  const shuntedRows = new Set<number>()
+  rows.forEach((row, r) => {
+    if (row.some((step) => shuntedIds.has(step.part.id))) {
+      shuntedRows.add(r)
+    }
+  })
+  const rowHeights: number[] = []
+  for (let r = 0; r < rows.length; r++) {
+    if (r === 0) {
+      rowHeights.push(rowY(0) + (shuntedRows.has(0) ? 40 : 0))
+    } else {
+      rowHeights.push(rowHeights[r - 1] + 98 + (shuntedRows.has(r) ? 75 : 0))
+    }
+  }
   function rail(net: Net, x: number) {
     const original = [...net.junctions].sort((a, b) => a.y - b.y || a.x - b.x)
     const heights = [...rowHeights]
@@ -203,7 +281,9 @@ export function layoutTextbookCircuit(graph: CircuitGraph): CircuitGraph {
     for (let gap = 0; gap < rowHeights.length - 1; gap++) {
       const count = Math.floor((extra + gap) / (rowHeights.length - 1))
       for (let k = 1; k <= count; k++) {
-        heights.push(rowY(gap) + Math.round(((rowY(gap + 1) - rowY(gap)) * k) / (count + 1)))
+        heights.push(
+          rowHeights[gap] + Math.round(((rowHeights[gap + 1] - rowHeights[gap]) * k) / (count + 1))
+        )
       }
     }
     heights.sort((a, b) => a - b)
@@ -222,7 +302,7 @@ export function layoutTextbookCircuit(graph: CircuitGraph): CircuitGraph {
   const left = rail(rows[0][0].left, LEFT_RAIL)
   const right = rail(rows[0][rows[0].length - 1].right, LEFT_RAIL + railSpan)
   rows.forEach((row, r) => {
-    const y = rowY(r)
+    const y = rowHeights[r]
     // Align first loads across branches. Center the supply row independently.
     const slots = r === rows.length - 1 ? row.length : columns
     const firstX = LEFT_RAIL + (railSpan - spacing * (slots - 1)) / 2
@@ -244,6 +324,26 @@ export function layoutTextbookCircuit(graph: CircuitGraph): CircuitGraph {
     })
     wires.push([previous, right[y]])
   })
+  for (const { meter, target } of shuntVoltmeters) {
+    const placedTarget = moved[target.id]
+    if (!placedTarget) {
+      return graph
+    }
+    const targetLeftNet = netAt[target.id + (placedTarget.flipped ? '.b' : '.a')]
+    const vFlipped = netAt[meter.id + '.a'] !== targetLeftNet
+    moved[meter.id] = {
+      ...meter,
+      x: placedTarget.x,
+      y: placedTarget.y - 68,
+      rotation: undefined,
+      flipped: vFlipped || undefined,
+    }
+    const targetLeftPin = target.id + (placedTarget.flipped ? '.b' : '.a')
+    const targetRightPin = target.id + (placedTarget.flipped ? '.a' : '.b')
+    const vLeftPin = meter.id + (vFlipped ? '.b' : '.a')
+    const vRightPin = meter.id + (vFlipped ? '.a' : '.b')
+    wires.push([vLeftPin, targetLeftPin], [vRightPin, targetRightPin])
+  }
   if (graph.parts.length + added.length > 80 || wires.length > 180) {
     return graph
   }
@@ -269,4 +369,164 @@ export function layoutTextbookCircuit(graph: CircuitGraph): CircuitGraph {
     wires,
     ...(graph.currentLabels ? { currentLabels: labelsOnWires(graph.currentLabels, wires) } : {}),
   }
+}
+
+function pinAtSide(p: Piece, side: 'left' | 'right') {
+  if (side === 'left') {
+    return p.id + (p.flipped ? '.b' : '.a')
+  }
+  return p.id + (p.flipped ? '.a' : '.b')
+}
+
+function buildWireComponents(graph: CircuitGraph) {
+  const neighbors = new Map<string, string[]>()
+  for (const p of graph.parts) {
+    for (const pin of terminals(p)) {
+      neighbors.set(pin, [])
+    }
+  }
+  for (const [a, b] of graph.wires) {
+    neighbors.get(a)?.push(b)
+    neighbors.get(b)?.push(a)
+  }
+  const compAt = new Map<string, number>()
+  let comp = 0
+  for (const pin of neighbors.keys()) {
+    if (compAt.has(pin)) {
+      continue
+    }
+    const queue = [pin]
+    compAt.set(pin, comp)
+    for (const cur of queue) {
+      for (const next of neighbors.get(cur) ?? []) {
+        if (!compAt.has(next)) {
+          compAt.set(next, comp)
+          queue.push(next)
+        }
+      }
+    }
+    comp++
+  }
+  return compAt
+}
+
+/** Compact oversized vertical gaps and untangle flipped/narrow horizontal pairs on fallback layouts. */
+export function compactCircuitLayout(graph: CircuitGraph): CircuitGraph {
+  if (graph.changes || graph.focus || graph.explanation || graph.parts.length < 2) {
+    return graph
+  }
+  const nextParts = graph.parts.map((p) => ({ ...p }))
+
+  // Step A: Compress oversized vertical gaps while preserving intra-band relative y offsets.
+  const sortedByY = [...nextParts].sort((a, b) => a.y - b.y || a.x - b.x)
+  const bands: { anchorY: number; maxY: number; items: Piece[] }[] = []
+  for (const p of sortedByY) {
+    const last = bands.at(-1)
+    if (last && p.y - last.maxY <= 24) {
+      last.items.push(p)
+      last.maxY = Math.max(last.maxY, p.y)
+    } else {
+      bands.push({ anchorY: p.y, maxY: p.y, items: [p] })
+    }
+  }
+  const needsCompactY =
+    bands[0].anchorY > 140 ||
+    bands.some((b, i) => i > 0 && b.anchorY - bands[i - 1].anchorY > 145)
+  if (needsCompactY) {
+    let targetAnchor = Math.min(bands[0].anchorY, 90)
+    for (let i = 0; i < bands.length; i++) {
+      if (i > 0) {
+        const rawGap = bands[i].anchorY - bands[i - 1].anchorY
+        targetAnchor += Math.min(rawGap, 105)
+      }
+      const delta = targetAnchor - bands[i].anchorY
+      if (delta !== 0) {
+        for (const p of bands[i].items) {
+          p.y += delta
+        }
+      }
+    }
+  }
+
+  // Step B: Untangle adjacent horizontal two-terminal pairs and widen narrow 2-device rows.
+  const compAt = buildWireComponents(graph)
+  const directWires = new Set(graph.wires.map(([a, b]) => pairKey(a, b)))
+  const sameNet = (u: string, v: string) => compAt.has(u) && compAt.get(u) === compAt.get(v)
+
+  const devices = nextParts.filter((p) => p.kind !== 'junction').sort((a, b) => a.y - b.y || a.x - b.x)
+  const rows: { anchorY: number; items: Piece[] }[] = []
+  for (const p of devices) {
+    const row = rows.find((r) => Math.abs(p.y - r.anchorY) <= 16)
+    if (row) {
+      row.items.push(p)
+    } else {
+      rows.push({ anchorY: p.y, items: [p] })
+    }
+  }
+  for (const row of rows) {
+    row.items.sort((a, b) => a.x - b.x)
+    for (let i = 0; i + 1 < row.items.length; i++) {
+      const left = row.items[i]
+      const right = row.items[i + 1]
+      if (
+        left.rotation ||
+        right.rotation ||
+        terminals(left).length !== 2 ||
+        terminals(right).length !== 2
+      ) {
+        continue
+      }
+      const hasBetween = devices.some(
+        (other) =>
+          other !== left &&
+          other !== right &&
+          Math.abs(other.y - left.y) <= 28 &&
+          other.x > left.x &&
+          other.x < right.x
+      )
+      if (hasBetween) {
+        continue
+      }
+      const lOuter = pinAtSide(left, 'left')
+      const lInner = pinAtSide(left, 'right')
+      const rInner = pinAtSide(right, 'left')
+      const rOuter = pinAtSide(right, 'right')
+      if (directWires.has(pairKey(lOuter, rOuter)) && !sameNet(lInner, rInner)) {
+        const tmpX = left.x
+        left.x = right.x
+        right.x = tmpX
+        row.items[i] = right
+        row.items[i + 1] = left
+      } else if (directWires.has(pairKey(lOuter, rInner)) && !sameNet(lInner, rOuter)) {
+        left.flipped = !left.flipped || undefined
+      } else if (directWires.has(pairKey(lInner, rOuter)) && !sameNet(lOuter, rInner)) {
+        right.flipped = !right.flipped || undefined
+      }
+    }
+    if (row.items.length === 2) {
+      row.items.sort((a, b) => a.x - b.x)
+      const [first, second] = row.items
+      if (second.x - first.x < 140) {
+        const mid = Math.min(VIEW_WIDTH - 124, Math.max(124, Math.round((first.x + second.x) / 2)))
+        first.x = mid - 76
+        second.x = mid + 76
+      }
+    }
+  }
+
+  for (const p of nextParts) {
+    const clamped = editablePosition(p, p.kind, p.rotation)
+    p.x = clamped.x
+    p.y = clamped.y
+  }
+  const unchanged = graph.parts.every((orig, i) => {
+    const cur = nextParts[i]
+    return (
+      cur.x === orig.x &&
+      cur.y === orig.y &&
+      cur.rotation === orig.rotation &&
+      Boolean(cur.flipped) === Boolean(orig.flipped)
+    )
+  })
+  return unchanged ? graph : { ...graph, parts: nextParts }
 }

@@ -139,10 +139,10 @@ export function editGraph(workspace: Workspace, index: number, graph: CircuitGra
   }
 }
 export type Edit =
-  | { op: 'add'; kind: Kind; id: string; x: number; y: number }
+  | { op: 'add'; kind: Kind; id: string; x: number; y: number; rotation?: 270; flipped?: boolean }
   | { op: 'remove'; id: string }
   | { op: 'connect' | 'disconnect'; from: string; to: string }
-  | { op: 'move'; id: string; x: number; y: number }
+  | { op: 'move'; id: string; x: number; y: number; rotation?: 270 | null; flipped?: boolean }
   | { op: 'set'; id: string; closed: boolean }
   | { op: 'adjust'; id: string; value: number }
 
@@ -195,7 +195,20 @@ export function applyEdits(original: CircuitGraph, edits: Edit[]): CircuitGraph 
         if (!Number.isFinite(edit.x) || !Number.isFinite(edit.y)) {
           throw new Error('元件位置无效')
         }
-        parts = [...parts, newPiece(edit.kind, edit.id, editablePosition(edit, edit.kind))]
+        if (edit.rotation !== undefined && (edit.rotation !== 270 || edit.kind === 'junction')) {
+          throw new Error('元件旋转角度无效')
+        }
+        if (edit.flipped !== undefined && typeof edit.flipped !== 'boolean') {
+          throw new Error('元件翻转标记无效')
+        }
+        parts = [
+          ...parts,
+          {
+            ...newPiece(edit.kind, edit.id, editablePosition(edit, edit.kind, edit.rotation)),
+            ...(edit.rotation ? { rotation: 270 as const } : {}),
+            ...(edit.flipped ? { flipped: true } : {}),
+          },
+        ]
         break
       }
       case 'connect':
@@ -238,8 +251,28 @@ export function applyEdits(original: CircuitGraph, edits: Edit[]): CircuitGraph 
           if (!Number.isFinite(edit.x) || !Number.isFinite(edit.y)) {
             throw new Error('元件位置无效')
           }
+          if (
+            edit.rotation !== undefined &&
+            edit.rotation !== null &&
+            (edit.rotation !== 270 || part.kind === 'junction')
+          ) {
+            throw new Error('元件旋转角度无效')
+          }
+          if (edit.flipped !== undefined && typeof edit.flipped !== 'boolean') {
+            throw new Error('元件翻转标记无效')
+          }
+          const nextRotation = edit.rotation === null ? undefined : (edit.rotation ?? part.rotation)
+          const nextFlipped =
+            edit.flipped === undefined ? part.flipped : edit.flipped || undefined
           parts = parts.map((p) =>
-            p === part ? { ...p, ...editablePosition(edit, p.kind, p.rotation) } : p
+            p === part
+              ? {
+                  ...p,
+                  ...editablePosition(edit, p.kind, nextRotation),
+                  rotation: nextRotation,
+                  flipped: nextFlipped,
+                }
+              : p
           )
         } else if (edit.op === 'adjust') {
           const control = adjustmentFor(part.kind)

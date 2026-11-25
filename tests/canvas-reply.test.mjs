@@ -196,3 +196,24 @@ test('an uploaded two-lamp problem keeps its answer and installs the requested a
     }
   }
 })
+
+test('a fresh AI fallback drawing with a rheostat and y=950 supply row gets compacted and untangled automatically', () => {
+  const command = {
+    action: 'edit_circuit',
+    edits: [
+      { op: 'add', kind: 'lamp', id: 'L1', x: 140, y: 85 },
+      { op: 'add', kind: 'rheostat', id: 'Rp', x: 300, y: 85 },
+      { op: 'add', kind: 'cell', id: 'E', x: 115, y: 950 },
+      { op: 'add', kind: 'switch', id: 'S', x: 215, y: 950 },
+      { op: 'connect', from: 'S.a', to: 'L1.a' },
+      { op: 'connect', from: 'L1.b', to: 'Rp.a' },
+      { op: 'connect', from: 'Rp.d', to: 'E.b' },
+      { op: 'connect', from: 'E.a', to: 'S.b' },
+    ],
+  }
+  const g = completeCanvasReply(makeReply(fence('circuit', command))).workspace.graphs[0]
+  const { E, S } = Object.fromEntries(g.parts.map((p) => [p.id, p]))
+  assert.ok(E.y < 360 && S.y < 360)
+  assert.ok(S.x < E.x)
+  assert.ok(E.x - S.x >= 140)
+})
