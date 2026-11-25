@@ -1,4 +1,5 @@
-import { teachingNames, portsFor, type TeachingKind } from './teachingParts.js'
+import { teachingNames, portsFor, RHEOSTAT_WIPER_Y, type TeachingKind } from './teachingParts.js'
+import ui from './Editor.module.css'
 
 const leads = <path d="M-38 0 H-17 M17 0 H38" />
 const mark = (value: string, x = 0, y = 5) => (
@@ -9,8 +10,8 @@ const mark = (value: string, x = 0, y = 5) => (
 const meterLetters = { ammeter: 'A', voltmeter: 'V', galvanometer: 'G', motor: 'M' }
 const resistor = (
   <>
-    <path d="M-38 0 H-17 M17 0 H38" />
-    <rect x="-17" y="-6" width="34" height="12" />
+    <path d="M-38 0 H-24 M24 0 H38" />
+    <rect x="-24" y="-6" width="48" height="12" />
   </>
 )
 
@@ -18,10 +19,14 @@ export function TeachingSymbol({
   kind,
   physical,
   closed,
+  connectedPins,
+  rotation,
 }: {
   kind: TeachingKind
   physical: boolean
   closed: boolean
+  connectedPins?: readonly boolean[]
+  rotation?: 270
 }) {
   if (physical) {
     if (kind === 'earth') {
@@ -31,16 +36,25 @@ export function TeachingSymbol({
     return (
       <g stroke="#485b70" strokeWidth="1.6">
         {ports.map(({ x, y }, i) => (
-          <path key={i} d={`M${x} ${y} H${x < 0 ? -24 : 24}`} />
+          <path key={i} d={`M${x} ${y} H${x < 0 ? -24 : 24} V${Math.max(y, -24)}`} />
         ))}
-        <rect x="-25" y="-25" width="50" height="48" rx="5" fill="#e2e8ee" />
+        <rect
+          x="-25"
+          y={kind === 'resistor' ? -11 : -25}
+          width="50"
+          height={kind === 'resistor' ? 22 : 48}
+          rx="5"
+          fill="#e2e8ee"
+        />
         {kind in meterLetters && kind !== 'motor' ? (
           <>
-            <path d="M-17 5 V-15 Q0 -21 17 -15 V5 Z" fill="#fdfbf1" />
-            <path d="M-13 -8 Q0 -15 13 -8 M-11 -8 l1 3 M0 -13 v4 M11 -8 l-1 3" />
-            {mark(meterLetters[kind as keyof typeof meterLetters], 0, 16)}
-            {mark('+', -29, -5)}
-            {mark('−', 29, -5)}
+            <g transform={rotation && 'rotate(90)'}>
+              <path d="M-17 5 V-15 Q0 -21 17 -15 V5 Z" fill="#fdfbf1" />
+              <path d="M-13 -8 Q0 -15 13 -8 M-11 -8 l1 3 M0 -13 v4 M11 -8 l-1 3" />
+              {mark(meterLetters[kind as keyof typeof meterLetters], 0, 16)}
+            </g>
+            <g transform={rotation && 'rotate(90 -29 -5)'}>{mark('+', -29, -5)}</g>
+            <g transform={rotation && 'rotate(90 29 -5)'}>{mark('−', 29, -5)}</g>
           </>
         ) : kind === 'rheostat' || kind === 'inductor' || kind === 'transformer' ? (
           <>
@@ -80,7 +94,7 @@ export function TeachingSymbol({
           )
         )}
         {ports.map(({ x, y }, i) => (
-          <circle key={i} cx={x < 0 ? -24 : 24} cy={y} r="2.6" fill="#fff" />
+          <circle key={i} cx={x < 0 ? -24 : 24} cy={Math.max(y, -24)} r="2.6" fill="#fff" />
         ))}
       </g>
     )
@@ -94,12 +108,28 @@ export function TeachingSymbol({
         <>
           {leads}
           <circle r="17" />
-          {mark(meterLetters[kind])}
+          <g transform={rotation && 'rotate(90)'}>
+            {kind === 'ammeter' || kind === 'voltmeter' ? (
+              <text
+                y="7"
+                textAnchor="middle"
+                fill="currentColor"
+                stroke="none"
+                fontFamily="Georgia, serif"
+                fontWeight="600"
+                fontSize="21"
+              >
+                {meterLetters[kind]}
+              </text>
+            ) : (
+              mark(meterLetters[kind])
+            )}
+          </g>
           {kind !== 'motor' && (
-            <>
-              {mark('+', -26, -5)}
-              {mark('−', 26, -5)}
-            </>
+            <g className={kind === 'galvanometer' ? undefined : ui.meterPolarity}>
+              <g transform={rotation && 'rotate(90 -26 -5)'}>{mark('+', -26, -5)}</g>
+              <g transform={rotation && 'rotate(90 26 -5)'}>{mark('−', 26, -5)}</g>
+            </g>
           )}
         </>
       )
@@ -120,13 +150,41 @@ export function TeachingSymbol({
           <path d="M-13 -23 l8 12 m-5 -2 l5 2 v-5 M-2 -23 l8 12 m-5 -2 l5 2 v-5" />
         </>
       )
-    case 'rheostat':
+    case 'rheostat': {
+      const [leftFixed, rightFixed, leftWiper, rightWiper] = connectedPins ?? []
+      const limiter = leftFixed !== rightFixed && leftWiper !== rightWiper
+      const leads = [
+        'M-38 0 H-24',
+        'M24 0 H38',
+        `M-38 ${RHEOSTAT_WIPER_Y} H0`,
+        `M0 ${RHEOSTAT_WIPER_Y} H38`,
+      ]
       return (
         <>
-          {resistor}
-          <path d="M-38 -24 H38 M0 -24 V-8 m-4 -5 l4 5 4 -5" />
+          {leads.map((d, i) => (
+            <path
+              key={d}
+              d={d}
+              className={limiter && !connectedPins?.[i] ? ui.symbolEditDetail : undefined}
+            />
+          ))}
+          <rect x="-24" y="-6" width="48" height="12" />
+          <path d={`M0 ${RHEOSTAT_WIPER_Y} V-14`} />
+          <path d="M-4 -16 L0 -6 L4 -16 Z" fill="currentColor" stroke="none" />
+          <text
+            x={limiter && leftWiper ? 9 : -9}
+            y="-12"
+            textAnchor="middle"
+            fill="currentColor"
+            stroke="none"
+            fontFamily="Georgia, serif"
+            fontSize="11"
+          >
+            P
+          </text>
         </>
       )
+    }
     case 'capacitor':
       return <path d="M-38 0 H-4 M4 0 H38 M-4 -14 V14 M4 -14 V14" />
     case 'inductor':

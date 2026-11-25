@@ -1,5 +1,5 @@
 import { VIEW_WIDTH, type Point } from './board.js'
-import { portsFor } from './teachingParts.js'
+import { portsFor, RHEOSTAT_WIPER_Y } from './teachingParts.js'
 import { terminals, type Piece, type Wire } from './editorGraph.js'
 
 type Segment = { a: Point; b: Point }
@@ -164,17 +164,24 @@ export function routeCircuit(parts: Piece[], wires: Wire[], height: number) {
   const pins = new Map<string, Point>(),
     boxes: Box[] = []
   for (const p of parts) {
+    const ports = portsFor(p.kind, p.rotation)
     for (const [i, pin] of terminals(p).entries()) {
-      const port = portsFor(p.kind)[i],
+      const port = ports[i],
         x = p.x + port.x,
         y = p.y + port.y
       pins.set(pin, { x, y })
       boxes.push({ left: x - 3, right: x + 3, top: y - 3, bottom: y + 3, pin })
     }
     if (p.kind !== 'junction') {
-      boxes.push({ left: p.x - 34, right: p.x + 34, top: p.y - 30, bottom: p.y + 24 })
+      const top = p.kind === 'rheostat' ? p.y + RHEOSTAT_WIPER_Y : p.y - 30
+      boxes.push({ left: p.x - 34, right: p.x + 34, top, bottom: p.y + 24 })
       const label = Math.max(27, Math.min(82, 5 * (p.name.length + p.id.length + 5)))
-      boxes.push({ left: p.x - label, right: p.x + label, top: p.y + 29, bottom: p.y + 45 })
+      if (p.rotation === 270) {
+        boxes.push({ left: p.x + 34, right: p.x + 34 + 2 * label, top: p.y - 9, bottom: p.y + 9 })
+      } else {
+        const labelTop = p.y + (p.kind === 'voltmeter' ? -46 : 29)
+        boxes.push({ left: p.x - label, right: p.x + label, top: labelTop, bottom: labelTop + 16 })
+      }
     }
   }
   function pinPoint(pin: string) {

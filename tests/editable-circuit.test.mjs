@@ -186,6 +186,70 @@ test('measurement diagrams distinguish an ammeter across a supply and never fabr
   )
 })
 
+test('textbook volt-ampere templates preserve meter polarity, branch geometry and editable wiring', () => {
+  for (const connection of ['external', 'internal']) {
+    const [g] = templateWorkspace({
+      action: 'open_experiment',
+      circuit: 'voltmeter_ammeter_resistance',
+      connection,
+    }).graphs
+    assert.match(g.title, connection === 'external' ? /外接/ : /内接/)
+    assert.equal(g.parts.find((p) => p.kind === 'switch').closed, false)
+    const net = (start) => {
+      const reached = new Set([start])
+      for (const pin of reached) {
+        for (const [a, b] of g.wires) {
+          if (a === pin) {
+            reached.add(b)
+          }
+          if (b === pin) {
+            reached.add(a)
+          }
+        }
+      }
+      return reached
+    }
+    assert.ok(net('E.a').has('A.a') && net('A.b').has('R.a'))
+    assert.ok(net('R.b').has('Rp.a') && net('R.b').has('V.b'))
+    assert.ok(net('Rp.d').has('S.b') && net('S.a').has('E.b'))
+    assert.equal(net('Rp.b').size, 1)
+    assert.equal(net('Rp.c').size, 1)
+    assert.equal(net('V.a').has('R.a'), connection === 'external')
+    assert.equal(net('V.a').has('A.a'), connection === 'internal')
+    const closed = applyEdits(g, [set('S', true)])
+    const checked = inspectCircuit(closed)
+    assert.deepEqual(checked.findings, [])
+    assert.equal(checked.live.size, 0)
+
+    const { A, E, R, Rp, S, V } = Object.fromEntries(g.parts.map((p) => [p.id, p]))
+    assert.ok(A.x < R.x && R.x < Rp.x && E.x < S.x)
+    assert.ok(V.y < R.y && R.y < A.y && A.y < E.y)
+    assert.equal(V.x, R.x)
+    assert.equal(R.y, Rp.y)
+    assert.equal(E.y, S.y)
+    const { routes, pins, crowded } = routeCircuit(g.parts, g.wires, E.y + 65)
+    assert.equal(pins.get('A.a').x, pins.get('A.b').x)
+    assert.ok(pins.get('A.a').y > pins.get('A.b').y)
+    assert.equal(pins.get('Rp.d').y, V.y)
+    const terminals = [...pins]
+    for (const [i, [pin, a]] of terminals.entries()) {
+      for (const [other, b] of terminals.slice(i + 1)) {
+        assert.ok(Math.hypot(a.x - b.x, a.y - b.y) >= 32, pin + ' too close to ' + other)
+      }
+    }
+    const branchPins = [...new Set(g.wires.flat())].filter(
+      (pin) => g.wires.filter((wire) => wire.includes(pin)).length >= 3
+    )
+    assert.deepEqual(branchPins.sort(), connection === 'external' ? ['J1.a', 'J2.a'] : ['J2.a', 'J3.a'])
+    assert.equal(crowded, false)
+    assert.ok(routes.every((route) => route.points.length === 2))
+    assertSeparate(routes, g.wires, pins)
+    const [from, to] = g.wires.find((wire) => wire.includes('V.b'))
+    const disconnected = applyEdits(g, [{ op: 'disconnect', from, to }])
+    assert.ok(inspectCircuit(disconnected).findings.some((finding) => finding.id === 'loose:V.b'))
+  }
+})
+
 test('a transformer has four unique ports, and an independent relay coil still needs both terminals', () => {
   const t = assemble(
     [

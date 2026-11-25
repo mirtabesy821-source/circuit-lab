@@ -73,6 +73,24 @@ test('decodes completed drawings and requests for clarification from canvas repl
   })
 })
 
+test('decodes both voltmeter–ammeter connections without silently discarding extra requirements', () => {
+  const draw = (connection, fields = {}) =>
+    parseCircuitBlock(
+      JSON.stringify({
+        action: 'open_experiment',
+        circuit: 'voltmeter_ammeter_resistance',
+        connection,
+        ...fields,
+      })
+    )
+  for (const connection of ['external', 'internal']) {
+    assert.equal(draw(connection).connection, connection)
+  }
+  assert.throws(() => draw('series'), TypeError)
+  assert.throws(() => draw(undefined), TypeError)
+  assert.throws(() => draw('external', { switchPosition: 'branches' }), TypeError)
+})
+
 test('resolves both answers to a pending clarification', () => {
   const clarification = {
     originalText: '帮我搭两盏灯。',

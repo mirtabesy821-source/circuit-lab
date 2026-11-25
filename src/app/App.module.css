@@ -15,27 +15,18 @@
 }
 
 .modeRail {
-  overflow-y: auto;
-  width: clamp(174px, 16vw, 232px);
+  display: flex;
+  align-items: center;
+  gap: 6px;
   flex: 0 0 auto;
-  box-sizing: border-box;
-  padding: 27px 18px;
-  border-left: 1px solid var(--dsw-alias-border-l1);
-  background: var(--dsw-alias-bg-base);
-}
-.modeLabel {
-  display: block;
-  margin-bottom: 20px;
-  color: var(--dsw-alias-label-primary);
-  font-size: 15px;
-  font-weight: 600;
+  margin-inline-start: auto;
 }
 .modePicker {
   position: relative;
 }
 .modeGlyph {
   position: absolute;
-  inset-inline-start: 13px;
+  inset-inline-start: 8px;
   top: 50%;
   transform: translateY(-50%);
   pointer-events: none;
@@ -45,7 +36,7 @@
 .modePicker::after {
   content: '';
   position: absolute;
-  right: 14px;
+  right: 9px;
   top: calc(50% - 4px);
   width: 6px;
   height: 6px;
@@ -55,50 +46,21 @@
   pointer-events: none;
 }
 .modePicker select {
-  width: 100%;
   height: 40px;
   appearance: none;
   border-radius: 10px;
   border: 1px solid var(--dsw-alias-border-l2);
   font: inherit;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-base);
-  padding: 0 31px 0 38px;
+  padding: 0 24px;
   cursor: pointer;
 }
-.modeHint {
-  margin: 12px 2px 0;
-  font-size: 13px;
-  color: var(--dsw-alias-label-secondary);
-  line-height: 1.65;
-}
-@media (max-width: 1079px) {
-  .modeRail {
-    display: flex;
-    gap: 5px;
-    overflow: visible;
-    position: absolute;
-    z-index: 24;
-    right: 12px;
-    top: 11px;
-    width: auto;
-    border: 0;
-    padding: 0;
-  }
-  .modePicker select {
-    height: 36px;
-  }
-  .modeHint {
-    display: none;
-  }
-  .modeLabel {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
+.loadingView > .modeRail {
+  position: absolute;
+  inset: 8px 12px auto auto;
+  z-index: 2;
 }
 
 .content {

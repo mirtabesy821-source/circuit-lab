@@ -1,6 +1,7 @@
 .circuit {
   --wire: var(--dsw-alias-label-primary);
   --live: #087a66;
+  --stage-height: max(240px, calc(100cqh - 150px));
   display: grid;
   gap: 12px;
   min-width: 0;
@@ -9,14 +10,22 @@
 .circuit + .circuit {
   margin-block-start: 32px;
 }
+.circuit:only-child {
+  flex: 1;
+  grid-template-rows: auto auto 1fr auto;
+}
+.circuit:only-child .viewport {
+  align-self: center;
+}
 body[data-ds-dark-theme] .circuit {
   --live: #61cdb6;
 }
 .heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 6px 16px;
 }
 .heading h3 {
   margin: 0;
@@ -25,16 +34,68 @@ body[data-ds-dark-theme] .circuit {
 }
 .viewport {
   min-width: 0;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
+  max-height: var(--stage-height);
+  overflow: auto;
 }
 .scene {
   display: block;
   width: 100%;
-  min-width: 720px;
   height: auto;
   user-select: none;
   font-family: inherit;
+}
+.viewBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.viewSwitch,
+.zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.viewSwitch {
+  padding: 3px;
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 9px;
+}
+.viewBar button {
+  border: 0;
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.viewSwitch button[aria-pressed='true'] {
+  color: var(--dsw-alias-bg-base);
+  background: var(--dsw-alias-label-primary);
+  font-weight: 600;
+}
+.zoom button {
+  padding-inline: 7px;
+}
+.zoom button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.viewBar button:hover:not(:disabled):not([aria-pressed='true']) {
+  color: var(--dsw-alias-brand-text);
+  background: var(--dsw-alias-bg-base);
+}
+@media (pointer: coarse) {
+  .viewBar button {
+    min-height: 40px;
+  }
+  .pinTarget {
+    r: 13px;
+  }
 }
 .viewTitle {
   font-size: 16px;
@@ -100,11 +161,22 @@ body[data-ds-dark-theme] .circuit {
 .partLabel {
   fill: var(--dsw-alias-label-secondary);
 }
+.partLabel[data-textbook='true'] {
+  fill: var(--wire);
+  font-family: Georgia, serif;
+  font-style: italic;
+}
+[data-measurement='true'] .part {
+  stroke-width: 1.6;
+}
 .blockLabel {
   font-weight: 600;
 }
 .polarity {
   font-size: 13px;
+}
+[data-measurement='true'] [data-part] .polarity {
+  opacity: var(--show-terminal-details, 0);
 }
 .note {
   margin: 0;

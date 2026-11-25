@@ -1,19 +1,9 @@
 .palette {
-  margin-top: 24px;
-  padding-top: 20px;
-  border-top: 1px solid var(--dsw-alias-border-l1);
-}
-.palette h2 {
-  margin: 0 0 12px;
-  font-size: 15px;
-  font-weight: 600;
-}
-.paletteToggle {
-  display: none;
+  position: relative;
 }
 .tiles {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
 .tiles button,
@@ -48,6 +38,33 @@
 .tiles button:active {
   cursor: grabbing;
 }
+.paletteToggle {
+  height: 40px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+.paletteToggle[aria-expanded='true'] {
+  border-color: var(--dsw-alias-brand-primary);
+}
+.tray {
+  position: absolute;
+  inset-block-start: calc(100% + 6px);
+  inset-inline-end: 0;
+  box-sizing: border-box;
+  width: min(264px, calc(100vw - 24px));
+  max-height: min(60dvh, 540px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  padding: 12px;
+  box-shadow: 0 5px 20px #14253422;
+}
+.tray[data-dragging='true'] {
+  opacity: 0;
+  pointer-events: none;
+}
 .tray summary {
   font-size: 13px;
   cursor: pointer;
@@ -80,7 +97,7 @@
 }
 .surface {
   position: relative;
-  min-width: 720px;
+  min-width: 0;
 }
 .surface[data-drop='true'] {
   outline: 2px dashed var(--dsw-alias-brand-primary);
@@ -100,6 +117,9 @@
 }
 .wire[data-live='true'] .line {
   stroke: var(--live);
+}
+[data-measurement='true'] .wire .line {
+  stroke-width: 1.6;
 }
 .wire:hover .line,
 .wire[data-chosen='true'] .line,
@@ -149,6 +169,26 @@
 .pin[aria-pressed='true'] .socket {
   fill: var(--dsw-alias-brand-primary);
   stroke-width: 3;
+}
+.component[data-chosen='true'],
+.component[data-joining='true'],
+.component:focus-within {
+  --show-terminal-details: 1;
+}
+@media (hover: hover) {
+  .component:hover {
+    --show-terminal-details: 1;
+  }
+}
+.symbolEditDetail,
+[data-measurement='true'] .meterPolarity,
+.pin[data-spare='true'] .socket,
+[data-measurement='true'] .component .pinLabel,
+[data-measurement='true'] .pin[data-joined='true'][data-dot='false'] .socket {
+  opacity: var(--show-terminal-details, 0);
+}
+[data-measurement='true'] .pin[data-dot='true'] .socket {
+  opacity: 1;
 }
 .junctionHandle {
   opacity: 0;
@@ -270,38 +310,4 @@
   font: inherit;
   padding: 4px 0 0;
   cursor: pointer;
-}
-@media (max-width: 1079px) {
-  .palette {
-    position: relative;
-    margin: 0;
-    padding: 0;
-    border: none;
-  }
-  .palette h2 {
-    display: none;
-  }
-  .paletteToggle {
-    display: block;
-    font-size: 13px;
-    padding: 0 10px;
-    height: 36px;
-  }
-  .tray {
-    display: none;
-  }
-  .palette[data-expanded='true'] .tray {
-    display: block;
-    position: absolute;
-    top: 42px;
-    right: 0;
-    width: 188px;
-    max-height: 60dvh;
-    overflow: auto;
-    background: var(--dsw-alias-bg-base);
-    border: 1px solid var(--dsw-alias-border-l2);
-    border-radius: 12px;
-    padding: 12px;
-    box-shadow: 0 5px 20px #14253422;
-  }
 }

@@ -17,6 +17,11 @@ type CircuitComparison =
 
 export type ExperimentCommand =
   | { action: 'open_experiment'; circuit: CircuitId; switchPosition: SwitchPosition }
+  | {
+      action: 'open_experiment'
+      circuit: 'voltmeter_ammeter_resistance'
+      connection: 'internal' | 'external'
+    }
   | { action: 'compare_experiments'; circuits: CircuitComparison; switchPosition: 'main' }
   | { action: 'open_appliance_circuit'; appliances: ApplianceId[] }
 
@@ -65,6 +70,14 @@ export const parseExperimentResponse = (value: unknown): ExperimentResponse => {
 
   switch (value.action) {
     case 'open_experiment':
+      if (
+        'circuit' in value &&
+        value.circuit === 'voltmeter_ammeter_resistance' &&
+        'connection' in value &&
+        (value.connection === 'internal' || value.connection === 'external')
+      ) {
+        return { action: value.action, circuit: value.circuit, connection: value.connection }
+      }
       if (
         'circuit' in value &&
         isCircuit(value.circuit) &&

@@ -20,7 +20,13 @@ test('each generation loads the backend instructions, including after an update'
   assert.ok(skill.instructions.includes(teachingCases))
   const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(skill))
   const signal = new AbortController().signal
-  assert.ok((await loadTeachingSkill(signal)).includes(skill.instructions))
+  const instructions = await loadTeachingSkill(signal)
+  assert.ok(instructions.includes(skill.instructions))
+  const measurementBlock = instructions.match(
+    /```circuit\n([^\n]*voltmeter_ammeter_resistance[^\n]*)\n```/
+  )
+  assert.ok(measurementBlock, 'the client advertises the measurement template')
+  assert.equal(parseCircuitBlock(measurementBlock[1]).connection, 'external')
   skill.instructions += '\n新增的课堂例题'
   assert.ok((await loadTeachingSkill(signal)).includes(skill.instructions))
   assert.equal(fetch.mock.callCount(), 2)

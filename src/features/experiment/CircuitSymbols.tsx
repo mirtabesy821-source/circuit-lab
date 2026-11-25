@@ -191,15 +191,25 @@ export function CircuitSymbol({
   physical,
   closed,
   active,
+  connectedPins,
 }: {
-  part: Omit<Part, 'kind'> & { kind: Part['kind'] | TeachingKind }
+  part: Omit<Part, 'kind'> & { kind: Part['kind'] | TeachingKind; rotation?: 270 }
   physical: boolean
   closed: boolean
   active: boolean
+  connectedPins?: readonly boolean[]
 }) {
   const { kind, name } = part
   if (isTeachingPart(kind)) {
-    return <TeachingSymbol kind={kind} physical={physical} closed={closed} />
+    return (
+      <TeachingSymbol
+        kind={kind}
+        physical={physical}
+        closed={closed}
+        connectedPins={connectedPins}
+        rotation={part.rotation}
+      />
+    )
   }
   if (kind === 'switch') {
     return <Switch physical={physical} closed={closed} />

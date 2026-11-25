@@ -24,8 +24,12 @@ import { addToCanvas, paletteType, readDropped } from './PartPalette.js'
 import styles from './CircuitCanvas.module.css'
 import ui from './Editor.module.css'
 
-const width = 2 * VIEW_WIDTH + VIEW_GAP
-const shift = VIEW_WIDTH + VIEW_GAP
+const viewNames = { physical: '实物图', schematic: '电路图', compare: '双图对照' } as const
+const viewModes = ['physical', 'schematic', 'compare'] as const
+type ViewMode = (typeof viewModes)[number]
+type Drawing = Exclude<ViewMode, 'compare'>
+type Presentation = { view?: ViewMode; zoom: number; markerView: Drawing }
+type CircuitProps = { sessionId: string; workspace: Workspace; index: number }
 type Selection = { type: 'part'; id: string } | { type: 'wire'; from: string; to: string }
 function coords(svg: SVGSVGElement, x: number, y: number): Point {
   const matrix = svg.getScreenCTM()
@@ -38,13 +42,18 @@ function Circuit({
   sessionId,
   workspace,
   index,
-}: {
-  sessionId: string
-  workspace: Workspace
-  index: number
+  presentation,
+  updatePresentation,
+}: CircuitProps & {
+  presentation: Presentation
+  updatePresentation: (changes: Partial<Presentation>) => void
 }) {
   const graph = workspace.graphs[index]
   const schematicStudy = diagramOnly(graph.parts)
+  const { zoom, markerView } = presentation
+  const view = presentation.view ?? (schematicStudy ? 'schematic' : 'physical')
+  const [narrow, setNarrow] = useState(false)
+  const stacked = view === 'compare' && narrow
   const initial = useRef(graph)
   const [selected, select] = useState<Selection>()
   const [startPin, setStartPin] = useState<string>()
@@ -59,6 +68,7 @@ function Circuit({
   const noteRef = useRef<HTMLElement>(null)
   const leaderRef = useRef<SVGLineElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
+  const pendingCenter = useRef<{ point: Point; drawing: Drawing }>()
   const drag = useRef<{
     id: string
     origin: Point
@@ -71,7 +81,24 @@ function Circuit({
   const parts = preview
     ? graph.parts.map((p) => (p.id === preview.id ? { ...p, ...preview.point } : p))
     : graph.parts
-  const height = Math.max(310, ...parts.map((p) => p.y + 85))
+  // Keep the coordinate system still while a part is under the pointer.
+  const height = Math.max(215, ...graph.parts.map((p) => p.y + 65))
+  const width = view === 'compare' && !stacked ? 2 * VIEW_WIDTH + VIEW_GAP : VIEW_WIDTH
+  const sceneHeight = stacked ? 2 * height + VIEW_GAP : height
+  const drawings = useMemo<{ name: Drawing; x: number; y: number }[]>(() => {
+    if (view !== 'compare') {
+      return [{ name: view, x: 0, y: 0 }]
+    }
+    return [
+      { name: 'physical', x: 0, y: 0 },
+      {
+        name: 'schematic',
+        x: stacked ? 0 : VIEW_WIDTH + VIEW_GAP,
+        y: stacked ? height + VIEW_GAP : 0,
+      },
+    ]
+  }, [view, stacked, height])
+  const noteDrawing = view === 'compare' ? markerView : view
   const { pins, routes, crowded } = useMemo(
     () => routeCircuit(parts, graph.wires, height),
     [parts, graph.wires, height]
@@ -79,6 +106,68 @@ function Circuit({
   const focus = findings.find((f) => f.id === graph.focus) ?? findings[0]
   const noteOpen = graph.checked && focus && hiddenFault !== focus.id
   const explanation = graph.explanation?.fault === focus?.id ? graph.explanation : undefined
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current
+    if (!viewport) {
+      return
+    }
+    const measure = () => setNarrow(viewport.clientWidth < 680)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(viewport)
+    return () => observer.disconnect()
+  }, [])
+  function drawingAt(point: Point) {
+    const second = drawings[1]
+    return second &&
+      (stacked ? point.y >= second.y - VIEW_GAP / 2 : point.x >= second.x - VIEW_GAP / 2)
+      ? second
+      : drawings[0]
+  }
+  function rememberCenter(next: ViewMode) {
+    const svg = sceneRef.current,
+      viewport = viewportRef.current
+    if (!svg || !viewport) {
+      return
+    }
+    const frame = viewport.getBoundingClientRect()
+    const center = coords(
+      svg,
+      frame.left + viewport.clientWidth / 2,
+      frame.top + viewport.clientHeight / 2
+    )
+    const source = drawingAt(center)
+    const anchor =
+      (startPin && pins.get(startPin)) ||
+      (selected?.type === 'part' && graph.parts.find((p) => p.id === selected.id))
+    pendingCenter.current = {
+      drawing: next === 'compare' ? source.name : next,
+      point: anchor || { x: center.x - source.x, y: center.y - source.y },
+    }
+  }
+  useLayoutEffect(() => {
+    const target = pendingCenter.current,
+      viewport = viewportRef.current,
+      matrix = sceneRef.current?.getScreenCTM()
+    if (!target || !viewport || !matrix) {
+      return
+    }
+    pendingCenter.current = undefined
+    const drawing = drawings.find((d) => d.name === target.drawing) ?? drawings[0]
+    const point = new DOMPoint(
+      target.point.x + drawing.x,
+      target.point.y + drawing.y
+    ).matrixTransform(matrix)
+    const frame = viewport.getBoundingClientRect()
+    viewport.scrollBy(
+      point.x - frame.left - viewport.clientWidth / 2,
+      point.y - frame.top - viewport.clientHeight / 2
+    )
+  }, [drawings, zoom])
+  function changeZoom(amount: number) {
+    rememberCenter(view)
+    updatePresentation({ zoom: zoom + amount })
+  }
   useLayoutEffect(() => {
     const scene = sceneRef.current,
       card = noteRef.current,
@@ -90,13 +179,14 @@ function Circuit({
       return
     }
     const layout = () =>
-      positionFaultNote(scene, card, marker, leader, routes, shift, viewport, surface)
+      positionFaultNote(scene, card, marker, leader, routes, drawings, viewport, surface, !preview)
     layout()
     let frame = 0
-    const observer = new ResizeObserver(() => {
+    const schedule = () => {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(layout)
-    })
+    }
+    const observer = new ResizeObserver(schedule)
     observer.observe(scene)
     observer.observe(card)
     observer.observe(viewport, { box: 'border-box' })
@@ -106,7 +196,7 @@ function Circuit({
       surface.style.removeProperty('padding-top')
       surface.style.removeProperty('padding-bottom')
     }
-  }, [noteOpen, focus, explanation, routes])
+  }, [noteOpen, focus, explanation, routes, drawings, noteDrawing, zoom, preview])
   function commit(next: CircuitGraph, record = true) {
     saveCanvasEdit(sessionId, editGraph(workspace, index, next), workspace)
     if (record) {
@@ -195,7 +285,14 @@ function Circuit({
   for (const pin of graph.wires.flat()) {
     degree.set(pin, (degree.get(pin) ?? 0) + 1)
   }
-  const stamp = (id: string) => {
+  const partCounts = new Map<Piece['kind'], number>()
+  for (const p of graph.parts) {
+    partCounts.set(p.kind, (partCounts.get(p.kind) ?? 0) + 1)
+  }
+  const measurement =
+    partCounts.has('ammeter') && partCounts.has('voltmeter') && partCounts.has('resistor')
+  const stamp = (id: string, drawing: Drawing) => {
+    updatePresentation({ markerView: drawing })
     setHiddenFault(undefined)
     commit({ ...graph, checked: true, focus: id }, false)
     setStartPin(undefined)
@@ -282,8 +379,58 @@ function Circuit({
           </button>
         </div>
       </header>
+      <div className={styles.viewBar}>
+        <div className={styles.viewSwitch} role="group" aria-label="画布视图">
+          {viewModes.map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={view === mode}
+              onClick={() => {
+                if (mode === view) {
+                  return
+                }
+                rememberCenter(mode)
+                updatePresentation({
+                  view: mode,
+                  markerView: mode === 'compare' ? markerView : mode,
+                })
+              }}
+            >
+              {viewNames[mode]}
+            </button>
+          ))}
+        </div>
+        <div className={styles.zoom} role="group" aria-label={`画布缩放，当前 ${zoom * 100}%`}>
+          <button
+            type="button"
+            aria-label="缩小画布"
+            disabled={zoom <= 1}
+            onClick={() => changeZoom(-0.5)}
+          >
+            −
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              updatePresentation({ zoom: 1 })
+              viewportRef.current?.scrollTo(0, 0)
+            }}
+          >
+            适合窗口
+          </button>
+          <button
+            type="button"
+            aria-label="放大画布"
+            disabled={zoom >= 3}
+            onClick={() => changeZoom(0.5)}
+          >
+            +
+          </button>
+        </div>
+      </div>
       <div className={styles.viewport} ref={viewportRef}>
-        <div className={ui.surface} data-drop={drop} style={{ minHeight: 0 }}>
+        <div className={ui.surface} data-drop={drop} style={{ width: `${zoom * 100}%` }}>
           {noteOpen && (
             <svg className={ui.noteLeader} aria-hidden="true">
               <line ref={leaderRef} />
@@ -292,9 +439,10 @@ function Circuit({
           <svg
             ref={sceneRef}
             className={styles.scene}
-            viewBox={`0 0 ${width} ${height}`}
+            viewBox={`0 0 ${width} ${sceneHeight}`}
+            style={stacked ? undefined : { maxHeight: `calc(var(--stage-height) * ${zoom})` }}
             role="group"
-            aria-label="实物图与电路图对照"
+            aria-label={viewNames[view] + '画布'}
             onDragOver={(e) => {
               if (e.dataTransfer.types.includes(paletteType)) {
                 e.preventDefault()
@@ -311,12 +459,13 @@ function Circuit({
               e.preventDefault()
               e.stopPropagation()
               const pt = coords(e.currentTarget, e.clientX, e.clientY)
+              const origin = drawingAt(pt)
               try {
                 addToCanvas(
                   sessionId,
                   workspace,
                   kind,
-                  { x: pt.x > VIEW_WIDTH ? pt.x - shift : pt.x, y: pt.y },
+                  { x: pt.x - origin.x, y: pt.y - origin.y },
                   index
                 )
               } catch (err) {
@@ -324,17 +473,20 @@ function Circuit({
               }
             }}
           >
-            {[true, false].map((physical) => (
+            {drawings.map(({ name: drawing, x, y }) => (
               <g
-                key={String(physical)}
+                key={drawing}
                 role="group"
-                aria-label={physical ? '实物图' : '电路图'}
-                transform={`translate(${physical ? 0 : shift} 0)`}
+                aria-label={viewNames[drawing]}
+                data-measurement={drawing === 'schematic' && measurement}
+                transform={`translate(${x} ${y})`}
               >
-                <text className={styles.viewTitle} x="30" y="23">
-                  {physical ? '实物图' : '电路图'}
-                </text>
-                {!physical &&
+                {view === 'compare' && (
+                  <text className={styles.viewTitle} x="30" y="23">
+                    {viewNames[drawing]}
+                  </text>
+                )}
+                {drawing === 'schematic' &&
                   parts.some((p) => p.kind === 'ac') &&
                   parts
                     .filter((p) => p.id === 'Jleft0' || p.id === 'Jright0')
@@ -403,8 +555,36 @@ function Circuit({
                     .filter(Boolean)
                     .join(' · ')
                   const symbol = p.id.replace(/[0-9]/g, (n) => '₀₁₂₃₄₅₆₇₈₉'[Number(n)])
+                  const textbookLabel =
+                    drawing === 'schematic' &&
+                    measurement &&
+                    (p.kind === 'resistor' || p.kind === 'switch')
+                  const hideLabel =
+                    drawing === 'schematic' &&
+                    measurement &&
+                    partCounts.get(p.kind) === 1 &&
+                    (p.kind === 'ammeter' ||
+                      p.kind === 'voltmeter' ||
+                      p.kind === 'rheostat' ||
+                      p.kind === 'cell')
+                  const partPins = terminals(p)
+                  const labelAbove = p.kind === 'voltmeter' && !p.rotation
+                  const hitTop = labelAbove && !hideLabel ? -48 : p.kind === 'resistor' ? -16 : -30
+                  const hitBottom = labelAbove || hideLabel ? 24 : 44
+                  const connectedPins = partPins.map((pin) => degree.has(pin))
+                  const limitedRheostat =
+                    drawing === 'schematic' &&
+                    p.kind === 'rheostat' &&
+                    connectedPins[0] !== connectedPins[1] &&
+                    connectedPins[2] !== connectedPins[3]
                   return (
-                    <g key={p.id} transform={`translate(${p.x} ${p.y})`} className={ui.component}>
+                    <g
+                      key={p.id}
+                      transform={`translate(${p.x} ${p.y})`}
+                      className={ui.component}
+                      data-chosen={chosen}
+                      data-joining={Boolean(startPin)}
+                    >
                       {!junction && p.kind !== 'junction' && (
                         <g
                           role="button"
@@ -459,29 +639,40 @@ function Circuit({
                           <rect
                             className={styles.hitbox}
                             x="-33"
-                            y="-30"
+                            y={hitTop}
                             width="66"
-                            height="74"
+                            height={hitBottom - hitTop}
                             rx="5"
                           />
-                          <CircuitSymbol
-                            part={{ ...p, kind: p.kind, index: 0 }}
-                            physical={physical}
-                            closed={p.closed}
-                            active={active}
-                          />
-                          <text className={styles.partLabel} y="42">
-                            {physical
-                              ? name
-                              : p.kind === 'switch' || p.kind === 'lamp' || isTeachingPart(p.kind)
-                                ? symbol
-                                : isSupply(p)
-                                  ? p.name
-                                  : state}
-                          </text>
+                          <g transform={p.rotation ? `rotate(${p.rotation})` : undefined}>
+                            <CircuitSymbol
+                              part={{ ...p, kind: p.kind, index: 0 }}
+                              physical={drawing === 'physical'}
+                              closed={p.closed}
+                              active={active}
+                              connectedPins={connectedPins}
+                            />
+                          </g>
+                          {!hideLabel && (
+                            <text
+                              className={styles.partLabel}
+                              x={p.rotation ? 34 : 0}
+                              y={p.rotation ? 5 : labelAbove ? -33 : textbookLabel ? 24 : 42}
+                              data-textbook={textbookLabel}
+                              style={p.rotation ? { textAnchor: 'start' } : undefined}
+                            >
+                              {drawing === 'physical'
+                                ? name
+                                : p.kind === 'switch' || p.kind === 'lamp' || isTeachingPart(p.kind)
+                                  ? symbol
+                                  : isSupply(p)
+                                    ? p.name
+                                    : state}
+                            </text>
+                          )}
                         </g>
                       )}
-                      {terminals(p).map((pin) => {
+                      {partPins.map((pin, i) => {
                         const point = pins.get(pin)
                         if (!point) {
                           throw new Error('缺少接线端 ' + pin)
@@ -498,7 +689,8 @@ function Circuit({
                             aria-pressed={startPin === pin}
                             className={ui.pin}
                             data-joining={Boolean(startPin)}
-                            data-joined={(degree.get(pin) ?? 0) > 0}
+                            data-joined={connectedPins[i]}
+                            data-spare={limitedRheostat && !connectedPins[i]}
                             data-junction={junction}
                             data-dot={(degree.get(pin) ?? 0) >= (junction ? 3 : 2)}
                             onClick={() => connect(pin)}
@@ -510,7 +702,12 @@ function Circuit({
                             }}
                           >
                             <title>{pin} · 点选接线</title>
-                            <circle cx={x} r={junction ? 9 : 8} fill="transparent" />
+                            <circle
+                              className={styles.pinTarget}
+                              cx={x}
+                              r={junction ? 9 : 8}
+                              fill="transparent"
+                            />
                             <circle className={ui.socket} cx={x} r={junction ? 3.4 : 3.6} />
                             {!junction && (
                               <text className={ui.pinLabel} x={x} y="-9">
@@ -547,8 +744,7 @@ function Circuit({
                     </g>
                   )
                 })}
-                {!physical &&
-                  graph.checked &&
+                {graph.checked &&
                   findings.map((f, i) => {
                     const p = pins.get(f.pin)
                     if (!p) {
@@ -560,17 +756,25 @@ function Circuit({
                         role="button"
                         tabIndex={0}
                         aria-label={'标注 ' + (i + 1) + ' ' + f.title}
-                        ref={f.id === focus?.id ? activeMarker : undefined}
+                        ref={
+                          f.id === focus?.id && drawing === noteDrawing ? activeMarker : undefined
+                        }
                         data-note-obstacle=""
-                        aria-expanded={Boolean(noteOpen && f.id === focus?.id)}
-                        aria-controls={noteOpen && f.id === focus?.id ? noteId : undefined}
+                        aria-expanded={Boolean(
+                          noteOpen && f.id === focus?.id && drawing === noteDrawing
+                        )}
+                        aria-controls={
+                          noteOpen && f.id === focus?.id && drawing === noteDrawing
+                            ? noteId
+                            : undefined
+                        }
                         className={ui.marker}
                         transform={`translate(${p.x + 12} ${p.y - 16 - findings.slice(0, i).filter((prev) => prev.pin === f.pin).length * 18})`}
-                        onClick={() => stamp(f.id)}
+                        onClick={() => stamp(f.id, drawing)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault()
-                            stamp(f.id)
+                            stamp(f.id, drawing)
                           }
                         }}
                       >
@@ -617,7 +821,7 @@ function Circuit({
               ) : (
                 <button
                   onClick={() => {
-                    stamp(focus.id)
+                    stamp(focus.id, noteDrawing)
                     if (!getDraft(sessionId).text.trim()) {
                       setDraftText(
                         sessionId,
@@ -648,14 +852,38 @@ function Circuit({
   )
 }
 
+// A new AI reply starts its own undo history, while the student's chosen view stays open.
+function CircuitPanel({ replyId, ...props }: CircuitProps & { replyId: string }) {
+  const [presentation, setPresentation] = useState<Presentation>({
+    zoom: 1,
+    markerView: 'physical',
+  })
+  return (
+    <Circuit
+      key={replyId}
+      {...props}
+      presentation={presentation}
+      updatePresentation={(changes) => setPresentation((current) => ({ ...current, ...changes }))}
+    />
+  )
+}
+
 export function CircuitCanvas({
   sessionId,
   workspace,
+  replyId,
 }: {
   sessionId: string
   workspace: Workspace
+  replyId: string
 }) {
   return workspace.graphs.map((_, index) => (
-    <Circuit key={index} sessionId={sessionId} workspace={workspace} index={index} />
+    <CircuitPanel
+      key={index}
+      replyId={replyId}
+      sessionId={sessionId}
+      workspace={workspace}
+      index={index}
+    />
   ))
 }

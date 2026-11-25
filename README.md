@@ -26,10 +26,12 @@ pnpm dev
 ```sh
 pnpm type
 pnpm lint
-NODE_ENV=production pnpm exec rspack build -c rspack.config.ts
+pnpm build
 ```
 
-构建产物在 `dist/`。
+本机运行 `pnpm dev` 时，保存前端改动会刷新仓库根目录的 `循图问电.html`。`pnpm build` 会生成同一份单文件和 `dist/` 网站。需要额外的本地副本时，在忽略提交的 `.env.standalone` 中设置 `HTML_COPY_PATH` 为目标 HTML 的绝对路径。
+
+`integrate/lesson-01` 是演示版的源码分支。推送更新后，GitHub Actions 从该分支构建，并把同一份 HTML 写入开发分支和 `main`。上方的下载链接始终指向 `main`。
 
 ## 中学物理绘图技能
 

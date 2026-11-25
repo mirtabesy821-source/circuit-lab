@@ -29,12 +29,16 @@ const left = { x: -PIN, y: 0 },
   right = { x: PIN, y: 0 }
 const sides = (x: number, y: number): Point => ({ x, y })
 const two = [left, right]
+export const RHEOSTAT_WIPER_Y = -42
 const offsets: Record<string, Point[]> = {
   junction: [{ x: 0, y: 0 }],
   earth: [left],
-  rheostat: [left, right, sides(-PIN, -24), sides(PIN, -24)],
+  rheostat: [left, right, sides(-PIN, RHEOSTAT_WIPER_Y), sides(PIN, RHEOSTAT_WIPER_Y)],
   changeover: [left, sides(PIN, -14), sides(PIN, 14)],
   transformer: [sides(-PIN, -16), sides(-PIN, 16), sides(PIN, -16), sides(PIN, 16)],
   relay: [sides(-PIN, -14), sides(-PIN, 14), right, sides(PIN, -18), sides(PIN, 18)],
 }
-export const portsFor = (kind: string): Point[] => offsets[kind] ?? two
+export const portsFor = (kind: string, rotation?: 270): Point[] => {
+  const ports = offsets[kind] ?? two
+  return rotation === 270 ? ports.map(({ x, y }) => ({ x: y, y: -x })) : ports
+}

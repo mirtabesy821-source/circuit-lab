@@ -1,7 +1,9 @@
+import type { ReactNode } from 'react'
 import { addToCanvas, paletteType, readDropped } from '../../features/experiment/PartPalette.js'
 import { showToast } from '../base/toastState.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { CircuitCanvas } from '../../features/experiment/CircuitCanvas.js'
+import { VIEW_WIDTH } from '../../features/experiment/board.js'
 import type { getSessionCanvas } from '../../features/experiment/sessionCanvas.js'
 import { regenerateReply } from '../../services/chat/store.js'
 import type { Session } from '../../services/chat/types.js'
@@ -17,12 +19,14 @@ export const CanvasWorkspace = ({
   streaming,
   building,
   siderCollapsed,
+  tools,
 }: {
   session?: Session
   canvas?: ReturnType<typeof getSessionCanvas>
   streaming: boolean
   building: boolean
   siderCollapsed: boolean
+  tools: ReactNode
 }) => {
   const t = useTranslate()
   const isMobile = useIsMobile()
@@ -30,13 +34,14 @@ export const CanvasWorkspace = ({
   const retryId = canvas?.retryId
   return (
     <div className={styles.container}>
-      {isMobile ? (
-        <MobileHeader title={title} showNewChat={Boolean(session)} />
-      ) : (
-        <div className={styles.canvasBar} data-collapsed={siderCollapsed}>
+      <header className={styles.canvasBar} data-collapsed={siderCollapsed} data-mobile={isMobile}>
+        {isMobile ? (
+          <MobileHeader title={title} showNewChat={Boolean(session)} />
+        ) : (
           <span>{title}</span>
-        </div>
-      )}
+        )}
+        {tools}
+      </header>
       <section
         className={styles.sheet}
         aria-label={t('canvasName')}
@@ -52,7 +57,7 @@ export const CanvasWorkspace = ({
           }
           e.preventDefault()
           const r = e.currentTarget.getBoundingClientRect()
-          const x = ((((e.clientX - r.left) / r.width) * 2) % 1) * 460,
+          const x = ((e.clientX - r.left) / r.width) * VIEW_WIDTH,
             y = ((e.clientY - r.top) / r.height) * 340
           try {
             addToCanvas(session?.id ?? null, canvas?.drawing?.workspace, kind, { x, y })
@@ -64,7 +69,8 @@ export const CanvasWorkspace = ({
         {canvas?.drawing && session ? (
           <div className={styles.board}>
             <CircuitCanvas
-              key={session.id + canvas.drawing.replyId}
+              key={session.id}
+              replyId={canvas.drawing.replyId}
               sessionId={session.id}
               workspace={canvas.drawing.workspace}
             />

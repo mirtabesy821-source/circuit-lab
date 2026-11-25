@@ -7,6 +7,8 @@
   background: var(--dsw-alias-bg-base);
 }
 .canvasBar {
+  position: relative;
+  z-index: 2;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -17,23 +19,34 @@
   color: var(--dsw-alias-label-secondary);
   font-size: 13px;
 }
-.canvasBar::before {
+.canvasBar[data-mobile='false']::before {
   content: '';
   width: 11px;
   height: 13px;
+  flex-shrink: 0;
   border: 1.5px solid currentColor;
   border-radius: 3px;
 }
 .canvasBar[data-collapsed='true'] {
   padding-left: 112px;
 }
-.canvasBar span {
+.canvasBar[data-mobile='true'] {
+  gap: 4px;
+  padding: 0 8px;
+  height: 58px;
+}
+.canvasBar[data-mobile='true'] > :first-child {
+  flex: 1;
+}
+.canvasBar > span {
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 .sheet {
   position: relative;
+  container-type: size;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -56,9 +69,10 @@
 }
 .board {
   box-sizing: border-box;
-  width: min(100%, 1100px);
+  width: 100%;
   min-width: 0;
-  margin-block: auto;
+  display: flex;
+  flex-direction: column;
   padding: 12px clamp(12px, 2vw, 28px) 24px;
 }
 .status:not(:empty) {

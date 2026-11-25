@@ -73,6 +73,31 @@ export const App = () => {
     void initChat()
   }, [])
 
+  const workspaceTools = (
+    <aside className={styles.modeRail} aria-label={t('workspaceMode')}>
+      <div className={styles.modePicker}>
+        <span className={styles.modeGlyph} aria-hidden="true">
+          {mode === 'ai' ? '✦' : '⊞'}
+        </span>
+        <select
+          id="workspace-mode"
+          aria-label={t('workspaceMode')}
+          title={t(mode === 'ai' ? 'aiModeHint' : 'buildModeHint')}
+          value={mode}
+          onChange={(event) => setMode(event.target.value === 'build' ? 'build' : 'ai')}
+        >
+          <option value="build">{t('buildMode')}</option>
+          <option value="ai">{t('aiMode')}</option>
+        </select>
+      </div>
+      <PartPalette
+        sessionId={activeId}
+        workspace={canvas?.drawing?.workspace}
+        disabled={!ready || importingHistory || (activeId !== null && !session)}
+      />
+    </aside>
+  )
+
   return (
     <>
       <div ref={frameRef} className={styles.frame}>
@@ -96,6 +121,7 @@ export const App = () => {
             {!ready || (activeId !== null && !session) ? (
               <div className={styles.loadingView}>
                 {isMobile ? <MobileHeader /> : null}
+                {workspaceTools}
                 <div className={styles.loadingState} role="status" aria-live="polite">
                   <span>
                     {(!ready ? initError : sessionLoadError)
@@ -126,34 +152,11 @@ export const App = () => {
                 building={mode === 'build'}
                 streaming={streaming}
                 siderCollapsed={siderCollapsed}
+                tools={workspaceTools}
               />
             )}
           </div>
         </main>
-        <aside className={styles.modeRail} aria-label={t('workspaceMode')}>
-          <label className={styles.modeLabel} htmlFor="workspace-mode">
-            {t('workspaceMode')}
-          </label>
-          <div className={styles.modePicker}>
-            <span className={styles.modeGlyph} aria-hidden="true">
-              {mode === 'ai' ? '✦' : '⊞'}
-            </span>
-            <select
-              id="workspace-mode"
-              value={mode}
-              onChange={(event) => setMode(event.target.value === 'build' ? 'build' : 'ai')}
-            >
-              <option value="build">{t('buildMode')}</option>
-              <option value="ai">{t('aiMode')}</option>
-            </select>
-          </div>
-          <p className={styles.modeHint}>{t(mode === 'ai' ? 'aiModeHint' : 'buildModeHint')}</p>
-          <PartPalette
-            sessionId={activeId}
-            workspace={canvas?.drawing?.workspace}
-            disabled={!ready || importingHistory || (activeId !== null && !session)}
-          />
-        </aside>
         <SearchPanel />
       </div>
       <SettingsDialog />

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { CircuitSymbol } from './CircuitSymbols.js'
 import {
   applyEdits,
@@ -12,6 +12,7 @@ import {
 } from './editorGraph.js'
 import { saveCanvasEdit } from '../../services/chat/store.js'
 import { showToast } from '../../components/base/toastState.js'
+import { useDismiss } from '../../components/base/anchored.js'
 import type { Point } from './board.js'
 import { teachingNames, type TeachingKind } from './teachingParts.js'
 import styles from './Editor.module.css'
@@ -62,6 +63,17 @@ export function PartPalette({
   disabled: boolean
 }) {
   const [expanded, setExpanded] = useState(false)
+  const [dragging, setDragging] = useState(false)
+  const trayId = useId()
+  const paletteRef = useRef<HTMLElement>(null)
+  const toggleRef = useRef<HTMLButtonElement>(null)
+  const close = () => {
+    if (paletteRef.current?.contains(document.activeElement)) {
+      toggleRef.current?.focus()
+    }
+    setExpanded(false)
+  }
+  useDismiss(expanded, [paletteRef], close)
   const group = (kinds: Kind[]) => (
     <div className={styles.tiles}>
       {kinds.map((kind) => (
@@ -75,17 +87,24 @@ export function PartPalette({
             e.dataTransfer.setData(paletteType, kind)
             e.dataTransfer.effectAllowed = 'copy'
           }}
+          onDrag={() => setDragging(true)}
+          onDragEnd={(e) => {
+            setDragging(false)
+            if (e.dataTransfer.dropEffect === 'copy') {
+              close()
+            }
+          }}
           onClick={() => {
             try {
               addToCanvas(sessionId, workspace, kind)
-              setExpanded(false)
+              close()
             } catch (e) {
               showToast(String(e))
             }
           }}
         >
           <svg
-            viewBox="-42 -28 84 56"
+            viewBox={kind === 'rheostat' ? '-42 -48 84 64' : '-42 -28 84 56'}
             aria-hidden="true"
             fill="none"
             stroke="currentColor"
@@ -108,17 +127,27 @@ export function PartPalette({
     </div>
   )
   return (
-    <section className={styles.palette} aria-label="元件栏" data-expanded={expanded}>
-      <h2>元件栏</h2>
+    <section
+      className={styles.palette}
+      aria-label="元件栏"
+      ref={paletteRef}
+      onBlur={(e) => {
+        if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) {
+          setExpanded(false)
+        }
+      }}
+    >
       <button
+        ref={toggleRef}
         className={styles.paletteToggle}
         type="button"
         aria-expanded={expanded}
+        aria-controls={trayId}
         onClick={() => setExpanded(!expanded)}
       >
-        元件
+        添加元件
       </button>
-      <div className={styles.tray}>
+      <div id={trayId} className={styles.tray} hidden={!expanded} data-dragging={dragging}>
         {group(['cell', 'switch', 'lamp', 'junction', 'ac'])}
         <details>
           <summary>实验元件与仪表</summary>

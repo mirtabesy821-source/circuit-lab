@@ -21,15 +21,27 @@ type CanvasState = {
 }
 
 // 流式更新会反复读取上一轮完成的回复。已完成消息是不可变快照。
-const decoded = new WeakMap<AssistantMessage, ExperimentResponse | null>()
+type DrawingResult = { response: ExperimentResponse } | { problem: string }
+const decoded = new WeakMap<AssistantMessage, DrawingResult>()
 const templates = new WeakMap<object, Workspace>()
+const invalidJson = '绘图指令的 JSON 不完整或格式有误，请重新生成。'
 
 function drawingBlock(reply: AssistantMessage) {
   const answer = buildReplyView(reply, false).answer?.text ?? ''
-  const block = fromMarkdown(answer).children.findLast(
+  const nodes = fromMarkdown(answer).children
+  const block = nodes.findLast(
     (node) => node.type === 'code' && node.lang?.toLowerCase() === 'circuit'
   )
-  return block?.type === 'code' ? block.value : undefined
+  if (block?.type === 'code') {
+    return block.value
+  }
+  // Without a circuit fence, only the entire answer can be a command, never an example in prose.
+  const only = nodes.length === 1 ? nodes[0] : undefined
+  if (only?.type === 'code' && only.lang?.toLowerCase() === 'json') {
+    return only.value
+  }
+  const text = answer.trim()
+  return text.startsWith('{') || text.startsWith('[') ? text : undefined
 }
 
 export function completeCanvasReply(
@@ -40,10 +52,18 @@ export function completeCanvasReply(
     return reply
   }
   const block = drawingBlock(reply)
-  if (!block) {
+  if (block === undefined) {
     return reply
   }
-  const value = JSON.parse(block)
+  let value
+  try {
+    value = JSON.parse(block)
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new TypeError(invalidJson)
+    }
+    throw error
+  }
   if (value?.action !== 'edit_circuit' && value?.action !== 'explain_fault') {
     return reply
   }
@@ -85,18 +105,24 @@ export function completeCanvasReply(
   }
 }
 
-const decodeDrawingReply = (reply: AssistantMessage): ExperimentResponse | null => {
+const decodeDrawingReply = (reply: AssistantMessage): DrawingResult => {
   const cached = decoded.get(reply)
   if (cached !== undefined) {
     return cached
   }
   const block = drawingBlock(reply)
-  let result: ExperimentResponse | null = null
-  if (block) {
+  let result: DrawingResult
+  if (block === undefined) {
+    result = { problem: '回复中没有可执行的绘图指令，请重新生成。' }
+  } else {
     try {
-      result = parseCircuitBlock(block)
+      result = { response: parseCircuitBlock(block) }
     } catch (error) {
-      if (!(error instanceof SyntaxError || error instanceof TypeError)) {
+      if (error instanceof SyntaxError) {
+        result = { problem: invalidJson }
+      } else if (error instanceof TypeError) {
+        result = { problem: error.message + '，请重新生成。' }
+      } else {
         throw error
       }
     }
@@ -124,7 +150,10 @@ export const getSessionCanvas = (session: Session, t: typeof translate): CanvasS
         (reply.status === 'error' || reply.status === 'stopped' || reply.status === 'done')
       ) {
         state.notice = describeReply(reply) ?? {
-          text: t(reply.status === 'stopped' ? 'drawingStopped' : 'drawingFailed'),
+          text:
+            reply.stopReason === 'max_tokens'
+              ? '模型回复达到输出上限，绘图指令未能确认完整。请重新生成。'
+              : t(reply.status === 'stopped' ? 'drawingStopped' : 'drawingFailed'),
         }
         if (reply.stopReason !== 'refusal') {
           state.retryId = reply.id
@@ -136,8 +165,16 @@ export const getSessionCanvas = (session: Session, t: typeof translate): CanvasS
       state.drawing = { replyId: reply.id, workspace: reply.workspace }
       break
     }
-    const result = decodeDrawingReply(reply)
-    if (result && result.action !== 'clarify' && result.action !== 'unsupported') {
+    const decodedReply = decodeDrawingReply(reply)
+    if ('problem' in decodedReply) {
+      if (latest) {
+        state.notice = describeReply(reply) ?? { text: decodedReply.problem }
+        state.retryId = reply.id
+      }
+      continue
+    }
+    const result = decodedReply.response
+    if (result.action !== 'clarify' && result.action !== 'unsupported') {
       let workspace = templates.get(result)
       if (!workspace) {
         workspace = templateWorkspace(result)
@@ -147,12 +184,7 @@ export const getSessionCanvas = (session: Session, t: typeof translate): CanvasS
       break
     }
     if (latest) {
-      if (result) {
-        state.notice = { text: result.action === 'clarify' ? result.question : result.message }
-      } else {
-        state.notice = describeReply(reply) ?? { text: t('drawingFailed') }
-        state.retryId = reply.id
-      }
+      state.notice = { text: result.action === 'clarify' ? result.question : result.message }
     }
   }
   if (!state.drawing && session.manualWorkspace) {

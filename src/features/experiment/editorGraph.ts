@@ -9,7 +9,7 @@ import {
   type Point,
 } from './board.js'
 import type { Topology } from './circuits.js'
-import { portsFor, teachingNames, type TeachingKind } from './teachingParts.js'
+import { portsFor, RHEOSTAT_WIPER_Y, teachingNames, type TeachingKind } from './teachingParts.js'
 
 export const partNames = {
   cell: '电池',
@@ -21,7 +21,7 @@ export const partNames = {
   ...teachingNames,
 }
 export type Kind = PartKind | 'junction' | TeachingKind
-export type Piece = Point & { id: string; kind: Kind; name: string; closed: boolean }
+export type Piece = Point & { id: string; kind: Kind; name: string; closed: boolean; rotation?: 270 }
 export type Wire = [string, string]
 export type CircuitGraph = {
   title: string
@@ -228,7 +228,66 @@ function fromTemplate(
   })
   return graph
 }
+
+function resistanceMeasurement(internal: boolean): CircuitGraph {
+  const left = internal ? 92 : 58
+  const voltageLeft = internal ? 45 : left
+  const resistorX = internal ? 166 : 142
+  const resistorY = 152
+  const upperY = resistorY + RHEOSTAT_WIPER_Y
+  const branchRight = internal ? 236 : 226
+  const voltageLead: Wire[] = internal
+    ? [
+        ['JvoltL.a', 'JvoltReturn.a'],
+        ['JvoltReturn.a', 'J3.a'],
+      ]
+    : [['JvoltL.a', 'J1.a']]
+  return {
+    title: '伏安法测电阻 · 电流表' + (internal ? '内接' : '外接'),
+    checked: false,
+    parts: [
+      newPiece('voltmeter', 'V', { x: resistorX, y: upperY }),
+      { ...newPiece('resistor', 'R', { x: resistorX, y: resistorY }), name: '待测电阻' },
+      newPiece('rheostat', 'Rp', { x: 306, y: resistorY }),
+      { ...newPiece('ammeter', 'A', { x: left, y: 246 }), rotation: 270 },
+      newPiece('cell', 'E', { x: 166, y: 336 }),
+      newPiece('switch', 'S', { x: 295, y: 336 }),
+      newPiece('junction', 'J1', { x: left, y: resistorY }),
+      newPiece('junction', 'J2', { x: branchRight, y: resistorY }),
+      newPiece('junction', 'J3', { x: left, y: 336 }),
+      newPiece('junction', 'JvoltL', { x: voltageLeft, y: upperY }),
+      newPiece('junction', 'JvoltR', { x: branchRight, y: upperY }),
+      newPiece('junction', 'JupperR', { x: 405, y: upperY }),
+      newPiece('junction', 'JlowerR', { x: 405, y: 336 }),
+      ...(internal ? [newPiece('junction', 'JvoltReturn', { x: voltageLeft, y: 336 })] : []),
+    ],
+    wires: [
+      ['E.a', 'J3.a'],
+      ['J3.a', 'A.a'],
+      ['A.b', 'J1.a'],
+      ['J1.a', 'R.a'],
+      ['R.b', 'J2.a'],
+      ['J2.a', 'Rp.a'],
+      ['Rp.d', 'JupperR.a'],
+      ['JupperR.a', 'JlowerR.a'],
+      ['JlowerR.a', 'S.b'],
+      ['S.a', 'E.b'],
+      ['V.a', 'JvoltL.a'],
+      ...voltageLead,
+      ['V.b', 'JvoltR.a'],
+      ['JvoltR.a', 'J2.a'],
+    ],
+  }
+}
+
 export function templateWorkspace(command: ExperimentCommand): Workspace {
+  if (command.action === 'open_experiment' && command.circuit === 'voltmeter_ammeter_resistance') {
+    return {
+      active: 0,
+      version: 0,
+      graphs: [resistanceMeasurement(command.connection === 'internal')],
+    }
+  }
   if (command.action === 'open_appliance_circuit') {
     return {
       active: 0,
