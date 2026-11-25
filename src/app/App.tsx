@@ -15,6 +15,7 @@ import { SearchPanel } from '../components/search/SearchPanel.js'
 import { closeSearchPanel } from '../components/search/searchPanelState.js'
 import { MobileHeader } from '../components/session/MobileHeader.js'
 import { CanvasWorkspace } from '../components/session/CanvasWorkspace.js'
+import { OperationGuide } from '../components/session/OperationGuide.js'
 import { SettingsDialog } from '../components/settings/SettingsDialog.js'
 import { Toast } from '../components/base/Toast.js'
 import { showToast } from '../components/base/toastState.js'
@@ -95,6 +96,7 @@ export const App = () => {
         workspace={canvas?.drawing?.workspace}
         disabled={!ready || importingHistory || (activeId !== null && !session)}
       />
+      <OperationGuide />
     </aside>
   )
 

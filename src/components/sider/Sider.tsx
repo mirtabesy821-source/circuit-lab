@@ -8,7 +8,7 @@ import {
   NewChatIcon,
 } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
-import { groupSessions } from '../../services/chat/sessionGroups.js'
+import { groupSessions, type HistoryGrouping } from '../../services/chat/sessionGroups.js'
 import { newChat, removeSession, useChatStore } from '../../services/chat/store.js'
 import type { SessionSummary } from '../../services/chat/types.js'
 import { Button } from '../base/Button.js'
@@ -27,13 +27,15 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const activeId = useChatStore((state) => state.activeId)
   const [now, setNow] = useState(Date.now)
   const [query, setQuery] = useState('')
+  const [grouping, setGrouping] = useState<HistoryGrouping>('time')
+  const [collapsed, setCollapsed] = useState(new Set<string>())
   const groups = useMemo(() => {
     const term = query.trim().toLocaleLowerCase()
     const matches = sessions.filter((session) =>
       (session.title || t('untitledChat')).toLocaleLowerCase().includes(term)
     )
-    return groupSessions(matches, now, t)
-  }, [sessions, query, now, t])
+    return groupSessions(matches, now, t, grouping)
+  }, [sessions, query, now, t, grouping])
   const [deleting, setDeleting] = useState<SessionSummary | null>(null)
   const [deletePending, setDeletePending] = useState(false)
 
@@ -92,14 +94,14 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
       <div className={styles.historyTools}>
         <div className={styles.historyHeading}>
           <h2>{t('workspaceHistory')}</h2>
-          <select aria-label={t('historyGroup')} defaultValue="time">
+          <select
+            aria-label={t('historyGroup')}
+            value={grouping}
+            onChange={(e) => setGrouping(e.target.value as HistoryGrouping)}
+          >
             <option value="time">{t('byTime')}</option>
-            <option value="type" disabled>
-              {t('byType')}
-            </option>
-            <option value="topic" disabled>
-              {t('byTopic')}
-            </option>
+            <option value="type">{t('byType')}</option>
+            <option value="topic">{t('byTopic')}</option>
           </select>
         </div>
         <label className={styles.historySearch}>
@@ -109,7 +111,10 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
             aria-label={t('historySearch')}
             placeholder={t('historySearch')}
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value)
+              setCollapsed(new Set())
+            }}
           />
         </label>
       </div>
@@ -122,15 +127,34 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
           )}
           {groups.map((group) => (
             <div key={group.key} className={styles.section}>
-              <div className={styles.sectionHeader}>{group.label}</div>
-              {group.sessions.map((session) => (
-                <SessionItem
-                  key={session.id}
-                  session={session}
-                  active={session.id === activeId}
-                  onDelete={() => setDeleting(session)}
-                />
-              ))}
+              <button
+                type="button"
+                className={styles.sectionHeader}
+                aria-expanded={!collapsed.has(group.key)}
+                onClick={() =>
+                  setCollapsed((current) => {
+                    const next = new Set(current)
+                    if (next.has(group.key)) {
+                      next.delete(group.key)
+                    } else {
+                      next.add(group.key)
+                    }
+                    return next
+                  })
+                }
+              >
+                {group.label}
+                <span aria-hidden="true">{collapsed.has(group.key) ? '▸' : '▾'}</span>
+              </button>
+              {!collapsed.has(group.key) &&
+                group.sessions.map((session) => (
+                  <SessionItem
+                    key={session.id}
+                    session={session}
+                    active={session.id === activeId}
+                    onDelete={() => setDeleting(session)}
+                  />
+                ))}
             </div>
           ))}
         </div>

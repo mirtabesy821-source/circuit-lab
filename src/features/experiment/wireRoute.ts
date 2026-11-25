@@ -11,6 +11,49 @@ const length = (a: Point, b: Point) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y)
 const between = (n: number, a: number, b: number) => n >= Math.min(a, b) && n <= Math.max(a, b)
 const pointAt = (p: Point) => p.x + ' ' + p.y
 
+function arrowOn(a: Point, b: Point) {
+  return {
+    x: (a.x + b.x) / 2,
+    y: (a.y + b.y) / 2,
+    angle: (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI,
+  }
+}
+
+// Trim each corner and bow the free span. Both ends stay anchored to the original terminals.
+function physicalLead(points: Point[], height: number) {
+  let d = 'M' + pointAt(points[0]),
+    longest = 0
+  let arrow
+  const inset = (a: Point, b: Point, amount: number) => ({
+    x: a.x + Math.sign(b.x - a.x) * amount,
+    y: a.y + Math.sign(b.y - a.y) * amount,
+  })
+  const radius = (i: number) =>
+    i === 0 || i === points.length - 1
+      ? 0
+      : Math.min(14, length(points[i - 1], points[i]) / 3, length(points[i], points[i + 1]) / 3)
+  for (let i = 1; i < points.length; i++) {
+    const p = points[i - 1],
+      q = points[i]
+    const a = inset(p, q, radius(i - 1)),
+      b = inset(q, p, radius(i))
+    const span = length(a, b),
+      center = arrowOn(a, b)
+    const slack = Math.min(12, span * 0.15)
+    const dx = p.x === q.x ? (p.x > VIEW_WIDTH / 2 ? -slack : slack) : 0
+    const dy = p.y === q.y ? (p.y > height - 20 ? -slack : slack) : 0
+    if (i > 1) {
+      d += ' Q' + pointAt(p) + ' ' + pointAt(a)
+    }
+    d += ' Q' + pointAt({ x: center.x + dx, y: center.y + dy }) + ' ' + pointAt(b)
+    if (span > longest && span >= 12) {
+      longest = span
+      arrow = { ...center, x: center.x + dx / 2, y: center.y + dy / 2 }
+    }
+  }
+  return { d, arrow }
+}
+
 // An intersection is a point or a positive length of coincident wire.
 function intersection(s: Segment, t: Segment): Point | number | undefined {
   const h = s.a.y === s.b.y,
@@ -160,6 +203,122 @@ function contactCost(path: Path, other: Path, shared: Point[]) {
   return cost
 }
 
+// Search the remaining free corridors when the fixed candidate shapes cannot avoid another wire.
+function detour(
+  start: Point,
+  end: Point,
+  boxes: Box[],
+  occupied: { path: Path; common: Point[] }[],
+  height: number
+): Path | undefined {
+  const xs = new Set([3, VIEW_WIDTH - 3, start.x, end.x])
+  const ys = new Set([30, height - 3, start.y, end.y])
+  function tracks(x: number, y: number) {
+    for (const offset of [-7, 7]) {
+      xs.add(Math.max(3, Math.min(VIEW_WIDTH - 3, x + offset)))
+      ys.add(Math.max(30, Math.min(height - 3, y + offset)))
+    }
+  }
+  for (const b of boxes) {
+    tracks(b.left, b.top)
+    tracks(b.right, b.bottom)
+  }
+  for (const { path } of occupied) {
+    for (const p of path.points) {
+      tracks(p.x, p.y)
+    }
+  }
+  const x = [...xs].sort((a, b) => a - b),
+    y = [...ys].sort((a, b) => a - b)
+  const point = (i: number) => ({ x: x[i % x.length], y: y[Math.floor(i / x.length)] })
+  const index = (p: Point) => y.indexOf(p.y) * x.length + x.indexOf(p.x)
+  const origin = index(start),
+    goal = index(end)
+  const parent = new Map<number, number>(),
+    cost = new Float64Array(2 * x.length * y.length).fill(Infinity)
+  // Each grid cell has horizontal and vertical arrival states so a bend has an explicit cost.
+  const frontier = new Map<number, number>([
+    [2 * origin, 0],
+    [2 * origin + 1, 0],
+  ])
+  cost[2 * origin] = 0
+  cost[2 * origin + 1] = 0
+  // Bound interactive routing work on crowded, user-drawn boards. Residual crossings retain gaps.
+  for (let expanded = 0; frontier.size && expanded < 2400; expanded++) {
+    let state = -1,
+      priority = Infinity
+    for (const [id, score] of frontier) {
+      if (score < priority) {
+        state = id
+        priority = score
+      }
+    }
+    frontier.delete(state)
+    const i = Math.floor(state / 2),
+      a = point(i)
+    if (i === goal) {
+      const points: Point[] = []
+      for (let k: number | undefined = state; k !== undefined; k = parent.get(k)) {
+        const p = point(Math.floor(k / 2)),
+          last = points.at(-1),
+          prev = points.at(-2)
+        if (
+          last &&
+          prev &&
+          ((p.x === last.x && p.x === prev.x) || (p.y === last.y && p.y === prev.y))
+        ) {
+          points.pop()
+        }
+        points.push(p)
+      }
+      points.reverse()
+      return {
+        points,
+        segments: points.slice(1).map((b, k) => ({ a: points[k], b })),
+        cost: cost[state],
+        blocked: false,
+      }
+    }
+    for (const [j, axis] of [
+      [i - 1, 0],
+      [i + 1, 0],
+      [i - x.length, 1],
+      [i + x.length, 1],
+    ]) {
+      if (
+        j < 0 ||
+        j >= x.length * y.length ||
+        (axis === 0 && Math.floor(j / x.length) !== Math.floor(i / x.length))
+      ) {
+        continue
+      }
+      const b = point(j),
+        next = 2 * j + axis,
+        segment = { a, b }
+      const g = cost[state] + length(a, b) + (state % 2 === axis ? 0 : 14)
+      if (g >= cost[next] || boxes.some((box) => inBox(segment, box))) {
+        continue
+      }
+      if (
+        occupied.some(({ path, common }) =>
+          path.segments.some((other) => {
+            const hit = intersection(segment, other)
+            return (
+              hit !== undefined && (typeof hit === 'number' || !common.some((p) => same(p, hit)))
+            )
+          })
+        )
+      ) {
+        continue
+      }
+      cost[next] = g
+      parent.set(next, state)
+      frontier.set(next, g + length(b, end))
+    }
+  }
+  return undefined
+}
+
 export function routeCircuit(parts: Piece[], wires: Wire[], height: number) {
   const pins = new Map<string, Point>(),
     boxes: Box[] = []
@@ -218,7 +377,13 @@ export function routeCircuit(parts: Piece[], wires: Wire[], height: number) {
       crowded: false,
       routes: straight.map(({ points }) => {
         const full = 'M' + points.map(pointAt).join(' L')
-        return { points, full, visible: full }
+        return {
+          points,
+          full,
+          visible: full,
+          lead: physicalLead(points, height),
+          arrow: length(points[0], points[1]) >= 12 ? arrowOn(points[0], points[1]) : undefined,
+        }
       }),
     }
   }
@@ -227,10 +392,12 @@ export function routeCircuit(parts: Piece[], wires: Wire[], height: number) {
     options: optionsFor(pinPoint(wire[0]), pinPoint(wire[1]), wire, boxes, height),
   }))
   function plan(order: number[]) {
-    const chosen = new Map<number, Path>()
+    const chosen: Path[] = []
     let total = 0
-    for (const i of order) {
-      const occupied = Array.from(chosen, ([j, path]) => ({ path, common: shared(i, j) }))
+    for (const [step, i] of order.entries()) {
+      const occupied = order
+        .slice(0, step)
+        .map((j) => ({ path: chosen[j], common: shared(i, j) }))
       let best = tracks[i].options[0],
         score = Infinity
       for (const candidate of tracks[i].options) {
@@ -249,7 +416,7 @@ export function routeCircuit(parts: Piece[], wires: Wire[], height: number) {
           score = n
         }
       }
-      chosen.set(i, best)
+      chosen[i] = best
       total += score
     }
     return { chosen, total }
@@ -262,13 +429,47 @@ export function routeCircuit(parts: Piece[], wires: Wire[], height: number) {
         wires[i].join().localeCompare(wires[j].join())
     )
   let best = plan(order)
-  if (best.total - order.reduce((sum, i) => sum + tracks[i].options[0].cost, 0) >= 1e4) {
+  const lowerBound = order.reduce((sum, i) => sum + tracks[i].options[0].cost, 0)
+  if (best.total - lowerBound >= 1e4) {
     const reverse = plan([...order].reverse())
     if (reverse.total < best.total) {
       best = reverse
     }
+    // Re-route a conflicted wire against the other wires' actual positions.
+    if (best.total - lowerBound >= 1e4 && wires.length <= 32) {
+      const conflicts = order
+        .map((i) => ({
+          i,
+          cost: order.reduce(
+            (sum, j) =>
+              j === i ? sum : sum + contactCost(best.chosen[i], best.chosen[j], shared(i, j)),
+            0
+          ),
+        }))
+        .filter((item) => item.cost > 0)
+        .sort((a, b) => b.cost - a.cost)
+      for (const { i } of conflicts.slice(0, 6)) {
+        const occupied = order
+          .filter((j) => j !== i)
+          .map((j) => ({ path: best.chosen[j], common: shared(i, j) }))
+        if (!occupied.some(({ path, common }) => contactCost(best.chosen[i], path, common))) {
+          continue
+        }
+        const [a, b] = wires[i]
+        const replacement = detour(
+          pinPoint(a),
+          pinPoint(b),
+          boxes.filter((box) => !box.pin || !wires[i].includes(box.pin)),
+          occupied,
+          height
+        )
+        if (replacement) {
+          best.chosen[i] = replacement
+        }
+      }
+    }
   }
-  const chosen = wires.map((_, i) => best.chosen.get(i) as Path)
+  const chosen = best.chosen
   const gaps = chosen.map((p) => p.segments.map(() => [] as Point[]))
   let crowded = chosen.some((p) => p.blocked)
   for (let i = 0; i < chosen.length; i++) {
@@ -298,24 +499,38 @@ export function routeCircuit(parts: Piece[], wires: Wire[], height: number) {
   const routes = chosen.map((path, i) => {
     const full = 'M' + path.points.map(pointAt).join(' L')
     let visible = 'M' + pointAt(path.points[0])
+    let arrow: ReturnType<typeof arrowOn> | undefined,
+      longest = 0
+    function considerSpan(a: Point, b: Point) {
+      const span = length(a, b)
+      if (span >= 12 && span > longest) {
+        longest = span
+        arrow = arrowOn(a, b)
+      }
+    }
     path.segments.forEach(({ a, b }, k) => {
       const dx = Math.sign(b.x - a.x),
         dy = Math.sign(b.y - a.y)
       let last = -Infinity
+      let start = a
       for (const p of gaps[i][k].sort((p, q) => length(a, p) - length(a, q))) {
         const at = length(a, p)
         if (at === last) {
           continue
         }
         if (at - last >= 10) {
-          visible += ' L' + pointAt({ x: p.x - 5 * dx, y: p.y - 5 * dy })
+          const end = { x: p.x - 5 * dx, y: p.y - 5 * dy }
+          visible += ' L' + pointAt(end)
+          considerSpan(start, end)
         }
-        visible += ' M' + pointAt({ x: p.x + 5 * dx, y: p.y + 5 * dy })
+        start = { x: p.x + 5 * dx, y: p.y + 5 * dy }
+        visible += ' M' + pointAt(start)
         last = at
       }
       visible += ' L' + pointAt(b)
+      considerSpan(start, b)
     })
-    return { full, visible, points: path.points }
+    return { full, visible, points: path.points, lead: physicalLead(path.points, height), arrow }
   })
   return { pins, routes, crowded }
 }

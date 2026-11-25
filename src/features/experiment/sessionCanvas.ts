@@ -9,13 +9,14 @@ import {
   applyEdits,
   editGraph,
   emptyWorkspace,
+  markChanges,
   templateWorkspace,
   type Workspace,
 } from './editorGraph.js'
 import { inspectCircuit } from './inspectCircuit.js'
 
 type CanvasState = {
-  drawing?: { replyId: string; workspace: Workspace }
+  drawing?: { replyId: string; workspace: Workspace; uploadId?: string }
   notice?: Notice
   retryId?: string
 }
@@ -26,22 +27,40 @@ const decoded = new WeakMap<AssistantMessage, DrawingResult>()
 const templates = new WeakMap<object, Workspace>()
 const invalidJson = '绘图指令的 JSON 不完整或格式有误，请重新生成。'
 
-function drawingBlock(reply: AssistantMessage) {
+type CanvasAnswer = { prose: string; command?: string }
+const answers = new WeakMap<AssistantMessage, CanvasAnswer>()
+
+function readCanvasAnswer(reply: AssistantMessage): CanvasAnswer {
+  const cached = answers.get(reply)
+  if (cached) {
+    return cached
+  }
   const answer = buildReplyView(reply, false).answer?.text ?? ''
   const nodes = fromMarkdown(answer).children
-  const block = nodes.findLast(
+  const fences = nodes.filter(
     (node) => node.type === 'code' && node.lang?.toLowerCase() === 'circuit'
   )
-  if (block?.type === 'code') {
-    return block.value
-  }
-  // Without a circuit fence, only the entire answer can be a command, never an example in prose.
+  const block = fences.at(-1)
   const only = nodes.length === 1 ? nodes[0] : undefined
-  if (only?.type === 'code' && only.lang?.toLowerCase() === 'json') {
-    return only.value
+  let result: CanvasAnswer
+  if (block?.type === 'code') {
+    let prose = answer
+    for (const fence of fences.reverse()) {
+      const start = fence.position?.start.offset,
+        end = fence.position?.end.offset
+      if (start !== undefined && end !== undefined) {
+        prose = prose.slice(0, start) + prose.slice(end)
+      }
+    }
+    result = { command: block.value, prose: prose.trim() }
+  } else if (only?.type === 'code' && only.lang?.toLowerCase() === 'json') {
+    result = { command: only.value, prose: '' }
+  } else {
+    const text = answer.trim()
+    result = /^(?:\{|\[\s*(?:\{|\]|"))/.test(text) ? { command: text, prose: '' } : { prose: text }
   }
-  const text = answer.trim()
-  return text.startsWith('{') || text.startsWith('[') ? text : undefined
+  answers.set(reply, result)
+  return result
 }
 
 export function completeCanvasReply(
@@ -51,7 +70,7 @@ export function completeCanvasReply(
   if (reply.stopReason === 'max_tokens' || reply.stopReason === 'refusal') {
     return reply
   }
-  const block = drawingBlock(reply)
+  const block = readCanvasAnswer(reply).command
   if (block === undefined) {
     return reply
   }
@@ -65,6 +84,24 @@ export function completeCanvasReply(
     throw error
   }
   if (value?.action !== 'edit_circuit' && value?.action !== 'explain_fault') {
+    if (
+      base &&
+      ['open_experiment', 'compare_experiments', 'open_appliance_circuit'].includes(value?.action)
+    ) {
+      const decoded = decodeDrawingReply(reply)
+      if (
+        'response' in decoded &&
+        decoded.response.action !== 'clarify' &&
+        decoded.response.action !== 'unsupported'
+      ) {
+        const next = templateWorkspace(decoded.response)
+        next.graphs = next.graphs.map((g, i) => {
+          const previous = base.graphs[next.graphs.length === 1 ? base.active : i]
+          return previous ? markChanges(previous, g) : g
+        })
+        return { ...reply, workspace: next }
+      }
+    }
     return reply
   }
   const workspace = base ?? emptyWorkspace()
@@ -110,7 +147,7 @@ const decodeDrawingReply = (reply: AssistantMessage): DrawingResult => {
   if (cached !== undefined) {
     return cached
   }
-  const block = drawingBlock(reply)
+  const block = readCanvasAnswer(reply).command
   let result: DrawingResult
   if (block === undefined) {
     result = { problem: '回复中没有可执行的绘图指令，请重新生成。' }
@@ -131,6 +168,45 @@ const decodeDrawingReply = (reply: AssistantMessage): DrawingResult => {
   return result
 }
 
+export function conversationText(reply: AssistantMessage): string {
+  if (reply.stopReason === 'refusal') {
+    return describeReply(reply)?.text ?? ''
+  }
+  const { prose, command } = readCanvasAnswer(reply)
+  if (reply.status !== 'done' || !command || reply.stopReason === 'max_tokens') {
+    return prose
+  }
+  if (reply.workspace) {
+    if (prose) {
+      return prose
+    }
+    const graph = reply.workspace.graphs[reply.workspace.active]
+    const explanation = graph.explanation
+    return explanation
+      ? explanation.reason + '\n\n' + explanation.correction
+      : '画布已更新：' + graph.title + '。'
+  }
+  const decoded = decodeDrawingReply(reply)
+  if ('problem' in decoded) {
+    return prose
+  }
+  const result = decoded.response
+  if (result.action === 'clarify' || result.action === 'unsupported') {
+    const detail = result.action === 'clarify' ? result.question : result.message
+    return !prose || prose.includes(detail) ? prose || detail : prose + '\n\n' + detail
+  }
+  if (prose) {
+    return prose
+  }
+  return (
+    '已绘制' +
+    templateWorkspace(result)
+      .graphs.map((g) => '《' + g.title + '》')
+      .join('和') +
+    '。'
+  )
+}
+
 export const getSessionCanvas = (session: Session, t: typeof translate): CanvasState => {
   const messages = getVisibleMessages(session)
   const state: CanvasState = {}
@@ -140,6 +216,8 @@ export const getSessionCanvas = (session: Session, t: typeof translate): CanvasS
       continue
     }
     const latest = index === messages.length - 1
+    const question = messages[index - 1]
+    const uploaded = question?.role === 'user' && question.files.length > 0
     if (
       reply.status !== 'done' ||
       reply.stopReason === 'refusal' ||
@@ -161,9 +239,21 @@ export const getSessionCanvas = (session: Session, t: typeof translate): CanvasS
       }
       continue
     }
+    const { command, prose } = readCanvasAnswer(reply)
+    if (latest && uploaded && !prose && (reply.workspace || command)) {
+      state.notice = { text: '本轮尚未返回题目分析，可重试或继续提问。' }
+      state.retryId = reply.id
+    }
     if (reply.workspace) {
       state.drawing = { replyId: reply.id, workspace: reply.workspace }
       break
+    }
+    if (command === undefined && prose) {
+      if (latest && uploaded) {
+        state.notice = { text: '本轮仅返回了文字，尚未绘制这道题的电路。可补充题图或重试。' }
+        state.retryId = reply.id
+      }
+      continue
     }
     const decodedReply = decodeDrawingReply(reply)
     if ('problem' in decodedReply) {
@@ -184,11 +274,24 @@ export const getSessionCanvas = (session: Session, t: typeof translate): CanvasS
       break
     }
     if (latest) {
-      state.notice = { text: result.action === 'clarify' ? result.question : result.message }
+      state.notice = {
+        presentation: 'response',
+        text: result.action === 'clarify' ? result.question : result.message,
+      }
+      state.retryId = undefined
     }
   }
   if (!state.drawing && session.manualWorkspace) {
     state.drawing = { replyId: 'manual', workspace: session.manualWorkspace }
+  }
+  if (state.drawing && state.drawing.replyId !== 'manual') {
+    const drawingIndex = messages.findIndex((m) => m.id === state.drawing?.replyId)
+    const upload = messages
+      .slice(0, drawingIndex)
+      .findLast((m) => m.role === 'user' && m.files.length > 0)
+    if (upload) {
+      state.drawing.uploadId = upload.id
+    }
   }
   return state
 }

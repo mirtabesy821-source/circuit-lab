@@ -118,6 +118,32 @@
 .wire[data-live='true'] .line {
   stroke: var(--live);
 }
+.insulation {
+  stroke: var(--dsw-alias-bg-base);
+  stroke-width: 5.5;
+  pointer-events: none;
+}
+.flowArrow {
+  fill: none;
+  stroke: var(--live);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.wire[data-changed='true'] .line,
+.changeRing {
+  stroke: var(--change-color);
+}
+.changeRing {
+  fill: none;
+  stroke-width: 1.8;
+  stroke-dasharray: 4 3;
+  pointer-events: none;
+}
+.changeKey {
+  color: var(--change-color);
+}
 [data-measurement='true'] .wire .line {
   stroke-width: 1.6;
 }

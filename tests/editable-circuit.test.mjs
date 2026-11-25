@@ -341,3 +341,40 @@ test('invalid batches leave the student diagram intact and removing a part remov
     false
   )
 })
+
+test('a six-junction loop can detour around aligned terminals with no crossing', () => {
+  const parts = [[260,270],[110,230],[260,190],[210,70],[260,230],[260,110]]
+    .map(([x,y], i) => ({ id: 'J' + i, kind: 'junction', name: '', x, y, closed: true }))
+  const wires = parts.map((p,i) => [p.id + '.a', parts[(i + 1) % parts.length].id + '.a'])
+  const { routes, pins, crowded } = routeCircuit(parts, wires, 330)
+  assert.equal(crowded, false)
+  assertSeparate(routes, wires, pins)
+})
+
+test('a curved physical lead anchors at the same pins and follows conventional DC current', () => {
+  const parts = [['cell', 'E'], ['lamp', 'L']]
+  const wires = [['L.a','E.a'], ['L.b','E.b']]
+  const graph = assemble(parts, wires)
+  const directions = inspectCircuit(graph).directions
+  assert.equal(directions.get('E.a|L.a'), -1)
+  assert.equal(directions.get('E.b|L.b'), 1)
+  const { routes } = routeCircuit(graph.parts, graph.wires, 240)
+  for (const route of routes) {
+    const [a,b] = [route.points[0], route.points.at(-1)]
+    assert.ok(route.lead.d.startsWith('M' + a.x + ' ' + a.y + ' Q'))
+    assert.ok(route.lead.d.endsWith(' ' + b.x + ' ' + b.y))
+    assert.ok(route.lead.arrow && route.arrow)
+  }
+  assert.equal(inspectCircuit(applyEdits(graph, [set('L', false)])).directions.size, 0)
+  assert.equal(inspectCircuit(applyEdits(graph, [connect('E.a','E.b')])).directions.size, 0)
+  assert.equal(inspectCircuit(assemble([['ac','E'], parts[1]], wires)).directions.size, 0)
+})
+
+test('measurement diagrams flag concurrent shorted supply and bypassed load', () => {
+  const graph = assemble([['cell','E'], ['lamp','L'], ['voltmeter','V']],
+    [['E.a','L.a'], ['L.b','E.b'], ['V.a','L.a'], ['V.b','L.b'], ['E.a','E.b']])
+  const ids = inspectCircuit(graph).findings.map((f) => f.id)
+  assert.ok(ids.includes('short:E') && ids.includes('bypass:L'))
+  const reversed = assemble([['cell','E'], ['voltmeter','V']], [['E.a','V.b'], ['E.b','V.a']])
+  assert.ok(inspectCircuit(reversed).findings.some((f) => f.id === 'polarity:V'))
+})

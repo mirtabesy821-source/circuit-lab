@@ -1083,6 +1083,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             ...prepared.question,
             content:
               prepared.question.content +
+              (prepared.question.files.length > 0
+                ? '\n\n请结合本轮附件中的题目作答。题意清楚时，同一轮给出与题图一致的电路图和对这道题的文字分析；缺少决定接法的条件时，请说明要补充哪处。'
+                : '') +
               '\n\n画布协议 editable-v1。以下是当前选中电路的数据快照：\n' +
               snapshot,
           },

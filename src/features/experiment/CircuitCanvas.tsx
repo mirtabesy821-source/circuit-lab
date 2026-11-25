@@ -10,6 +10,7 @@ import {
   editGraph,
   editablePosition,
   isSupply,
+  markChanges,
   terminals,
   pairKey,
   type CircuitGraph,
@@ -49,6 +50,14 @@ function Circuit({
   updatePresentation: (changes: Partial<Presentation>) => void
 }) {
   const graph = workspace.graphs[index]
+  const disconnectedPins = useMemo(
+    () => new Set(graph.changes?.removedWires.flat()),
+    [graph.changes]
+  )
+  const removedItems = graph.changes && [
+    ...graph.changes.removedParts,
+    ...graph.changes.removedWires.map((wire) => wire.join(' ↔ ')),
+  ]
   const schematicStudy = diagramOnly(graph.parts)
   const { zoom, markerView } = presentation
   const view = presentation.view ?? (schematicStudy ? 'schematic' : 'physical')
@@ -77,7 +86,17 @@ function Circuit({
     moved: boolean
   }>()
   const ignoreClick = useRef(false)
-  const { live, findings } = useMemo(() => inspectCircuit(graph), [graph])
+  const inspection = useMemo(() => inspectCircuit(graph), [graph])
+  const { live, directions } = inspection
+  const findings = useMemo(
+    () =>
+      graph.checked
+        ? inspection.findings
+        : inspection.findings.filter(
+            (f) => !f.id.startsWith('open:') && !f.id.startsWith('selector:')
+          ),
+    [inspection, graph.checked]
+  )
   const parts = preview
     ? graph.parts.map((p) => (p.id === preview.id ? { ...p, ...preview.point } : p))
     : graph.parts
@@ -340,21 +359,23 @@ function Circuit({
           </button>
           <button
             onClick={() => {
-              commit({
-                ...graph,
-                parts: graph.parts.map((p) => {
-                  const orig = initial.current.parts.find((o) => o.id === p.id)
-                  return {
-                    ...p,
-                    x: orig?.x ?? p.x,
-                    y: orig?.y ?? p.y,
-                    closed: orig?.closed ?? p.kind !== 'switch',
-                  }
-                }),
-                checked: false,
-                focus: undefined,
-                explanation: undefined,
-              })
+              commit(
+                markChanges(graph, {
+                  ...graph,
+                  parts: graph.parts.map((p) => {
+                    const orig = initial.current.parts.find((o) => o.id === p.id)
+                    return {
+                      ...p,
+                      x: orig?.x ?? p.x,
+                      y: orig?.y ?? p.y,
+                      closed: orig?.closed ?? p.kind !== 'switch',
+                    }
+                  }),
+                  checked: false,
+                  focus: undefined,
+                  explanation: undefined,
+                })
+              )
               select(undefined)
               setStartPin(undefined)
             }}
@@ -366,7 +387,7 @@ function Circuit({
             onClick={() => {
               setHiddenFault(undefined)
               commit({ ...graph, checked: true }, false)
-              if (!findings.length) {
+              if (!inspection.findings.length) {
                 setFeedback(
                   schematicStudy
                     ? '已核对接线端。此图用于分析接法，数值和动态过程需按题设判断。'
@@ -497,6 +518,11 @@ function Circuit({
                     ))}
                 {graph.wires.map(([a, b], i) => {
                   const key = pairKey(a, b)
+                  const route = routes[i],
+                    physical = drawing === 'physical'
+                  const path = physical ? route.lead.d : route.full
+                  const arrow = physical ? route.lead.arrow : route.arrow
+                  const direction = directions.get(key)
                   const chosen =
                     selected?.type === 'wire' && pairKey(selected.from, selected.to) === key
                   return (
@@ -504,10 +530,19 @@ function Circuit({
                       key={key}
                       tabIndex={0}
                       role="button"
-                      aria-label={'导线 ' + a + ' 到 ' + b}
+                      aria-label={
+                        '导线 ' +
+                        a +
+                        ' 到 ' +
+                        b +
+                        (direction
+                          ? '，电流从 ' + (direction === 1 ? a + ' 流向 ' + b : b + ' 流向 ' + a)
+                          : '')
+                      }
                       aria-pressed={chosen}
                       className={ui.wire}
                       data-live={live.has(key)}
+                      data-changed={graph.changes?.wires.includes(key)}
                       data-chosen={chosen}
                       onClick={() => {
                         select({ type: 'wire', from: a, to: b })
@@ -520,8 +555,16 @@ function Circuit({
                         }
                       }}
                     >
-                      <path d={routes[i].full} stroke="transparent" strokeWidth="13" />
-                      <path d={routes[i].visible} className={ui.line} />
+                      <path d={path} stroke="transparent" strokeWidth="13" />
+                      {physical && <path d={path} className={ui.insulation} />}
+                      <path d={physical ? path : route.visible} className={ui.line} />
+                      {arrow && direction && (
+                        <path
+                          className={ui.flowArrow}
+                          d="M-4 -3.5 L3 0 L-4 3.5"
+                          transform={`translate(${arrow.x} ${arrow.y}) rotate(${arrow.angle + (direction < 0 ? 180 : 0)})`}
+                        />
+                      )}
                     </g>
                   )
                 })}
@@ -585,6 +628,18 @@ function Circuit({
                       data-chosen={chosen}
                       data-joining={Boolean(startPin)}
                     >
+                      {graph.changes?.parts.includes(p.id) && (
+                        <rect
+                          className={ui.changeRing}
+                          x={junction ? -7 : -34}
+                          y={junction ? -7 : Math.min(-26, hitTop)}
+                          width={junction ? 14 : 68}
+                          height={junction ? 14 : hitBottom - Math.min(-26, hitTop)}
+                          rx={junction ? 7 : 8}
+                        >
+                          <title>本次修改 · {p.id}</title>
+                        </rect>
+                      )}
                       {!junction && p.kind !== 'junction' && (
                         <g
                           role="button"
@@ -709,6 +764,9 @@ function Circuit({
                               fill="transparent"
                             />
                             <circle className={ui.socket} cx={x} r={junction ? 3.4 : 3.6} />
+                            {disconnectedPins.has(pin) && (
+                              <circle className={ui.changeRing} cx={x} r="6" />
+                            )}
                             {!junction && (
                               <text className={ui.pinLabel} x={x} y="-9">
                                 {pin.slice(-1)}
@@ -744,46 +802,43 @@ function Circuit({
                     </g>
                   )
                 })}
-                {graph.checked &&
-                  findings.map((f, i) => {
-                    const p = pins.get(f.pin)
-                    if (!p) {
-                      return null
-                    }
-                    return (
-                      <g
-                        key={f.id}
-                        role="button"
-                        tabIndex={0}
-                        aria-label={'标注 ' + (i + 1) + ' ' + f.title}
-                        ref={
-                          f.id === focus?.id && drawing === noteDrawing ? activeMarker : undefined
+                {findings.map((f, i) => {
+                  const p = pins.get(f.pin)
+                  if (!p) {
+                    return null
+                  }
+                  return (
+                    <g
+                      key={f.id}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={'标注 ' + (i + 1) + ' ' + f.title}
+                      ref={f.id === focus?.id && drawing === noteDrawing ? activeMarker : undefined}
+                      data-note-obstacle=""
+                      aria-expanded={Boolean(
+                        noteOpen && f.id === focus?.id && drawing === noteDrawing
+                      )}
+                      aria-controls={
+                        noteOpen && f.id === focus?.id && drawing === noteDrawing
+                          ? noteId
+                          : undefined
+                      }
+                      className={ui.marker}
+                      transform={`translate(${p.x + 12} ${p.y - 16 - findings.slice(0, i).filter((prev) => prev.pin === f.pin).length * 18})`}
+                      onClick={() => stamp(f.id, drawing)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          stamp(f.id, drawing)
                         }
-                        data-note-obstacle=""
-                        aria-expanded={Boolean(
-                          noteOpen && f.id === focus?.id && drawing === noteDrawing
-                        )}
-                        aria-controls={
-                          noteOpen && f.id === focus?.id && drawing === noteDrawing
-                            ? noteId
-                            : undefined
-                        }
-                        className={ui.marker}
-                        transform={`translate(${p.x + 12} ${p.y - 16 - findings.slice(0, i).filter((prev) => prev.pin === f.pin).length * 18})`}
-                        onClick={() => stamp(f.id, drawing)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault()
-                            stamp(f.id, drawing)
-                          }
-                        }}
-                      >
-                        <title>{f.title}</title>
-                        <circle r="9" />
-                        <text y="4">{i + 1}</text>
-                      </g>
-                    )
-                  })}
+                      }}
+                    >
+                      <title>{f.title}</title>
+                      <circle r="9" />
+                      <text y="4">{i + 1}</text>
+                    </g>
+                  )
+                })}
               </g>
             ))}
           </svg>
@@ -839,7 +894,18 @@ function Circuit({
         </div>
       </div>
       <div className={ui.hint} role="status">
-        {routes.some((r) => r.full !== r.visible) && <span>跨线处留隙，两条导线各自通过。 </span>}
+        {graph.changes && (
+          <span className={ui.changeKey}>
+            紫色标出本次修改。
+            {removedItems &&
+              removedItems.length > 0 &&
+              '已移除 ' + removedItems.join('、') + '。'}{' '}
+          </span>
+        )}
+        {directions.size > 0 && <span>箭头表示电流方向。 </span>}
+        {view !== 'physical' && routes.some((r) => r.full !== r.visible) && (
+          <span>电路图跨线处留隙，两条导线各自通过。 </span>
+        )}
         {schematicStudy && <span>教学原理图 · 可编辑接线，仪表读数和动态过程需按题设分析。 </span>}
         {crowded && <span>此处接线空间不足，请拉开元件或接线点以看清走线。 </span>}
         {feedback ||
@@ -853,10 +919,15 @@ function Circuit({
 }
 
 // A new AI reply starts its own undo history, while the student's chosen view stays open.
-function CircuitPanel({ replyId, ...props }: CircuitProps & { replyId: string }) {
+function CircuitPanel({
+  replyId,
+  schematic,
+  ...props
+}: CircuitProps & { replyId: string; schematic: boolean }) {
   const [presentation, setPresentation] = useState<Presentation>({
     zoom: 1,
-    markerView: 'physical',
+    view: schematic ? 'schematic' : undefined,
+    markerView: schematic ? 'schematic' : 'physical',
   })
   return (
     <Circuit
@@ -872,15 +943,18 @@ export function CircuitCanvas({
   sessionId,
   workspace,
   replyId,
+  schematic = false,
 }: {
   sessionId: string
   workspace: Workspace
   replyId: string
+  schematic?: boolean
 }) {
   return workspace.graphs.map((_, index) => (
     <CircuitPanel
       key={index}
       replyId={replyId}
+      schematic={schematic}
       sessionId={sessionId}
       workspace={workspace}
       index={index}

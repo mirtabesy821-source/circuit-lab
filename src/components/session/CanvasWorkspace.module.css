@@ -180,19 +180,73 @@
   box-sizing: border-box;
   width: min(100% - 48px, 780px);
   margin: 0 auto;
-  padding: 0 0 max(24px, env(safe-area-inset-bottom));
+  padding: 6px 0 max(12px, env(safe-area-inset-bottom));
 }
-.composer::before {
-  content: '';
-  position: absolute;
-  bottom: 100%;
-  left: 0;
-  width: 100%;
-  height: 30px;
-  background: linear-gradient(transparent, var(--dsw-alias-bg-base));
-  pointer-events: none;
+.discussion {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: 0;
+  flex: 0 1 clamp(110px, 24%, 265px);
+  border-top: 1px solid var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-label-primary);
+}
+.discussion h2,
+.log {
+  width: min(calc(100% - 48px), 780px);
+}
+.discussion h2 {
+  margin: 0;
+  padding: 10px 0 6px;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.log {
+  overflow-y: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  min-height: 0;
+  scrollbar-gutter: stable;
+}
+.turn {
+  display: grid;
+  grid-template-columns: 3em minmax(0, 1fr);
+  gap: 6px;
+  padding: 7px 0;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.turn > strong {
+  color: var(--dsw-alias-brand-text);
+  font-size: 12px;
+  line-height: 24px;
+}
+.turn[data-student='true'] > strong,
+.prompt {
+  color: var(--dsw-alias-label-secondary);
+}
+.turn p,
+.prompt {
+  margin: 0;
+  line-height: 1.6;
+}
+.turn[data-student='true'] p {
+  white-space: pre-wrap;
+}
+.prompt {
+  font-size: 14px;
+}
+.attachments {
+  --message-file-image-size: 64px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 @media (max-width: 767px) {
+  .discussion h2,
+  .log {
+    width: calc(100% - 24px);
+  }
   .composer {
     width: calc(100% - 24px);
     padding-bottom: max(12px, env(safe-area-inset-bottom));

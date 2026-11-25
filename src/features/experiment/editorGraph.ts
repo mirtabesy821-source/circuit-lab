@@ -21,13 +21,20 @@ export const partNames = {
   ...teachingNames,
 }
 export type Kind = PartKind | 'junction' | TeachingKind
-export type Piece = Point & { id: string; kind: Kind; name: string; closed: boolean; rotation?: 270 }
+export type Piece = Point & {
+  id: string
+  kind: Kind
+  name: string
+  closed: boolean
+  rotation?: 270
+}
 export type Wire = [string, string]
 export type CircuitGraph = {
   title: string
   parts: Piece[]
   wires: Wire[]
   checked: boolean
+  changes?: { parts: string[]; wires: string[]; removedParts: string[]; removedWires: Wire[] }
   focus?: string
   explanation?: { fault: string; reason: string; correction: string }
 }
@@ -93,6 +100,36 @@ export type Edit =
   | { op: 'connect' | 'disconnect'; from: string; to: string }
   | { op: 'move'; id: string; x: number; y: number }
   | { op: 'set'; id: string; closed: boolean }
+
+export function markChanges(before: CircuitGraph, after: CircuitGraph): CircuitGraph {
+  if (!before.parts.length) {
+    return after
+  }
+  const oldParts = new Map(before.parts.map((p) => [p.id, p]))
+  const currentIds = new Set(after.parts.map((p) => p.id))
+  const wireKeys = (graph: CircuitGraph) => new Set(graph.wires.map(([a, b]) => pairKey(a, b)))
+  const oldWires = wireKeys(before),
+    newWires = wireKeys(after)
+  const parts = after.parts
+    .filter((p) => {
+      const old = oldParts.get(p.id)
+      return (
+        !old ||
+        old.kind !== p.kind ||
+        old.name !== p.name ||
+        old.closed !== p.closed ||
+        old.x !== p.x ||
+        old.y !== p.y ||
+        old.rotation !== p.rotation
+      )
+    })
+    .map((p) => p.id)
+  const wires = [...newWires].filter((key) => !oldWires.has(key))
+  const removedParts = before.parts.filter((p) => !currentIds.has(p.id)).map((p) => p.id)
+  const removedWires = before.wires.filter(([a, b]) => !newWires.has(pairKey(a, b)))
+  const changed = parts.length || wires.length || removedParts.length || removedWires.length
+  return { ...after, changes: changed ? { parts, wires, removedParts, removedWires } : undefined }
+}
 
 export function applyEdits(original: CircuitGraph, edits: Edit[]): CircuitGraph {
   let { parts, wires, checked } = original
@@ -171,13 +208,13 @@ export function applyEdits(original: CircuitGraph, edits: Edit[]): CircuitGraph 
     }
   }
   const onlyMoved = edits.every((e) => e.op === 'move')
-  return {
+  return markChanges(original, {
     ...original,
     parts,
     wires,
     checked,
     ...(onlyMoved ? {} : { focus: undefined, explanation: undefined }),
-  }
+  })
 }
 
 function fromTemplate(

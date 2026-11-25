@@ -11,6 +11,7 @@ import { openSettings } from '../settings/settingsDialogState.js'
 import { useTranslate } from '../../i18n/index.js'
 import { ChatInput } from '../chatInput/ChatInput.js'
 import { MobileHeader } from './MobileHeader.js'
+import { CircuitConversation } from './CircuitConversation.js'
 import styles from './CanvasWorkspace.module.css'
 
 export const CanvasWorkspace = ({
@@ -69,7 +70,8 @@ export const CanvasWorkspace = ({
         {canvas?.drawing && session ? (
           <div className={styles.board}>
             <CircuitCanvas
-              key={session.id}
+              key={session.id + '/' + (canvas.drawing.uploadId ?? '')}
+              schematic={Boolean(canvas.drawing.uploadId)}
               replyId={canvas.drawing.replyId}
               sessionId={session.id}
               workspace={canvas.drawing.workspace}
@@ -89,11 +91,13 @@ export const CanvasWorkspace = ({
           </div>
         )}
       </section>
+      <CircuitConversation key={session?.id ?? 'new'} session={session} />
       <div className={styles.composer}>
         <div role="status" className={styles.status}>
           {streaming
             ? t('drawingInProgress')
-            : canvas?.notice && (
+            : canvas?.notice &&
+              canvas.notice.presentation !== 'response' && (
                 <>
                   <span>{canvas.notice.text}</span>
                   {canvas.notice.action === 'apiKey' && (

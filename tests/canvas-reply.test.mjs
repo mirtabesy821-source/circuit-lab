@@ -20,7 +20,7 @@ const resolver = registerHooks({
     return next(url, context)
   },
 })
-const { completeCanvasReply, getSessionCanvas } =
+const { completeCanvasReply, getSessionCanvas, conversationText } =
   await import('../src/features/experiment/sessionCanvas.ts')
 resolver.deregister()
 delete globalThis.__API_ORIGIN__
@@ -39,6 +39,18 @@ const makeReply = (text, extra) => ({
   ...extra,
 })
 const canvas = (...messages) => getSessionCanvas({ messages }, (key) => key)
+
+test('AI edits record just the surviving changes and describe removed connections', () => {
+  const base = canvas(makeReply(fence('circuit', template))).drawing.workspace
+  const g = base.graphs[0], [from,to] = g.wires[0]
+  const result = completeCanvasReply(makeReply(fence('circuit', { action: 'edit_circuit', edits: [
+    { op: 'set', id: 'S', closed: true }, { op: 'disconnect', from, to },
+  ] })), base)
+  assert.deepEqual(result.workspace.graphs[0].changes, { parts: ['S'], wires: [], removedParts: [], removedWires: [[from,to]] })
+  assert.equal(base.graphs[0].changes, undefined)
+  const restored = completeCanvasReply(makeReply(fence('circuit', template)), result.workspace)
+  assert.deepEqual(restored.workspace.graphs[0].changes, { parts: ['S'], wires: [[from,to].sort().join('|')], removedParts: [], removedWires: [] })
+})
 
 test('templates and edits use the same validation in circuit fences, JSON fences and raw JSON', () => {
   for (const format of [
@@ -70,8 +82,8 @@ test('explicit circuit fence wins; JSON samples, competing blocks and unknown ac
   for (const text of ['例如\n\n' + code, code + '\n\n' + fence('json', edit), '只做口头分析。']) {
     const result = canvas(completeCanvasReply(makeReply(text)))
     assert.equal(result.drawing, undefined)
-    assert.match(result.notice.text, /没有可执行的绘图指令/)
-    assert.equal(result.retryId, 'a')
+    assert.equal(result.notice, undefined)
+    assert.equal(result.retryId, undefined)
   }
   for (const text of [fence('json', { action: 'made_up' }), '{"voltage":3}', '[]']) {
     const result = canvas(completeCanvasReply(makeReply(text)))
@@ -80,6 +92,24 @@ test('explicit circuit fence wins; JSON samples, competing blocks and unknown ac
     assert.equal(result.retryId, 'a')
   }
   assert.throws(() => completeCanvasReply(makeReply('{"action":')), /JSON 不完整或格式有误/)
+})
+test('an uploaded problem draws and explains in one reply; follow-up analysis preserves that drawing', () => {
+  const question = { id: 'photo', role: 'user', files: [{ id: 'image' }], content: '' }
+  const explanation = 'L1 和 L2 依次接入同一回路。断开 S 后，两灯都熄灭。'
+  const reply = makeReply(explanation + '\n\n' + fence('circuit', template))
+  const drawing = canvas(question, reply).drawing
+  assert.equal(drawing.uploadId, question.id)
+  assert.equal(conversationText(reply), explanation)
+  const follow = makeReply('因为串联电路只有一条电流路径。', { id: 'follow' })
+  const result = canvas(question, reply, { id: 'q2', role: 'user', content: '为什么？', files: [] }, follow)
+  assert.equal(result.drawing.workspace, drawing.workspace)
+  assert.equal(result.drawing.uploadId, question.id)
+  assert.equal(result.notice, undefined)
+  assert.equal(conversationText(follow), follow.blocks[0].text)
+  assert.equal(conversationText(makeReply(explanation + '\n\n```circuit\n{"action":', { status: 'streaming' })), explanation)
+  assert.match(canvas(question, follow).notice.text, /尚未绘制/)
+  assert.equal(conversationText(makeReply(fence('circuit', {action:'clarify', question:'S 是否闭合？'}))), 'S 是否闭合？')
+  assert.equal(conversationText(makeReply('照片右侧被遮挡。\n\n' + fence('circuit', {action:'clarify', question:'S 是否闭合？'}))), '照片右侧被遮挡。\n\nS 是否闭合？')
 })
 test('a truncated or malformed reply preserves the previous drawing and identifies the retry target', () => {
   const older = makeReply(fence('circuit', template), { id: 'older' })

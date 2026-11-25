@@ -24,6 +24,77 @@
 .modePicker {
   position: relative;
 }
+.guideButton,
+.guide button {
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 0 10px;
+  height: 40px;
+}
+.guide {
+  box-sizing: border-box;
+  inset: 0 0 0 auto;
+  margin: 0;
+  width: min(440px, 100%);
+  max-width: 100%;
+  height: 100dvh;
+  max-height: 100%;
+  padding: 0;
+  border: 0;
+  border-inline-start: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+}
+.guide[open] {
+  display: flex;
+  flex-direction: column;
+}
+.guide::backdrop {
+  background: rgb(0 0 0 / 28%);
+}
+.guide header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 22px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+}
+.guide h2 {
+  margin: 0;
+  font-size: 19px;
+}
+.guide > div {
+  padding: 0 22px 24px;
+  overflow-y: auto;
+}
+.guide section {
+  padding: 15px 0;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+}
+.guide h3 {
+  font-size: 15px;
+  margin: 0 0 6px;
+}
+.guide p {
+  margin: 0;
+  line-height: 1.7;
+  font-size: 14px;
+  color: var(--dsw-alias-label-secondary);
+}
+@media (max-width: 440px) {
+  .modeRail {
+    gap: 3px;
+  }
+  .guideButton {
+    padding: 0 5px;
+  }
+}
 .modeGlyph {
   position: absolute;
   inset-inline-start: 8px;

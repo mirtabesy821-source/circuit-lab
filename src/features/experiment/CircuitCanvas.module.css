@@ -1,6 +1,7 @@
 .circuit {
   --wire: var(--dsw-alias-label-primary);
   --live: #087a66;
+  --change-color: #7541ae;
   --stage-height: max(240px, calc(100cqh - 150px));
   display: grid;
   gap: 12px;
@@ -19,6 +20,7 @@
 }
 body[data-ds-dark-theme] .circuit {
   --live: #61cdb6;
+  --change-color: #d0a1ff;
 }
 .heading {
   display: flex;

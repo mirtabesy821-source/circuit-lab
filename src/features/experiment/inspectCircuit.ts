@@ -33,10 +33,11 @@ function walk(start: string, neighbors: Map<string, string[]>) {
 }
 
 // 仅作通断演示。用相同的负载电阻和很小的导线电阻解节点电势，不输出额定电流或功率。
-function energized(edges: Edge[], positive: string, negative: string) {
+function currentDirections(edges: Edge[], positive: string, negative: string) {
+  const directions = new Map<string, 1 | -1>()
   const reachable = walk(positive, adjacency(edges))
   if (!reachable.has(negative)) {
-    return new Set<string>()
+    return directions
   }
   const unknown = [...reachable.keys()].filter((p) => p !== positive && p !== negative)
   const idx = new Map(unknown.map((p, i) => [p, i]))
@@ -83,19 +84,27 @@ function energized(edges: Edge[], positive: string, negative: string) {
     }
     volts.set(unknown[i], v / m[i][i])
   }
-  return new Set(
-    edges
-      .filter(
-        ({ a, b, weight }) => Math.abs((volts.get(a) ?? 0) - (volts.get(b) ?? 0)) * weight > 1e-7
-      )
-      .map((e) => e.key)
-  )
+  for (const { a, b, weight, key } of edges) {
+    const va = volts.get(a),
+      vb = volts.get(b)
+    if (va === undefined || vb === undefined) {
+      continue
+    }
+    const current = (va - vb) * weight
+    if (Math.abs(current) > 1e-7) {
+      directions.set(key, current > 0 ? 1 : -1)
+    }
+  }
+  return directions
 }
 function metalEdges(g: CircuitGraph): Edge[] {
   const wires = g.wires.map(([a, b]) => ({ a, b, key: pairKey(a, b), weight: 1000 }))
   for (const p of g.parts) {
     if ((p.kind === 'switch' && p.closed) || p.kind === 'changeover') {
       wires.push({ a: p.id + '.a', b: p.id + (p.closed ? '.b' : '.c'), key: p.id, weight: 1000 })
+    }
+    if (p.kind === 'rheostat') {
+      wires.push({ a: p.id + '.c', b: p.id + '.d', key: p.id, weight: 1000 })
     }
   }
   return wires
@@ -105,15 +114,63 @@ export function inspectCircuit(g: CircuitGraph) {
     const findings: Finding[] = []
     const wired = new Set(g.wires.flat())
     const metal = adjacency(metalEdges(g))
+    const sources = g.parts.filter(isSupply)
+    const dc =
+      sources.length === 1 && sources[0].kind === 'cell' ? terminals(sources[0]) : undefined
+    const positive = dc && walk(dc[0], metal),
+      negative = dc && walk(dc[1], metal)
+    if (!sources.length) {
+      findings.push({
+        id: 'supply-count',
+        pin: terminals(g.parts[0])[0],
+        title: '缺少电源',
+        reason: '图中没有供电元件。',
+        correction: '若要构成工作电路，请接入电源。',
+      })
+    }
     for (const p of g.parts) {
       const [a, b] = terminals(p)
       if (
+        p.kind === 'voltmeter' &&
+        dc &&
+        positive?.has(b) &&
+        negative?.has(a) &&
+        !positive.has(dc[1])
+      ) {
+        findings.push({
+          id: 'polarity:' + p.id,
+          pin: a,
+          title: '电压表正负接线柱接反',
+          reason: '负接线柱连到了电源正极，正接线柱连到了电源负极。',
+          correction: '断开开关，对调电压表的两根引线。',
+        })
+      }
+      if (b && walk(a, metal).has(b)) {
+        if (isSupply(p)) {
+          findings.push({
+            id: 'short:' + p.id,
+            pin: a,
+            title: '电源短路',
+            reason: '两个电源端子经导线或闭合触点直接相通。',
+            correction: '断开电源，移除跨接两极的导电旁路。',
+          })
+        } else if (terminals(p).length === 2 && p.kind !== 'switch') {
+          findings.push({
+            id: 'bypass:' + p.id,
+            pin: a,
+            title: '元件被短接',
+            reason: p.name + ' 的两端接到了同一个导电节点。',
+            correction: '检查跨接两端的导线，按实验接法移除旁路。',
+          })
+        }
+      }
+      if (
         p.kind === 'ammeter' &&
-        g.parts.filter(isSupply).some((s) => {
+        sources.some((s) => {
           const [u, v] = terminals(s),
             pos = walk(u, metal),
             neg = walk(v, metal)
-          return (pos.has(a) && neg.has(b)) || (pos.has(b) && neg.has(a))
+          return !pos.has(v) && ((pos.has(a) && neg.has(b)) || (pos.has(b) && neg.has(a)))
         })
       ) {
         findings.push({
@@ -125,28 +182,34 @@ export function inspectCircuit(g: CircuitGraph) {
         })
       }
       const pins = terminals(p)
+      const danglingJunction =
+        p.kind === 'junction' && g.wires.filter((wire) => wire.includes(a)).length === 1
       const groups =
         p.kind === 'relay'
           ? [[pins[0]], [pins[1]], [pins[2]], pins.slice(3)]
           : p.kind === 'changeover'
             ? [[pins[0]], pins.slice(1)]
             : p.kind === 'rheostat'
-              ? [pins.slice(0, 2), wired.has(a) && wired.has(b) ? pins.slice(0, 2) : pins.slice(2)]
+              ? wired.has(a) && wired.has(b)
+                ? []
+                : [pins.slice(0, 2), pins.slice(2)]
               : pins.map((pin) => [pin])
       for (const group of groups) {
-        if (!group.some((pin) => wired.has(pin))) {
+        if (!group.some((pin) => wired.has(pin)) || danglingJunction) {
           const pin = group[0]
           findings.push({
             id: 'loose:' + pin,
             pin,
-            title: '端子未接线',
-            reason: p.name + ' 的 ' + group.join(' 或 ') + ' 尚未连接。',
+            title: danglingJunction ? '接线点悬空' : '端子未接线',
+            reason: danglingJunction
+              ? pin + ' 只接了一根导线，支路在此中断。'
+              : p.name + ' 的 ' + group.join(' 或 ') + ' 尚未连接。',
             correction: '按实验目的核对该组端子应接入的支路。',
           })
         }
       }
     }
-    return { findings, live: new Set<string>() }
+    return { findings, live: new Set<string>(), directions: new Map<string, 1 | -1>() }
   }
   return inspect(g, true)
 }
@@ -154,11 +217,12 @@ export function inspectCircuit(g: CircuitGraph) {
 function inspect(g: CircuitGraph, suggestWire: boolean) {
   const findings: Finding[] = []
   let live = new Set<string>()
+  let directions = new Map<string, 1 | -1>()
   const sources = g.parts.filter(isSupply)
   const hint = (id: string, pin: string, title: string, reason: string, correction: string) =>
     findings.push({ id, pin, title, reason, correction })
   if (!g.parts.length) {
-    return { findings, live }
+    return { findings, live, directions }
   }
   if (sources.length !== 1) {
     hint(
@@ -170,7 +234,7 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
         ? '先保留一个电源，检查其供电回路。'
         : '加入电源，把工作支路接在它的两个不同端子之间。'
     )
-    return { findings, live }
+    return { findings, live, directions }
   }
   const s = sources[0],
     [pos, neg] = terminals(s)
@@ -264,13 +328,21 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
       }
     }
     const node = (pin: string) => nodes.get(pin) ?? pin
-    const powered = energized(
+    const powered = currentDirections(
       loadEdges.map((e) => ({ ...e, a: node(e.a), b: node(e.b) })),
       node(pos),
       node(neg)
     )
     const edges = [...conductor, ...loadEdges]
-    live = energized([...conductor, ...loadEdges.filter((e) => powered.has(e.key))], pos, neg)
+    const currents = currentDirections(
+      [...conductor, ...loadEdges.filter((e) => powered.has(e.key))],
+      pos,
+      neg
+    )
+    live = new Set(currents.keys())
+    if (s.kind === 'cell') {
+      directions = currents
+    }
     if (live.size) {
       live.add(s.id)
     }
@@ -298,7 +370,7 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
       } else if (
         live.size &&
         !powered.has(p.id) &&
-        !findings.length &&
+        !findings.some((f) => f.pin.startsWith(p.id + '.')) &&
         g.parts.every((part) => part.closed)
       ) {
         hint(
@@ -321,7 +393,7 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
           '按当前掷位沿公共端追踪，没有经过负载的闭合回路。',
           '核对两个掷端对应的导线，再拨动开关观察。'
         )
-        return { findings, live }
+        return { findings, live, directions }
       }
       hint(
         open ? 'open:' + open.id : 'no-loop',
@@ -349,5 +421,5 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
       }
     }
   }
-  return { findings, live }
+  return { findings, live, directions }
 }

@@ -1,4 +1,9 @@
 declare const styles: {
+  readonly "discussion": string;
+  readonly "log": string;
+  readonly "turn": string;
+  readonly "prompt": string;
+  readonly "attachments": string;
   readonly "board": string;
   readonly "status": string;
   readonly "container": string;
