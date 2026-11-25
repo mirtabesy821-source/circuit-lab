@@ -1,4 +1,6 @@
-import { useEffect } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { PartPalette } from '../features/experiment/PartPalette.js'
+import { getSessionCanvas } from '../features/experiment/sessionCanvas.js'
 import { useTranslate } from '../i18n/index.js'
 import { useSettings } from '../services/settings.js'
 import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
@@ -11,10 +13,8 @@ import {
 } from '../services/chat/store.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
 import { closeSearchPanel } from '../components/search/searchPanelState.js'
-import { SessionView } from '../components/session/SessionView.js'
 import { MobileHeader } from '../components/session/MobileHeader.js'
-import { Welcome } from '../components/session/Welcome.js'
-import { ensureApiKey } from '../components/settings/settingsDialogState.js'
+import { CanvasWorkspace } from '../components/session/CanvasWorkspace.js'
 import { SettingsDialog } from '../components/settings/SettingsDialog.js'
 import { Toast } from '../components/base/Toast.js'
 import { showToast } from '../components/base/toastState.js'
@@ -24,18 +24,11 @@ import { stopReadAloud } from '../services/speech/readAloud.js'
 import { CollapsedSider } from '../components/sider/CollapsedSider.js'
 import { closeMobileSider } from '../components/sider/mobileSiderState.js'
 import { MobileSider, Sider } from '../components/sider/Sider.js'
-import { ExperimentPreview } from '../features/experiment/ExperimentPreview.js'
 import styles from './App.module.css'
 
-export const App = () =>
-  new URLSearchParams(window.location.search).get('mode') === 'experiment' ? (
-    <ExperimentPreview />
-  ) : (
-    <ChatApp />
-  )
-
-const ChatApp = () => {
+export const App = () => {
   const t = useTranslate()
+  const [mode, setMode] = useState<'ai' | 'build'>('ai')
   const isMobile = useIsMobile()
   const locale = useSettings((state) => state.locale)
   // 移动端侧边栏以独立抽屉管理开合状态
@@ -57,6 +50,7 @@ const ChatApp = () => {
     state.activeId === null ? false : Object.hasOwn(state.streaming, state.activeId)
   )
   const activeId = useChatStore((state) => state.activeId)
+  const canvas = useMemo(() => session && getSessionCanvas(session, t), [session, t])
 
   usePreventPageScroll(isMobile)
 
@@ -77,8 +71,6 @@ const ChatApp = () => {
 
   useEffect(() => {
     void initChat()
-    // 首次打开先在设置里输入 API Key
-    ensureApiKey()
   }, [])
 
   return (
@@ -127,17 +119,41 @@ const ChatApp = () => {
                   ) : null}
                 </div>
               </div>
-            ) : session ? (
-              <SessionView
+            ) : (
+              <CanvasWorkspace
                 session={session}
+                canvas={canvas}
+                building={mode === 'build'}
                 streaming={streaming}
                 siderCollapsed={siderCollapsed}
               />
-            ) : (
-              <Welcome />
             )}
           </div>
         </main>
+        <aside className={styles.modeRail} aria-label={t('workspaceMode')}>
+          <label className={styles.modeLabel} htmlFor="workspace-mode">
+            {t('workspaceMode')}
+          </label>
+          <div className={styles.modePicker}>
+            <span className={styles.modeGlyph} aria-hidden="true">
+              {mode === 'ai' ? '✦' : '⊞'}
+            </span>
+            <select
+              id="workspace-mode"
+              value={mode}
+              onChange={(event) => setMode(event.target.value === 'build' ? 'build' : 'ai')}
+            >
+              <option value="build">{t('buildMode')}</option>
+              <option value="ai">{t('aiMode')}</option>
+            </select>
+          </div>
+          <p className={styles.modeHint}>{t(mode === 'ai' ? 'aiModeHint' : 'buildModeHint')}</p>
+          <PartPalette
+            sessionId={activeId}
+            workspace={canvas?.drawing?.workspace}
+            disabled={!ready || importingHistory || (activeId !== null && !session)}
+          />
+        </aside>
         <SearchPanel />
       </div>
       <SettingsDialog />

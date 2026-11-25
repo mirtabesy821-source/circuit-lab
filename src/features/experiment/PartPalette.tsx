@@ -1,0 +1,135 @@
+import { useState } from 'react'
+import { CircuitSymbol } from './CircuitSymbols.js'
+import {
+  applyEdits,
+  editGraph,
+  editablePosition,
+  emptyWorkspace,
+  nextId,
+  partNames,
+  type Kind,
+  type Workspace,
+} from './editorGraph.js'
+import { saveCanvasEdit } from '../../services/chat/store.js'
+import { showToast } from '../../components/base/toastState.js'
+import type { Point } from './board.js'
+import { teachingNames, type TeachingKind } from './teachingParts.js'
+import styles from './Editor.module.css'
+
+export const paletteType = 'application/x-circuit-lab-part'
+export function addToCanvas(
+  sessionId: string | null,
+  workspace: Workspace | undefined,
+  kind: Kind,
+  point?: Point,
+  index?: number
+) {
+  const base = workspace ?? emptyWorkspace(),
+    i = index ?? base.active,
+    graph = base.graphs[i]
+  let position = point
+  if (!position) {
+    for (let y = 95; !position && y <= 1120; y += 90) {
+      for (const x of [104, 234, 364]) {
+        if (graph.parts.every((p) => Math.abs(p.x - x) > 95 || Math.abs(p.y - y) > 65)) {
+          position = { x, y }
+          break
+        }
+      }
+    }
+  }
+  if (!position) {
+    throw new Error('请拖动元件到想放置的位置')
+  }
+  const part = nextId(graph.parts, kind)
+  const next = applyEdits(graph, [{ op: 'add', kind, id: part, ...editablePosition(position) }])
+  saveCanvasEdit(sessionId, editGraph(base, i, next), workspace)
+}
+export function readDropped(data: DataTransfer): Kind | undefined {
+  const value = data.getData(paletteType)
+  if (Object.hasOwn(partNames, value)) {
+    return value as Kind
+  }
+  return undefined
+}
+export function PartPalette({
+  sessionId,
+  workspace,
+  disabled,
+}: {
+  sessionId: string | null
+  workspace?: Workspace
+  disabled: boolean
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const group = (kinds: Kind[]) => (
+    <div className={styles.tiles}>
+      {kinds.map((kind) => (
+        <button
+          type="button"
+          key={kind}
+          draggable={!disabled}
+          disabled={disabled}
+          aria-label={'添加' + partNames[kind]}
+          onDragStart={(e) => {
+            e.dataTransfer.setData(paletteType, kind)
+            e.dataTransfer.effectAllowed = 'copy'
+          }}
+          onClick={() => {
+            try {
+              addToCanvas(sessionId, workspace, kind)
+              setExpanded(false)
+            } catch (e) {
+              showToast(String(e))
+            }
+          }}
+        >
+          <svg
+            viewBox="-42 -28 84 56"
+            aria-hidden="true"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.6"
+          >
+            {kind === 'junction' ? (
+              <path d="M-26 0 H26 M0 0 V20 M0 -4 a4 4 0 1 0 .1 0" />
+            ) : (
+              <CircuitSymbol
+                part={{ id: 'preview', kind, name: partNames[kind], index: 0 }}
+                physical={kind in { microwave: 1, fridge: 1, tv: 1, washer: 1, fan: 1 }}
+                closed={false}
+                active={false}
+              />
+            )}
+          </svg>
+          <span>{partNames[kind]}</span>
+        </button>
+      ))}
+    </div>
+  )
+  return (
+    <section className={styles.palette} aria-label="元件栏" data-expanded={expanded}>
+      <h2>元件栏</h2>
+      <button
+        className={styles.paletteToggle}
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+      >
+        元件
+      </button>
+      <div className={styles.tray}>
+        {group(['cell', 'switch', 'lamp', 'junction', 'ac'])}
+        <details>
+          <summary>实验元件与仪表</summary>
+          {group(Object.keys(teachingNames) as TeachingKind[])}
+        </details>
+        <details>
+          <summary>家用电器</summary>
+          {group(['microwave', 'fridge', 'tv', 'fan', 'washer'])}
+        </details>
+        <p>拖入画布，或点选添加。</p>
+      </div>
+    </section>
+  )
+}

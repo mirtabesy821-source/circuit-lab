@@ -3,9 +3,9 @@
   flex-direction: column;
   flex-shrink: 0;
   box-sizing: border-box;
-  width: 261px;
+  width: clamp(204px, 17vw, 248px);
   height: 100%;
-  padding: 6px 12px 0;
+  padding: 8px 16px 0;
   border-right: 1px solid var(--dsw-alias-border-l1);
   background-color: var(--dsw-specific-sidebar-fill);
 }
@@ -23,15 +23,99 @@
 }
 
 .appName {
+  display: flex;
+  align-items: center;
+  gap: 9px;
   min-width: 0;
   padding-left: 4px;
   overflow: hidden;
-  font-size: 20px;
+  font-size: 17px;
   line-height: 22px;
   font-weight: 600;
   white-space: nowrap;
   text-overflow: ellipsis;
-  color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-label-primary);
+}
+
+.brandMark {
+  position: relative;
+  flex: 0 0 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: #496aff;
+}
+.brandMark::before {
+  content: '';
+  position: absolute;
+  inset: 8px 7px;
+  border: solid #fff;
+  border-width: 0 0 2px 2px;
+  transform: skewY(-24deg);
+}
+.brandMark::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  right: 5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.historyTools {
+  margin-top: 30px;
+}
+.historyHeading,
+.historySearch,
+.account {
+  display: flex;
+  align-items: center;
+}
+.historyHeading {
+  justify-content: space-between;
+  gap: 4px;
+}
+.historyHeading h2 {
+  margin: 0;
+  font-size: 13px;
+  color: var(--dsw-alias-label-secondary);
+}
+.historyHeading select {
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.historySearch {
+  margin-top: 12px;
+  gap: 7px;
+  padding: 0 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 9px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-secondary);
+}
+.historySearch:focus-within {
+  border-color: var(--dsw-alias-brand-primary);
+}
+.historySearch input {
+  min-width: 0;
+  width: 100%;
+  height: 34px;
+  border: 0;
+  outline: none;
+  color: var(--dsw-alias-label-primary);
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+}
+.historyEmpty {
+  margin: 8px 2px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .newChat {
@@ -119,53 +203,48 @@
 
 .bottom {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid var(--dsw-alias-border-l1);
   flex-shrink: 0;
   height: 64px;
 }
-
-.settings {
-  display: flex;
-  align-items: center;
-  box-sizing: border-box;
-  width: 100%;
-  margin-block: auto;
-  padding: 6px 2px 6px 6px;
-  border: none;
-  border-radius: 12px;
+.account {
+  gap: 9px;
+  padding: 4px 0;
+  border: 0;
   background: none;
   font: inherit;
-  text-align: left;
-  cursor: pointer;
-  user-select: none;
-  outline: none;
-
-  &:hover {
-    background-color: var(--dsw-specific-sidebar-nav-item-hover);
-  }
-
-  &:focus-visible {
-    box-shadow: inset 0 0 0 2px var(--dsw-alias-button-primary-fill);
-  }
+  font-size: 13px;
+  color: var(--dsw-alias-label-secondary);
 }
-
-.settingsIcon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  width: 32px;
-  height: 32px;
-  color: var(--dsw-alias-label-primary);
-}
-
-.settingsLabel {
-  min-width: 0;
-  margin-left: 4px;
+.avatar {
+  position: relative;
   overflow: hidden;
-  font-size: 14px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--dsw-alias-label-primary);
+  width: 31px;
+  height: 31px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 50%;
+  background: var(--dsw-alias-bg-base);
+}
+.avatar::before,
+.avatar::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: var(--dsw-alias-label-caption);
+}
+.avatar::before {
+  top: 6px;
+  width: 8px;
+  height: 8px;
+}
+.avatar::after {
+  top: 17px;
+  width: 17px;
+  height: 14px;
 }
 
 .collapsed {
@@ -223,25 +302,5 @@
   .bottom {
     height: auto;
     padding: 12px 0;
-  }
-
-  .settings {
-    padding: 9px 10px;
-  }
-
-  .settingsIcon {
-    width: auto;
-    height: auto;
-
-    svg {
-      width: 20px;
-      height: 20px;
-    }
-  }
-
-  .settingsLabel {
-    margin-left: 10px;
-    font-size: 16px;
-    line-height: 22px;
   }
 }

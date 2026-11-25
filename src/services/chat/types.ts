@@ -74,6 +74,7 @@ export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock
 export type ReplyStatus = 'pending' | 'streaming' | 'done' | 'stopped' | 'error'
 
 export type AssistantMessage = MessageBranch & {
+  workspace?: import('../../features/experiment/editorGraph.js').Workspace
   id: string
   role: 'assistant'
   createdAt: number
@@ -108,6 +109,7 @@ export type AssistantMessage = MessageBranch & {
 export type Message = UserMessage | AssistantMessage
 
 export type Session = {
+  manualWorkspace?: import('../../features/experiment/editorGraph.js').Workspace
   id: string
   title: string
   createdAt: number

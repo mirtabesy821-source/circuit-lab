@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseExperimentResponse } from '../src/features/experiment/contract.ts'
+import { liveLoads } from '../src/features/experiment/circuits.ts'
+import { parseCircuitBlock, parseExperimentResponse } from '../src/features/experiment/contract.ts'
 import {
   experimentExamples,
   interpretExperimentExample,
@@ -34,6 +35,42 @@ test('matches typed examples with spacing and punctuation', () => {
     interpretExperimentExample({ text: ' 两盏灯并联, 一个总开关控制。 ' }),
     experimentExamples.parallel.response
   )
+})
+
+test('opens three independent branches for the household example', () => {
+  const response = interpretExperimentExample({
+    text: '我家有微波炉、冰箱和电视，它们组成的电路是什么样的？',
+  })
+  assert.deepEqual(parseExperimentResponse(response), {
+    action: 'open_appliance_circuit',
+    appliances: ['microwave', 'fridge', 'tv'],
+  })
+  assert.throws(() =>
+    parseExperimentResponse({ action: 'open_appliance_circuit', appliances: ['tv', 'tv'] })
+  )
+  assert.throws(() =>
+    parseExperimentResponse({ action: 'open_appliance_circuit', appliances: ['unknown'] })
+  )
+})
+
+test('disconnecting a load preserves the other paths only in parallel', () => {
+  assert.deepEqual(liveLoads('parallel', true, [true, false, true]), [true, false, true])
+  assert.deepEqual(liveLoads('series', true, [true, false]), [false, false])
+  assert.deepEqual(liveLoads('parallel', false, [true, false, true]), [false, false, false])
+  assert.deepEqual(liveLoads('series', true, [true, true]), [true, true])
+})
+
+test('decodes completed drawings and requests for clarification from canvas replies', () => {
+  const code = '{"action":"open_appliance_circuit","appliances":["fridge","tv"]}'
+  assert.deepEqual(parseCircuitBlock(code), {
+    action: 'open_appliance_circuit',
+    appliances: ['fridge', 'tv'],
+  })
+  assert.throws(() => parseCircuitBlock(code.slice(0, -1)), SyntaxError)
+  assert.deepEqual(parseCircuitBlock('{"action":"clarify","question":"怎样连接？"}'), {
+    action: 'clarify',
+    question: '怎样连接？',
+  })
 })
 
 test('resolves both answers to a pending clarification', () => {

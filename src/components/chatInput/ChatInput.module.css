@@ -31,10 +31,6 @@
   }
 }
 
-.experiment:focus-within {
-  border-color: var(--dsw-alias-brand-text);
-}
-
 .attachments {
   display: flex;
   align-items: flex-end;
@@ -307,6 +303,46 @@
   align-items: center;
   gap: 4px;
   margin-left: auto;
+}
+
+.uploadPlus {
+  display: grid;
+  place-items: center;
+  height: 25px;
+  width: 25px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 50%;
+  font: 22px/1 sans-serif;
+}
+.modelPicker {
+  max-width: 140px;
+  min-width: 0;
+  border: 0;
+  padding: 5px 2px 5px 6px;
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-base);
+  font: inherit;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+@media (max-width: 480px) {
+  .functionRow {
+    gap: 2px;
+    padding-inline: 7px;
+  }
+  .toggles {
+    gap: 3px;
+  }
+  .toggle {
+    padding-inline: 6px;
+  }
+  .toggleLabel {
+    display: none;
+  }
+  .modelPicker {
+    max-width: 124px;
+  }
 }
 
 .sendButton {

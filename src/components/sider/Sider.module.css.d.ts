@@ -9,9 +9,13 @@ declare const styles: {
   readonly "section": string;
   readonly "sectionHeader": string;
   readonly "bottom": string;
-  readonly "settings": string;
-  readonly "settingsIcon": string;
-  readonly "settingsLabel": string;
+  readonly "brandMark": string;
+  readonly "historyTools": string;
+  readonly "historyHeading": string;
+  readonly "historySearch": string;
+  readonly "historyEmpty": string;
+  readonly "account": string;
+  readonly "avatar": string;
   readonly "collapsed": string;
   readonly "collapsedGroup": string;
   readonly "drawer": string;

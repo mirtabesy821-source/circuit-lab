@@ -1,0 +1,251 @@
+import { applianceNames, type ExperimentCommand, type SwitchPosition } from './contract.js'
+import {
+  circuitRows,
+  partPosition,
+  rowY,
+  LEFT_RAIL,
+  RIGHT_RAIL,
+  type PartKind,
+  type Point,
+} from './board.js'
+import type { Topology } from './circuits.js'
+import { portsFor, teachingNames, type TeachingKind } from './teachingParts.js'
+
+export const partNames = {
+  cell: '电池',
+  ac: '交流电源',
+  switch: '开关',
+  lamp: '灯泡',
+  junction: '接线点',
+  ...applianceNames,
+  ...teachingNames,
+}
+export type Kind = PartKind | 'junction' | TeachingKind
+export type Piece = Point & { id: string; kind: Kind; name: string; closed: boolean }
+export type Wire = [string, string]
+export type CircuitGraph = {
+  title: string
+  parts: Piece[]
+  wires: Wire[]
+  checked: boolean
+  focus?: string
+  explanation?: { fault: string; reason: string; correction: string }
+}
+export type Workspace = { graphs: CircuitGraph[]; active: number; version: number }
+export const emptyGraph = (): CircuitGraph => ({
+  title: '自由搭建',
+  parts: [],
+  wires: [],
+  checked: false,
+})
+export const emptyWorkspace = (): Workspace => ({ active: 0, version: 0, graphs: [emptyGraph()] })
+export const isSupply = (p: Piece) => p.kind === 'ac' || p.kind === 'cell'
+export const terminals = (p: Piece) => portsFor(p.kind).map((_, i) => p.id + '.' + 'abcde'[i])
+export const pairKey = (a: string, b: string) => [a, b].sort().join('|')
+export function newPiece(kind: Kind, id: string, position: Point): Piece {
+  return { id, kind, ...position, name: partNames[kind], closed: kind !== 'switch' }
+}
+export function nextId(parts: Piece[], kind: Kind) {
+  const prefix =
+    (
+      {
+        cell: 'E',
+        ac: 'E',
+        switch: 'S',
+        lamp: 'L',
+        junction: 'J',
+        resistor: 'R',
+        rheostat: 'Rp',
+        ammeter: 'A',
+        voltmeter: 'V',
+        capacitor: 'C',
+        inductor: 'L',
+        transformer: 'T',
+        motor: 'M',
+        galvanometer: 'G',
+        thermistor: 'Rt',
+        photoresistor: 'Rl',
+        fuse: 'F',
+        relay: 'K',
+        changeover: 'S',
+      } as Partial<Record<Kind, string>>
+    )[kind] ?? 'D'
+  let i = 1
+  while (parts.some((p) => p.id === prefix + i)) {
+    i++
+  }
+  return prefix + i
+}
+export const editablePosition = ({ x, y }: Point): Point => ({
+  x: Math.max(45, Math.min(415, Math.round(x))),
+  y: Math.max(61, Math.min(1150, Math.round(y))),
+})
+export function editGraph(workspace: Workspace, index: number, graph: CircuitGraph): Workspace {
+  return {
+    active: index,
+    version: workspace.version + 1,
+    graphs: workspace.graphs.map((g, i) => (i === index ? graph : g)),
+  }
+}
+export type Edit =
+  | { op: 'add'; kind: Kind; id: string; x: number; y: number }
+  | { op: 'remove'; id: string }
+  | { op: 'connect' | 'disconnect'; from: string; to: string }
+  | { op: 'move'; id: string; x: number; y: number }
+  | { op: 'set'; id: string; closed: boolean }
+
+export function applyEdits(original: CircuitGraph, edits: Edit[]): CircuitGraph {
+  let { parts, wires, checked } = original
+  for (const edit of edits) {
+    switch (edit.op) {
+      case 'add': {
+        if (
+          !Object.hasOwn(partNames, edit.kind) ||
+          typeof edit.id !== 'string' ||
+          !/^[A-Za-z][\w-]{0,35}$/.test(edit.id) ||
+          parts.some((p) => p.id === edit.id) ||
+          parts.length >= 80
+        ) {
+          throw new Error('元件编号重复、无效或元件已满')
+        }
+        if (!Number.isFinite(edit.x) || !Number.isFinite(edit.y)) {
+          throw new Error('元件位置无效')
+        }
+        parts = [...parts, newPiece(edit.kind, edit.id, editablePosition(edit))]
+        break
+      }
+      case 'connect':
+      case 'disconnect': {
+        const pins = new Set(parts.flatMap(terminals))
+        if (!pins.has(edit.from) || !pins.has(edit.to) || edit.from === edit.to) {
+          throw new Error('请选择两个不同的有效接线端')
+        }
+        const key = pairKey(edit.from, edit.to)
+        const exists = wires.some(([a, b]) => pairKey(a, b) === key)
+        if (edit.op === 'connect') {
+          if (exists) {
+            throw new Error('这两个端子已有导线')
+          }
+          if (wires.length >= 180) {
+            throw new Error('导线数量已达上限')
+          }
+          wires = [...wires, [edit.from, edit.to]]
+        } else {
+          if (!exists) {
+            throw new Error('找不到要移除的导线')
+          }
+          wires = wires.filter(([a, b]) => pairKey(a, b) !== key)
+        }
+        break
+      }
+      case 'move':
+      case 'remove':
+      case 'set': {
+        const part = parts.find((p) => p.id === edit.id)
+        if (!part) {
+          throw new Error('找不到元件 ' + edit.id)
+        }
+        if (edit.op === 'remove') {
+          const pins = terminals(part)
+          parts = parts.filter((p) => p !== part)
+          wires = wires.filter(([a, b]) => !pins.includes(a) && !pins.includes(b))
+        } else if (edit.op === 'move') {
+          if (!Number.isFinite(edit.x) || !Number.isFinite(edit.y)) {
+            throw new Error('元件位置无效')
+          }
+          parts = parts.map((p) => (p === part ? { ...p, ...editablePosition(edit) } : p))
+        } else {
+          if (
+            (part.kind !== 'switch' && part.kind !== 'lamp' && part.kind !== 'changeover') ||
+            typeof edit.closed !== 'boolean'
+          ) {
+            throw new Error('该元件不能执行这项通断操作')
+          }
+          parts = parts.map((p) => (p === part ? { ...p, closed: edit.closed } : p))
+          checked ||= (part.kind === 'switch' && edit.closed) || part.kind === 'changeover'
+        }
+        break
+      }
+      default:
+        throw new Error('无法识别的画布操作')
+    }
+  }
+  const onlyMoved = edits.every((e) => e.op === 'move')
+  return {
+    ...original,
+    parts,
+    wires,
+    checked,
+    ...(onlyMoved ? {} : { focus: undefined, explanation: undefined }),
+  }
+}
+
+function fromTemplate(
+  command: ExperimentCommand,
+  topology: Topology,
+  switches: SwitchPosition
+): CircuitGraph {
+  const household = command.action === 'open_appliance_circuit'
+  const loads = household
+    ? command.appliances.map((kind) => ({ kind, name: applianceNames[kind] }))
+    : [1, 2].map((i) => ({ kind: 'lamp' as const, name: '灯泡 L' + i }))
+  const graph = emptyGraph()
+  graph.title = household
+    ? loads.length > 1
+      ? '家庭用电 · 并联'
+      : '家庭用电'
+    : topology === 'series'
+      ? '两盏灯串联'
+      : '两盏灯并联'
+  const rows = circuitRows(loads, topology, household, switches)
+  rows.forEach((row, r) => {
+    const left = 'Jleft' + r,
+      right = 'Jright' + r
+    for (const [id, x] of [
+      [left, LEFT_RAIL],
+      [right, RIGHT_RAIL],
+    ] as const) {
+      graph.parts.push(newPiece('junction', id, { x, y: rowY(r) }))
+    }
+    if (r > 0) {
+      graph.wires.push(
+        ['Jleft' + (r - 1) + '.a', left + '.a'],
+        ['Jright' + (r - 1) + '.a', right + '.a']
+      )
+    }
+    let previous = left + '.a'
+    row.forEach((part, i) => {
+      const id = part.kind === 'lamp' ? 'L' + (part.index + 1) : part.id
+      graph.parts.push({
+        ...newPiece(part.kind, id, partPosition(r, i, row.length)),
+        name: part.name,
+        closed: part.kind !== 'switch' || (household && part.index >= 0),
+      })
+      graph.wires.push([previous, id + '.a'])
+      previous = id + '.b'
+    })
+    graph.wires.push([previous, right + '.a'])
+  })
+  return graph
+}
+export function templateWorkspace(command: ExperimentCommand): Workspace {
+  if (command.action === 'open_appliance_circuit') {
+    return {
+      active: 0,
+      version: 0,
+      graphs: [fromTemplate(command, 'parallel', 'main_and_branches')],
+    }
+  }
+  const circuits = command.action === 'compare_experiments' ? command.circuits : [command.circuit]
+  return {
+    active: 0,
+    version: 0,
+    graphs: circuits.map((c) =>
+      fromTemplate(
+        command,
+        c === 'two_lamps_series' ? 'series' : 'parallel',
+        command.switchPosition
+      )
+    ),
+  }
+}

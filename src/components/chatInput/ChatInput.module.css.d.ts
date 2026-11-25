@@ -1,4 +1,6 @@
 declare const styles: {
+  readonly "uploadPlus": string;
+  readonly "modelPicker": string;
   readonly "wrapper": string;
   readonly "session": string;
   readonly "home": string;

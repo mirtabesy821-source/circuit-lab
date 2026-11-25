@@ -1,6 +1,10 @@
 import type { ExperimentRequest, ExperimentResponse } from './contract.js'
 
 export const experimentExamples = {
+  household: {
+    request: { text: '我家有微波炉，冰箱和电视，他们组成的电路是什么样的。' },
+    response: { action: 'open_appliance_circuit', appliances: ['microwave', 'fridge', 'tv'] },
+  },
   parallel: {
     request: { text: '两盏灯并联，一个总开关控制' },
     response: { action: 'open_experiment', circuit: 'two_lamps_parallel', switchPosition: 'main' },
@@ -29,7 +33,8 @@ export const experimentExamples = {
 
 export type ExperimentExampleResponse = ExperimentResponse | { action: 'example_not_found' }
 
-const normalizeExample = (text: string) => text.replace(/[\s，。！？,.!?]/g, '')
+const normalizeExample = (text: string) =>
+  text.replace(/[\s、，。！？,.!?]/g, '').replace('它们', '他们')
 
 export const interpretExperimentExample = ({
   text,

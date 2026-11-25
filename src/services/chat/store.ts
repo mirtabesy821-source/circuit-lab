@@ -1,4 +1,10 @@
 import { create } from 'zustand'
+import { loadTeachingSkill } from '../../features/experiment/teachingSkill.js'
+import { completeCanvasReply, getSessionCanvas } from '../../features/experiment/sessionCanvas.js'
+import { diagramOnly, teachingNames } from '../../features/experiment/teachingParts.js'
+import { emptyGraph, type Workspace } from '../../features/experiment/editorGraph.js'
+import { inspectCircuit } from '../../features/experiment/inspectCircuit.js'
+import { translate } from '../../i18n/index.js'
 import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
@@ -20,6 +26,7 @@ import {
   clearSentDraft,
   getDraft,
   prepareDraftMessage,
+  useDrafts,
 } from './drafts.js'
 import { createLatestReminder } from './latestReminder.js'
 import {
@@ -41,8 +48,6 @@ import {
 
 /** deepseek-flash 同时支持深度思考与图片输入 */
 const MODEL: ChatModel = 'deepseek-flash'
-/** 所有生成请求统一携带的助手身份说明 */
-const SYSTEM_PROMPT = '该助手为DeepSeek，由深度求索公司创造。'
 /** 保留最近打开的详情；当前会话、生成中及尚未成功保存的会话不淘汰。 */
 const SESSION_CACHE_LIMIT = 5
 /** 安全审核固定开启，所有请求都走扩展模式 */
@@ -262,12 +267,12 @@ export const bindChatPersistence = () => {
 
 /** 按当前开关创建回复：深度思考对应 thinking，智能搜索控制 deepseek_web_search。 */
 const createReply = (): AssistantMessage => {
-  const { thinking, search } = useSettings.getState()
+  const { thinking, search, model } = useSettings.getState()
   return {
     id: createId(),
     role: 'assistant',
     createdAt: Date.now(),
-    model: MODEL,
+    model,
     thinking,
     search,
     prefix: true,
@@ -548,6 +553,67 @@ const removeSessionData = async (id: string): Promise<boolean> => {
 
 export const stopReply = (sessionId: string) => getStreamController(sessionId)?.abort()
 
+function createSession(now: number, title = '') {
+  const session: Session = {
+    id: createId(),
+    title,
+    createdAt: now,
+    updatedAt: now,
+    messages: [],
+    rootMessageId: null,
+  }
+  touchSession(session.id)
+  set((state) => ({
+    sessions: [toSessionSummary(session), ...state.sessions],
+    sessionCache: { ...state.sessionCache, [session.id]: session },
+    activeId: session.id,
+  }))
+  return session.id
+}
+
+function drawingFor(id: string) {
+  const session = getSession(id)
+  return session && getSessionCanvas(session, translate).drawing
+}
+
+export function saveCanvasEdit(
+  sessionId: string | null,
+  workspace: Workspace,
+  expected?: Workspace
+) {
+  if (!get().ready || get().importingHistory || get().activeId !== sessionId) {
+    throw new Error('画布正在切换，请重新操作')
+  }
+  const id = sessionId ?? createSession(Date.now(), '自由搭建')
+  if (sessionId === null) {
+    useDrafts.setState((state) => {
+      const drafts = new Map(state.drafts),
+        previous = drafts.get(null)
+      if (previous) {
+        drafts.set(id, previous)
+        drafts.delete(null)
+      }
+      return { drafts }
+    })
+  }
+  const drawing = drawingFor(id)
+  if (drawing?.workspace !== expected) {
+    throw new Error('画布已更新，请重新操作')
+  }
+  updateSession(id, (s) => ({
+    ...s,
+    updatedAt: Date.now(),
+    ...(drawing && drawing.replyId !== 'manual'
+      ? {
+          messages: s.messages.map((m) =>
+            m.id === drawing.replyId && m.role === 'assistant' ? { ...m, workspace } : m
+          ),
+        }
+      : { manualWorkspace: workspace }),
+  }))
+  persist(id)
+}
+
 /**
  * 提交指定会话的最新草稿；null 表示新建会话。
  * 同步接收成功才清空草稿，附件原件由会话接管；保存失败仍通过保存入口重试。
@@ -570,21 +636,7 @@ export const sendMessage = (targetSessionId: string | null) => {
     return false
   }
   if (sessionId === null) {
-    const session: Session = {
-      id: createId(),
-      title: '',
-      createdAt: now,
-      updatedAt: now,
-      messages: [],
-      rootMessageId: null,
-    }
-    sessionId = session.id
-    touchSession(session.id)
-    set((state) => ({
-      sessions: [toSessionSummary(session), ...state.sessions],
-      sessionCache: { ...state.sessionCache, [session.id]: session },
-      activeId: session.id,
-    }))
+    sessionId = createSession(now)
   }
   const current = getSession(sessionId)
   if (!current) {
@@ -985,6 +1037,17 @@ const waitForRetry = (attempt: number, signal: AbortSignal) =>
  * 服务端判定 file_id 失效时重新补传后重发，退避重试且次数有上限，超过则按原始报错收尾。
  */
 const streamReply = async (sessionId: string, initial: AssistantMessage, request: Request) => {
+  const base = drawingFor(sessionId)?.workspace
+  const graph = base?.graphs[base.active] ?? emptyGraph()
+  const snapshot = JSON.stringify({
+    teachingParts: Object.keys(teachingNames),
+    analysis: diagramOnly(graph.parts) ? 'schematic' : 'continuity',
+    title: graph.title,
+    parts: graph.parts,
+    wires: graph.wires,
+    findings: inspectCircuit(graph).findings,
+    selectedFault: graph.focus,
+  })
   const controller = new AbortController()
   if (!getSession(sessionId)?.title) {
     titleRequests.add(controller)
@@ -1016,7 +1079,13 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         persist(sessionId)
         const messages = toRequestMessages(
           prepared.history,
-          prepared.question,
+          {
+            ...prepared.question,
+            content:
+              prepared.question.content +
+              '\n\n画布协议 editable-v1。以下是当前选中电路的数据快照：\n' +
+              snapshot,
+          },
           prepared.prefix,
           initial.thinking ?? false,
           latestReminder
@@ -1025,7 +1094,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           useSettings.getState().apiKey ?? '',
           {
             model: initial.model ?? MODEL,
-            system: SYSTEM_PROMPT,
+            system: await loadTeachingSkill(controller.signal),
             messages,
             thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
             safety_check: SAFETY_CHECK,
@@ -1056,7 +1125,10 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             frame ||= requestAnimationFrame(flush)
           }
         }
-        reply = settleReply(reply, 'done', Date.now())
+        if (drawingFor(sessionId)?.workspace !== base) {
+          throw new Error('生成期间画布已有新修改，请按当前接线重新提问。')
+        }
+        reply = completeCanvasReply(settleReply(reply, 'done', Date.now()), base)
         break
       } catch (error) {
         if (controller.signal.aborted) {
@@ -1087,7 +1159,21 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         }
         if (error instanceof ApiError && error.kind === 'interrupted' && reply.stopReason) {
           // 已收到 message_delta 的结束原因，只是缺了结尾的 message_stop
-          reply = settleReply(reply, 'done', Date.now())
+          if (drawingFor(sessionId)?.workspace !== base) {
+            reply = settleReply(reply, 'error', Date.now(), {
+              kind: 'protocol',
+              message: '画布已更新，请重新提问。',
+            })
+          } else {
+            try {
+              reply = completeCanvasReply(settleReply(reply, 'done', Date.now()), base)
+            } catch (e) {
+              reply = settleReply(reply, 'error', Date.now(), {
+                kind: 'protocol',
+                message: e instanceof Error ? e.message : String(e),
+              })
+            }
+          }
         } else if (error instanceof ApiError) {
           reply = settleReply(reply, 'error', Date.now(), {
             kind: error.kind,

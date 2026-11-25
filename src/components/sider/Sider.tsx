@@ -1,7 +1,12 @@
 import clsx from 'clsx'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import { IconPanelLeftOutline16, IconSettingsOutline16, NewChatIcon } from '../base/icons.js'
+import {
+  IconPanelLeftOutline16,
+  IconSearchOutline16,
+  IconSettingsOutline16,
+  NewChatIcon,
+} from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
 import { newChat, removeSession, useChatStore } from '../../services/chat/store.js'
@@ -21,7 +26,14 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const sessions = useChatStore((state) => state.sessions)
   const activeId = useChatStore((state) => state.activeId)
   const [now, setNow] = useState(Date.now)
-  const groups = useMemo(() => groupSessions(sessions, now, t), [sessions, now, t])
+  const [query, setQuery] = useState('')
+  const groups = useMemo(() => {
+    const term = query.trim().toLocaleLowerCase()
+    const matches = sessions.filter((session) =>
+      (session.title || t('untitledChat')).toLocaleLowerCase().includes(term)
+    )
+    return groupSessions(matches, now, t)
+  }, [sessions, query, now, t])
   const [deleting, setDeleting] = useState<SessionSummary | null>(null)
   const [deletePending, setDeletePending] = useState(false)
 
@@ -52,7 +64,10 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   return (
     <div className={clsx(styles.sider, mobile && styles.mobile)}>
       <div className={styles.top}>
-        <div className={styles.appName}>{t('appName')}</div>
+        <div className={styles.appName}>
+          <span className={styles.brandMark} aria-hidden="true" />
+          {t('appName')}
+        </div>
         <IconButton
           size="m"
           icon={<IconPanelLeftOutline16 />}
@@ -74,8 +89,37 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         </span>
         {t('newChat')}
       </button>
+      <div className={styles.historyTools}>
+        <div className={styles.historyHeading}>
+          <h2>{t('workspaceHistory')}</h2>
+          <select aria-label={t('historyGroup')} defaultValue="time">
+            <option value="time">{t('byTime')}</option>
+            <option value="type" disabled>
+              {t('byType')}
+            </option>
+            <option value="topic" disabled>
+              {t('byTopic')}
+            </option>
+          </select>
+        </div>
+        <label className={styles.historySearch}>
+          <IconSearchOutline16 />
+          <input
+            type="search"
+            aria-label={t('historySearch')}
+            placeholder={t('historySearch')}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
+      </div>
       <div className={styles.listWrap}>
         <div className={styles.list}>
+          {groups.length === 0 && (
+            <p className={styles.historyEmpty}>
+              {t(query.trim() ? 'noHistoryMatch' : 'noHistoryYet')}
+            </p>
+          )}
           {groups.map((group) => (
             <div key={group.key} className={styles.section}>
               <div className={styles.sectionHeader}>{group.label}</div>
@@ -92,12 +136,16 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         </div>
       </div>
       <div className={styles.bottom}>
-        <button type="button" className={styles.settings} onClick={() => openSettings('general')}>
-          <span className={styles.settingsIcon}>
-            <IconSettingsOutline16 />
-          </span>
-          <span className={styles.settingsLabel}>{t('settings')}</span>
+        <button type="button" className={styles.account} disabled title={t('accountPending')}>
+          <span className={styles.avatar} aria-hidden="true" />
+          {t('accountLogin')}
         </button>
+        <IconButton
+          size="m"
+          icon={<IconSettingsOutline16 />}
+          tooltip={t('settings')}
+          onClick={() => openSettings('general')}
+        />
       </div>
       {deleting ? (
         <Modal

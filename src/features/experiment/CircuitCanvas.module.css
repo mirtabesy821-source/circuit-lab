@@ -1,0 +1,114 @@
+.circuit {
+  --wire: var(--dsw-alias-label-primary);
+  --live: #087a66;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
+}
+.circuit + .circuit {
+  margin-block-start: 32px;
+}
+body[data-ds-dark-theme] .circuit {
+  --live: #61cdb6;
+}
+.heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.heading h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+.viewport {
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.scene {
+  display: block;
+  width: 100%;
+  min-width: 720px;
+  height: auto;
+  user-select: none;
+  font-family: inherit;
+}
+.viewTitle {
+  font-size: 16px;
+  font-weight: 600;
+  fill: var(--dsw-alias-label-secondary);
+}
+.wiring,
+.part {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--wire);
+}
+.wiring circle {
+  fill: currentColor;
+  stroke: none;
+}
+.wiring [data-active='true'],
+.part[data-active='true'] {
+  color: var(--live);
+}
+.part {
+  cursor: grab;
+  outline: none;
+  touch-action: none;
+}
+.part[role='button'] {
+  cursor: pointer;
+}
+.part:active {
+  cursor: grabbing;
+}
+.hitbox {
+  fill: transparent;
+  stroke: transparent;
+  stroke-width: 1;
+}
+.part:hover .hitbox,
+.part:focus-visible .hitbox {
+  stroke: var(--dsw-alias-brand-primary);
+  stroke-dasharray: 3 4;
+}
+.contacts {
+  fill: var(--dsw-alias-bg-base);
+}
+.hardware {
+  fill: #f1cb87;
+  stroke: #856641;
+}
+.litLamp {
+  fill: #ffda77;
+}
+.partLabel,
+.blockLabel,
+.polarity {
+  text-anchor: middle;
+  stroke: none;
+  fill: var(--dsw-alias-label-primary);
+  font-size: 14px;
+}
+.partLabel {
+  fill: var(--dsw-alias-label-secondary);
+}
+.blockLabel {
+  font-weight: 600;
+}
+.polarity {
+  font-size: 13px;
+}
+.note {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}

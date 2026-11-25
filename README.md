@@ -1,6 +1,6 @@
 # 一句话搭电路 · circuit-lab
 
-一个为初中物理《串联和并联》设计的个人项目，基于 [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo)。首版目标是让学生用中文描述接法，先预测，再操作两盏灯和一个总开关，最后用闭合通路解释观察到的现象。
+一个为初中物理《串联和并联》设计的个人项目，基于 [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo)。学生用中文描述电路，在同一画布查看电路图和实物电路示意图，并操作开关观察两灯电路或家庭用电的闭合通路。
 
 [系统架构、开发顺序与上线验收](docs/系统架构.md) · [聊天底座中文说明](README.zh-CN.md)
 
@@ -15,7 +15,11 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-打开 [本地网页](http://localhost:8090)。每次完成一个可操作的功能就运行类型检查、代码检查，并在浏览器走一遍对应实验。
+打开 [本地网页](http://localhost:8090)，在设置中配置 DeepSeek API Key。在画布底部输入「我家有微波炉、冰箱和电视，它们组成的电路是什么样的？」。生成完成后，画布左侧显示实物图，右侧显示电路图。继续发送「去掉电视」，两张图会一起更新。从历史记录打开会话可以回看最后一次成功生成的电路。
+
+从右侧元件栏拖入电池、开关和灯泡，依次点击两个接线端即可连线。左右图共用一套接线，任一侧都能移动元件或选中导线删除。闭合开关后，接线问题会在电路图对应端子旁编号。点击编号后，说明框会在编号附近寻找空白，并用虚线指向对应位置。在底部追问「这里为什么不亮？」，原因和改法会显示在该编号的说明区。继续说「帮我补上这根线」，AI 会根据最新画布修改。当前自由接线模拟用于单电源电路的通断观察。
+
+每次完成一个可操作的功能就运行类型检查、代码检查，并在浏览器走一遍对应实验。
 
 ```sh
 pnpm type
@@ -23,7 +27,15 @@ pnpm lint
 NODE_ENV=production pnpm exec rspack build -c rspack.config.ts
 ```
 
-构建产物在 `dist/`。课堂版计划通过 CloudBase 云函数访问 DeepSeek，项目密钥配置在服务端。
+构建产物在 `dist/`。
+
+## 中学物理绘图技能
+
+布线器按整图规划两侧相同的导线，给无电气连接的跨线留隙，在分支端子绘制实心点。右栏的「实验元件与仪表」包含定值电阻、双掷开关、电表、变阻器以及电磁元件。双控灯可以逐一拨动两只开关观察四种状态；仪表、继电器、变压器等使用可编辑教学原理图，画布只核对可判定的接线问题。课内题型、接线与测量判据见[中学电学选图与接线](cloudfunctions/middle-school-circuits/references/curriculum.md)。
+
+每轮画图先从 CloudBase 云函数 `circuit-teaching-skill` 读取课堂规则，再把规则作为系统指令发给 DeepSeek。追问后的修改和重新生成也走同一入口。读取失败可重试，画布保留上一张图。技能服务只提供规则，学生的提示词和个人 API Key 沿用原有模型通道。
+
+维护时修改[技能正文](cloudfunctions/middle-school-circuits/SKILL.md)，按[教材图例与验收题](cloudfunctions/middle-school-circuits/references/教材图例.md)核对接法，运行 `node --test tests/*.test.mjs`。将 `cloudfunctions/middle-school-circuits/` 中的文件作为云函数代码包根目录，入口为 `index.main`，更新既有函数后，下一次请求即读取新版。[运行中的技能接口](https://strong-dormouse-d9f7ezk93f481fbf-1529811017.ap-shanghai.app.tcloudbase.com/circuit-teaching-skill)
 
 ## 许可证
 
