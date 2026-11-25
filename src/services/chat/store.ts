@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { loadTeachingSkill } from '../../features/experiment/teachingSkill.js'
 import { completeCanvasReply, getSessionCanvas } from '../../features/experiment/sessionCanvas.js'
-import { diagramOnly, teachingNames } from '../../features/experiment/teachingParts.js'
+import { teachingNames } from '../../features/experiment/teachingParts.js'
 import { emptyGraph, type Workspace } from '../../features/experiment/editorGraph.js'
 import { inspectCircuit } from '../../features/experiment/inspectCircuit.js'
 import { translate } from '../../i18n/index.js'
@@ -1039,13 +1039,22 @@ const waitForRetry = (attempt: number, signal: AbortSignal) =>
 const streamReply = async (sessionId: string, initial: AssistantMessage, request: Request) => {
   const base = drawingFor(sessionId)?.workspace
   const graph = base?.graphs[base.active] ?? emptyGraph()
+  const inspection = inspectCircuit(graph)
   const snapshot = JSON.stringify({
     teachingParts: Object.keys(teachingNames),
-    analysis: diagramOnly(graph.parts) ? 'schematic' : 'continuity',
+    analysis: inspection.schematic.size === 0 ? 'continuity' :
+      inspection.schematic.size === graph.parts.length ? 'schematic' : 'mixed',
+    schematicOnlyParts: [...inspection.schematic],
+    meterObservations: Object.fromEntries(inspection.meters),
+    currentCarryingParts: graph.parts.filter(p => inspection.live.has(p.id)).map(p => p.id),
+    lamps: graph.parts.filter(p => p.kind === 'lamp').map(p => ({
+      id: p.id, state: !p.closed ? '已取下' : inspection.schematic.has(p.id) ? '待题设判断' :
+        inspection.live.has(p.id) ? '亮' : '灭',
+    })),
     title: graph.title,
     parts: graph.parts,
     wires: graph.wires,
-    findings: inspectCircuit(graph).findings,
+    findings: inspection.findings,
     selectedFault: graph.focus,
   })
   const controller = new AbortController()

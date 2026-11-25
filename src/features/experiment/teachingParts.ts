@@ -2,6 +2,8 @@ import { PIN, type Point } from './board.js'
 
 export const teachingNames = {
   resistor: '定值电阻',
+  resistanceBox: '电阻箱',
+  buzzer: '蜂鸣器',
   rheostat: '滑动变阻器',
   ammeter: '电流表',
   voltmeter: '电压表',
@@ -22,9 +24,38 @@ export const teachingNames = {
 export type TeachingKind = keyof typeof teachingNames
 export const isTeachingPart = (kind: string): kind is TeachingKind =>
   Object.hasOwn(teachingNames, kind)
-export const diagramOnly = (parts: { kind: string }[]) =>
-  parts.filter((p) => p.kind === 'ac' || p.kind === 'cell').length > 1 ||
-  parts.some((p) => isTeachingPart(p.kind) && p.kind !== 'resistor' && p.kind !== 'changeover')
+export const isDiode = (kind: string) => kind === 'diode' || kind === 'led'
+export function diagramOnly(parts: { kind: string }[]) {
+  const dc = parts.some((p) => p.kind === 'cell')
+  return (
+    parts.filter((p) => p.kind === 'ac' || p.kind === 'cell').length > 1 ||
+    parts.some((p) => p.kind === 'transformer' || p.kind === 'relay') ||
+    parts.filter((p) => isDiode(p.kind)).length > 1 ||
+    (!dc && parts.some((p) => isDiode(p.kind) || p.kind === 'inductor' || p.kind === 'capacitor'))
+  )
+}
+
+type Adjustment = { name: string; unit: string; initial: number; max: number; choices?: string[] }
+const adjustments: Partial<Record<TeachingKind, Adjustment>> = {
+  resistanceBox: { name: '电阻箱阻值', unit: 'Ω', initial: 10, max: 9999 },
+  rheostat: { name: '滑片位置（从 a 端起）', unit: '%', initial: 50, max: 100 },
+  thermistor: {
+    name: '温度（负温度系数）',
+    unit: '',
+    initial: 1,
+    max: 2,
+    choices: ['低温', '常温', '高温'],
+  },
+  photoresistor: {
+    name: '光照',
+    unit: '',
+    initial: 1,
+    max: 2,
+    choices: ['弱光', '中等光照', '强光'],
+  },
+}
+export const adjustmentFor = (kind: string) =>
+  isTeachingPart(kind) ? adjustments[kind] : undefined
 const left = { x: -PIN, y: 0 },
   right = { x: PIN, y: 0 }
 const sides = (x: number, y: number): Point => ({ x, y })

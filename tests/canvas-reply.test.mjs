@@ -111,6 +111,14 @@ test('an uploaded problem draws and explains in one reply; follow-up analysis pr
   assert.equal(conversationText(makeReply(fence('circuit', {action:'clarify', question:'S 是否闭合？'}))), 'S 是否闭合？')
   assert.equal(conversationText(makeReply('照片右侧被遮挡。\n\n' + fence('circuit', {action:'clarify', question:'S 是否闭合？'}))), '照片右侧被遮挡。\n\nS 是否闭合？')
 })
+
+test('a drawing-only answer explains the observed state of the drawn circuit', () => {
+  const reply = completeCanvasReply(makeReply(fence('circuit', template)))
+  const text = conversationText(reply)
+  assert.match(text, /L1 灭，L2 灭/)
+  assert.match(text, /断开/)
+  assert.ok(!text.includes('edit_circuit'))
+})
 test('a truncated or malformed reply preserves the previous drawing and identifies the retry target', () => {
   const older = makeReply(fence('circuit', template), { id: 'older' })
   for (const [reply, problem] of [

@@ -1,9 +1,6 @@
-import type { ReactNode } from 'react'
-import { addToCanvas, paletteType, readDropped } from '../../features/experiment/PartPalette.js'
-import { showToast } from '../base/toastState.js'
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
 import { CircuitCanvas } from '../../features/experiment/CircuitCanvas.js'
-import { VIEW_WIDTH } from '../../features/experiment/board.js'
 import type { getSessionCanvas } from '../../features/experiment/sessionCanvas.js'
 import { regenerateReply } from '../../services/chat/store.js'
 import type { Session } from '../../services/chat/types.js'
@@ -31,10 +28,32 @@ export const CanvasWorkspace = ({
 }) => {
   const t = useTranslate()
   const isMobile = useIsMobile()
+  const frame = useRef<HTMLDivElement>(null)
+  const [compact, setCompact] = useState(isMobile)
+  useLayoutEffect(() => {
+    const el = frame.current
+    if (!el) {
+      return
+    }
+    const measure = () => setCompact(el.clientWidth < 760)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+  const [showChat, setShowChat] = useState<boolean>()
+  const chatOpen = showChat ?? !compact
+  const chatId = useId()
+  const chatRef = useRef<HTMLElement>(null)
+  const toggleRef = useRef<HTMLButtonElement>(null)
+  const openChat = () => {
+    setShowChat(true)
+    requestAnimationFrame(() => chatRef.current?.querySelector('textarea')?.focus())
+  }
   const title = session?.title || t('untitledCanvas')
   const retryId = canvas?.retryId
   return (
-    <div className={styles.container}>
+    <div ref={frame} className={styles.container} data-chat={chatOpen} data-compact={compact}>
       <header className={styles.canvasBar} data-collapsed={siderCollapsed} data-mobile={isMobile}>
         {isMobile ? (
           <MobileHeader title={title} showNewChat={Boolean(session)} />
@@ -42,42 +61,29 @@ export const CanvasWorkspace = ({
           <span>{title}</span>
         )}
         {tools}
+        <button
+          type="button"
+          className={styles.chatToggle}
+          ref={toggleRef}
+          aria-expanded={chatOpen}
+          aria-controls={chatId}
+          onClick={() => (chatOpen ? setShowChat(false) : openChat())}
+        >
+          {t('circuitConversation')}
+        </button>
       </header>
-      <section
-        className={styles.sheet}
-        aria-label={t('canvasName')}
-        onDragOver={(e) => {
-          if (e.dataTransfer.types.includes(paletteType)) {
-            e.preventDefault()
-          }
-        }}
-        onDrop={(e) => {
-          const kind = readDropped(e.dataTransfer)
-          if (!kind) {
-            return
-          }
-          e.preventDefault()
-          const r = e.currentTarget.getBoundingClientRect()
-          const x = ((e.clientX - r.left) / r.width) * VIEW_WIDTH,
-            y = ((e.clientY - r.top) / r.height) * 340
-          try {
-            addToCanvas(session?.id ?? null, canvas?.drawing?.workspace, kind, { x, y })
-          } catch (error) {
-            showToast(String(error))
-          }
-        }}
-      >
-        {canvas?.drawing && session ? (
-          <div className={styles.board}>
-            <CircuitCanvas
-              key={session.id + '/' + (canvas.drawing.uploadId ?? '')}
-              schematic={Boolean(canvas.drawing.uploadId)}
-              replyId={canvas.drawing.replyId}
-              sessionId={session.id}
-              workspace={canvas.drawing.workspace}
-            />
-          </div>
-        ) : (
+      <section className={styles.sheet} aria-label={t('canvasName')}>
+        <div className={styles.board}>
+          <CircuitCanvas
+            key={(session?.id ?? 'new') + '/' + (canvas?.drawing?.uploadId ?? '')}
+            schematic={Boolean(canvas?.drawing?.uploadId)}
+            replyId={canvas?.drawing?.replyId ?? 'empty'}
+            sessionId={session?.id ?? null}
+            workspace={canvas?.drawing?.workspace}
+            onAsk={openChat}
+          />
+        </div>
+        {!canvas?.drawing && (
           <div className={styles.empty}>
             <div className={styles.drawing} aria-hidden="true">
               <div className={styles.blueprint}>
@@ -91,35 +97,53 @@ export const CanvasWorkspace = ({
           </div>
         )}
       </section>
-      <CircuitConversation key={session?.id ?? 'new'} session={session} />
-      <div className={styles.composer}>
-        <div role="status" className={styles.status}>
-          {streaming
-            ? t('drawingInProgress')
-            : canvas?.notice &&
-              canvas.notice.presentation !== 'response' && (
-                <>
-                  <span>{canvas.notice.text}</span>
-                  {canvas.notice.action === 'apiKey' && (
-                    <button type="button" onClick={() => openSettings('data')}>
-                      {t('changeApiKey')}
-                    </button>
-                  )}
-                  {canvas.notice.action === 'topUp' && (
-                    <a href="https://platform.deepseek.com/top_up" target="_blank" rel="noreferrer">
-                      {t('topUp')}
-                    </a>
-                  )}
-                  {session && retryId && (
-                    <button type="button" onClick={() => regenerateReply(session.id, retryId)}>
-                      {t('retry')}
-                    </button>
-                  )}
-                </>
-              )}
+      <aside
+        id={chatId}
+        ref={chatRef}
+        className={styles.chatPanel}
+        hidden={!chatOpen}
+        aria-label={t('circuitConversation')}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && !e.defaultPrevented) {
+            setShowChat(false)
+            toggleRef.current?.focus()
+          }
+        }}
+      >
+        <CircuitConversation key={session?.id ?? 'new'} session={session} />
+        <div className={styles.composer}>
+          <div role="status" className={styles.status}>
+            {streaming
+              ? t('drawingInProgress')
+              : canvas?.notice &&
+                canvas.notice.presentation !== 'response' && (
+                  <>
+                    <span>{canvas.notice.text}</span>
+                    {canvas.notice.action === 'apiKey' && (
+                      <button type="button" onClick={() => openSettings('data')}>
+                        {t('changeApiKey')}
+                      </button>
+                    )}
+                    {canvas.notice.action === 'topUp' && (
+                      <a
+                        href="https://platform.deepseek.com/top_up"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        {t('topUp')}
+                      </a>
+                    )}
+                    {session && retryId && (
+                      <button type="button" onClick={() => regenerateReply(session.id, retryId)}>
+                        {t('retry')}
+                      </button>
+                    )}
+                  </>
+                )}
+          </div>
+          <ChatInput sessionId={session?.id ?? null} />
         </div>
-        <ChatInput sessionId={session?.id ?? null} />
-      </div>
+      </aside>
     </div>
   )
 }

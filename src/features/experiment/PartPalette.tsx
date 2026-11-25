@@ -3,7 +3,6 @@ import { CircuitSymbol } from './CircuitSymbols.js'
 import {
   applyEdits,
   editGraph,
-  editablePosition,
   emptyWorkspace,
   nextId,
   partNames,
@@ -43,7 +42,7 @@ export function addToCanvas(
     throw new Error('请拖动元件到想放置的位置')
   }
   const part = nextId(graph.parts, kind)
-  const next = applyEdits(graph, [{ op: 'add', kind, id: part, ...editablePosition(position) }])
+  const next = applyEdits(graph, [{ op: 'add', kind, id: part, ...position }])
   saveCanvasEdit(sessionId, editGraph(base, i, next), workspace)
 }
 export function readDropped(data: DataTransfer): Kind | undefined {

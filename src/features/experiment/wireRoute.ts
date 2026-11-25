@@ -20,7 +20,7 @@ function arrowOn(a: Point, b: Point) {
 }
 
 // Trim each corner and bow the free span. Both ends stay anchored to the original terminals.
-function physicalLead(points: Point[], height: number) {
+function physicalLead(points: Point[], height: number, width: number) {
   let d = 'M' + pointAt(points[0]),
     longest = 0
   let arrow
@@ -40,7 +40,7 @@ function physicalLead(points: Point[], height: number) {
     const span = length(a, b),
       center = arrowOn(a, b)
     const slack = Math.min(12, span * 0.15)
-    const dx = p.x === q.x ? (p.x > VIEW_WIDTH / 2 ? -slack : slack) : 0
+    const dx = p.x === q.x ? (p.x > width / 2 ? -slack : slack) : 0
     const dy = p.y === q.y ? (p.y > height - 20 ? -slack : slack) : 0
     if (i > 1) {
       d += ' Q' + pointAt(p) + ' ' + pointAt(a)
@@ -86,7 +86,7 @@ function inBox({ a, b }: Segment, box: Box) {
     Math.max(a.y, b.y) > box.top
   )
 }
-function optionsFor(start: Point, end: Point, wire: Wire, boxes: Box[], height: number): Path[] {
+function optionsFor(start: Point, end: Point, wire: Wire, boxes: Box[], height: number, width: number): Path[] {
   const options: Path[] = []
   const seen = new Set<string>()
   const obstacles = boxes.filter((box) => !box.pin || !wire.includes(box.pin))
@@ -125,14 +125,14 @@ function optionsFor(start: Point, end: Point, wire: Wire, boxes: Box[], height: 
       hits * 1e7 + segments.reduce((n, s) => n + length(s.a, s.b), 0) + 14 * (segments.length - 1)
     options.push({ points, segments, cost, blocked: hits > 0 })
   }
-  const xTracks = new Set([4, VIEW_WIDTH - 4, start.x, end.x, (start.x + end.x) / 2])
+  const xTracks = new Set([4, width - 4, start.x, end.x, (start.x + end.x) / 2])
   const yTracks = new Set([32, height - 5, start.y, end.y, (start.y + end.y) / 2])
   for (const b of obstacles) {
     if (b.pin) {
       continue
     }
     xTracks.add(Math.max(3, b.left - 7))
-    xTracks.add(Math.min(VIEW_WIDTH - 3, b.right + 7))
+    xTracks.add(Math.min(width - 3, b.right + 7))
     yTracks.add(Math.max(30, b.top - 6))
     yTracks.add(Math.min(height - 3, b.bottom + 6))
   }
@@ -159,7 +159,7 @@ function optionsFor(start: Point, end: Point, wire: Wire, boxes: Box[], height: 
     add([start, { x: start.x, y }, { x: end.x, y }, end])
   }
   const exits = (p: Point) => [
-    ...new Set([p.x, Math.max(3, p.x - 10), Math.min(VIEW_WIDTH - 3, p.x + 10), 4, VIEW_WIDTH - 4]),
+    ...new Set([p.x, Math.max(3, p.x - 10), Math.min(width - 3, p.x + 10), 4, width - 4]),
   ]
   for (const x of exits(start)) {
     for (const z of exits(end)) {
@@ -209,13 +209,14 @@ function detour(
   end: Point,
   boxes: Box[],
   occupied: { path: Path; common: Point[] }[],
-  height: number
+  height: number,
+  width: number
 ): Path | undefined {
-  const xs = new Set([3, VIEW_WIDTH - 3, start.x, end.x])
+  const xs = new Set([3, width - 3, start.x, end.x])
   const ys = new Set([30, height - 3, start.y, end.y])
   function tracks(x: number, y: number) {
     for (const offset of [-7, 7]) {
-      xs.add(Math.max(3, Math.min(VIEW_WIDTH - 3, x + offset)))
+      xs.add(Math.max(3, Math.min(width - 3, x + offset)))
       ys.add(Math.max(30, Math.min(height - 3, y + offset)))
     }
   }
@@ -319,7 +320,7 @@ function detour(
   return undefined
 }
 
-export function routeCircuit(parts: Piece[], wires: Wire[], height: number) {
+export function routeCircuit(parts: Piece[], wires: Wire[], height: number, width = VIEW_WIDTH) {
   const pins = new Map<string, Point>(),
     boxes: Box[] = []
   for (const p of parts) {
@@ -381,7 +382,7 @@ export function routeCircuit(parts: Piece[], wires: Wire[], height: number) {
           points,
           full,
           visible: full,
-          lead: physicalLead(points, height),
+          lead: physicalLead(points, height, width),
           arrow: length(points[0], points[1]) >= 12 ? arrowOn(points[0], points[1]) : undefined,
         }
       }),
@@ -389,7 +390,7 @@ export function routeCircuit(parts: Piece[], wires: Wire[], height: number) {
   }
   const tracks: Track[] = wires.map((wire) => ({
     wire,
-    options: optionsFor(pinPoint(wire[0]), pinPoint(wire[1]), wire, boxes, height),
+    options: optionsFor(pinPoint(wire[0]), pinPoint(wire[1]), wire, boxes, height, width),
   }))
   function plan(order: number[]) {
     const chosen: Path[] = []
@@ -461,7 +462,8 @@ export function routeCircuit(parts: Piece[], wires: Wire[], height: number) {
           pinPoint(b),
           boxes.filter((box) => !box.pin || !wires[i].includes(box.pin)),
           occupied,
-          height
+          height,
+          width
         )
         if (replacement) {
           best.chosen[i] = replacement
@@ -530,7 +532,7 @@ export function routeCircuit(parts: Piece[], wires: Wire[], height: number) {
       visible += ' L' + pointAt(b)
       considerSpan(start, b)
     })
-    return { full, visible, points: path.points, lead: physicalLead(path.points, height), arrow }
+    return { full, visible, points: path.points, lead: physicalLead(path.points, height, width), arrow }
   })
   return { pins, routes, crowded }
 }

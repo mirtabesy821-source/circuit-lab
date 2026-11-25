@@ -11,6 +11,7 @@ import {
   emptyWorkspace,
   markChanges,
   templateWorkspace,
+  type CircuitGraph,
   type Workspace,
 } from './editorGraph.js'
 import { inspectCircuit } from './inspectCircuit.js'
@@ -168,6 +169,22 @@ const decodeDrawingReply = (reply: AssistantMessage): DrawingResult => {
   return result
 }
 
+function describeDrawing(graph: CircuitGraph) {
+  const { findings, live, meters, schematic } = inspectCircuit(graph)
+  const lamps = graph.parts.filter(p => p.kind === 'lamp' && !schematic.has(p.id))
+  const observations = [
+    ...lamps.map(p => p.id + (live.has(p.id) ? ' 亮' : p.closed ? ' 灭' : ' 已取下')),
+    ...Array.from(meters, ([id, reading]) => id + ' ' + reading),
+  ]
+  const fault = findings.find(f => f.id === graph.focus) ?? findings[0]
+  const explanation = graph.explanation?.fault === fault?.id ? graph.explanation : undefined
+  return [
+    '《' + graph.title + '》' + (observations.length ? '中，' + observations.join('，') + '。' : '的接线已显示在画布上。'),
+    fault && '**判断依据**　' + (explanation?.reason ?? fault.reason),
+    fault && '**下一步**　' + (explanation?.correction ?? fault.correction),
+  ].filter(Boolean).join('\n\n')
+}
+
 export function conversationText(reply: AssistantMessage): string {
   if (reply.stopReason === 'refusal') {
     return describeReply(reply)?.text ?? ''
@@ -180,11 +197,7 @@ export function conversationText(reply: AssistantMessage): string {
     if (prose) {
       return prose
     }
-    const graph = reply.workspace.graphs[reply.workspace.active]
-    const explanation = graph.explanation
-    return explanation
-      ? explanation.reason + '\n\n' + explanation.correction
-      : '画布已更新：' + graph.title + '。'
+    return describeDrawing(reply.workspace.graphs[reply.workspace.active])
   }
   const decoded = decodeDrawingReply(reply)
   if ('problem' in decoded) {
@@ -198,13 +211,7 @@ export function conversationText(reply: AssistantMessage): string {
   if (prose) {
     return prose
   }
-  return (
-    '已绘制' +
-    templateWorkspace(result)
-      .graphs.map((g) => '《' + g.title + '》')
-      .join('和') +
-    '。'
-  )
+  return templateWorkspace(result).graphs.map(describeDrawing).join('\n\n')
 }
 
 export const getSessionCanvas = (session: Session, t: typeof translate): CanvasState => {

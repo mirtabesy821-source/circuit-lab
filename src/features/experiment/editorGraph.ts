@@ -9,7 +9,13 @@ import {
   type Point,
 } from './board.js'
 import type { Topology } from './circuits.js'
-import { portsFor, RHEOSTAT_WIPER_Y, teachingNames, type TeachingKind } from './teachingParts.js'
+import {
+  adjustmentFor,
+  portsFor,
+  RHEOSTAT_WIPER_Y,
+  teachingNames,
+  type TeachingKind,
+} from './teachingParts.js'
 
 export const partNames = {
   cell: '电池',
@@ -27,6 +33,7 @@ export type Piece = Point & {
   name: string
   closed: boolean
   rotation?: 270
+  setting?: number
 }
 export type Wire = [string, string]
 export type CircuitGraph = {
@@ -62,6 +69,8 @@ export function nextId(parts: Piece[], kind: Kind) {
         lamp: 'L',
         junction: 'J',
         resistor: 'R',
+        resistanceBox: 'Rx',
+        buzzer: 'BZ',
         rheostat: 'Rp',
         ammeter: 'A',
         voltmeter: 'V',
@@ -83,10 +92,31 @@ export function nextId(parts: Piece[], kind: Kind) {
   }
   return prefix + i
 }
-export const editablePosition = ({ x, y }: Point): Point => ({
-  x: Math.max(45, Math.min(415, Math.round(x))),
-  y: Math.max(61, Math.min(1150, Math.round(y))),
-})
+export function partInsets(kind: Kind, rotation?: 270) {
+  if (kind === 'junction') {
+    return { left: 5, right: 22, top: 20, bottom: 5 }
+  }
+  return {
+    left: rotation ? 28 : 42,
+    right: 42,
+    top:
+      kind === 'rheostat' || rotation ? 60 : kind === 'voltmeter' ? 48 : kind === 'lamp' ? 35 : 30,
+    bottom: rotation ? 44 : 46,
+  }
+}
+export function editablePosition(
+  { x, y }: Point,
+  kind: Kind,
+  rotation?: 270,
+  width = 8192,
+  height = 8192
+): Point {
+  const margin = partInsets(kind, rotation)
+  return {
+    x: Math.max(margin.left, Math.min(Math.floor(width - margin.right), Math.round(x))),
+    y: Math.max(margin.top, Math.min(Math.floor(height - margin.bottom), Math.round(y))),
+  }
+}
 export function editGraph(workspace: Workspace, index: number, graph: CircuitGraph): Workspace {
   return {
     active: index,
@@ -100,6 +130,7 @@ export type Edit =
   | { op: 'connect' | 'disconnect'; from: string; to: string }
   | { op: 'move'; id: string; x: number; y: number }
   | { op: 'set'; id: string; closed: boolean }
+  | { op: 'adjust'; id: string; value: number }
 
 export function markChanges(before: CircuitGraph, after: CircuitGraph): CircuitGraph {
   if (!before.parts.length) {
@@ -118,6 +149,7 @@ export function markChanges(before: CircuitGraph, after: CircuitGraph): CircuitG
         old.kind !== p.kind ||
         old.name !== p.name ||
         old.closed !== p.closed ||
+        old.setting !== p.setting ||
         old.x !== p.x ||
         old.y !== p.y ||
         old.rotation !== p.rotation
@@ -148,7 +180,7 @@ export function applyEdits(original: CircuitGraph, edits: Edit[]): CircuitGraph 
         if (!Number.isFinite(edit.x) || !Number.isFinite(edit.y)) {
           throw new Error('元件位置无效')
         }
-        parts = [...parts, newPiece(edit.kind, edit.id, editablePosition(edit))]
+        parts = [...parts, newPiece(edit.kind, edit.id, editablePosition(edit, edit.kind))]
         break
       }
       case 'connect':
@@ -177,6 +209,7 @@ export function applyEdits(original: CircuitGraph, edits: Edit[]): CircuitGraph 
       }
       case 'move':
       case 'remove':
+      case 'adjust':
       case 'set': {
         const part = parts.find((p) => p.id === edit.id)
         if (!part) {
@@ -190,10 +223,23 @@ export function applyEdits(original: CircuitGraph, edits: Edit[]): CircuitGraph 
           if (!Number.isFinite(edit.x) || !Number.isFinite(edit.y)) {
             throw new Error('元件位置无效')
           }
-          parts = parts.map((p) => (p === part ? { ...p, ...editablePosition(edit) } : p))
+          parts = parts.map((p) =>
+            p === part ? { ...p, ...editablePosition(edit, p.kind, p.rotation) } : p
+          )
+        } else if (edit.op === 'adjust') {
+          const control = adjustmentFor(part.kind)
+          if (
+            !control ||
+            !Number.isInteger(edit.value) ||
+            edit.value < 0 ||
+            edit.value > control.max
+          ) {
+            throw new Error('元件调节值超出范围')
+          }
+          parts = parts.map((p) => (p === part ? { ...p, setting: edit.value } : p))
         } else {
           if (
-            (part.kind !== 'switch' && part.kind !== 'lamp' && part.kind !== 'changeover') ||
+            !['switch', 'lamp', 'changeover', 'fuse'].includes(part.kind) ||
             typeof edit.closed !== 'boolean'
           ) {
             throw new Error('该元件不能执行这项通断操作')

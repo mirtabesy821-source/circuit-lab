@@ -133,6 +133,110 @@ const assemble = (entries, wires) =>
     ...wires.map(([a, b]) => connect(a, b)),
   ])
 
+test('a series ammeter passes current and a parallel voltmeter leaves the lamp lit', () => {
+  const loop = assemble([['cell','E'], ['ammeter','A'], ['lamp','L']], [
+    ['E.a','A.a'], ['A.b','L.a'], ['L.b','E.b'],
+  ])
+  const result = inspectCircuit(loop)
+  assert.ok(result.live.has('L'), 'lamp in the measured branch should light')
+  assert.equal(result.directions.get('A'), 1)
+  const measured = applyEdits(loop, [
+    { op: 'add', kind: 'voltmeter', id: 'V', x: 220, y: 260 },
+    connect('V.a','L.a'), connect('V.b','L.b'),
+  ])
+  assert.ok(inspectCircuit(measured).live.has('L'))
+  assert.ok(!inspectCircuit(measured).live.has('V'))
+  assert.equal(inspectCircuit(measured).meters.get('V'), '有电压')
+  assert.equal(inspectCircuit(measured).meters.get('A'), '正向偏转')
+  assert.deepEqual(inspectCircuit(measured).findings, [])
+  const wrong = assemble([['cell','E'], ['voltmeter','V'], ['lamp','L']], [
+    ['E.a','V.a'], ['V.b','L.a'], ['L.b','E.b'],
+  ])
+  assert.ok(!inspectCircuit(wrong).live.has('L'))
+  assert.ok(inspectCircuit(wrong).findings.some(f => f.id === 'meter-series:V'))
+  const parallel = applyEdits(wrong, [
+    { op: 'add', id: 'L2', kind: 'lamp', x: 260, y: 350 },
+    connect('E.a', 'L2.a'), connect('L2.b', 'E.b'),
+  ])
+  assert.ok(inspectCircuit(parallel).live.has('L2'))
+  assert.ok(inspectCircuit(parallel).findings.some(f => f.id === 'meter-series:V'))
+})
+
+test('manual edits retain coordinates in the wide and upper parts of the drawing surface', () => {
+  const graph = assemble([['junction', 'J']], [])
+  const moved = applyEdits(graph, [{ op: 'move', id: 'J', x: 720, y: 22 }])
+  assert.equal(moved.parts[0].x, 720)
+  assert.equal(moved.parts[0].y, 22)
+})
+
+const seriesWithLamp = (kind, a = 'X.a', b = 'X.b') => assemble(
+  [['cell', 'E'], [kind, 'X'], ['lamp', 'L']],
+  [['E.a', a], [b, 'L.a'], ['L.b', 'E.b']]
+)
+
+test('classroom loads, sensors, current meters and intact fuses carry branch current', () => {
+  for (const kind of ['motor', 'buzzer', 'galvanometer', 'thermistor', 'photoresistor', 'resistor',
+    'microwave', 'fridge', 'tv', 'washer', 'fan', 'fuse', 'resistanceBox']) {
+    const result = inspectCircuit(seriesWithLamp(kind))
+    assert.ok(result.live.has('X') && result.live.has('L'), kind)
+    assert.deepEqual(result.findings, [], kind)
+  }
+  const blown = inspectCircuit(applyEdits(seriesWithLamp('fuse'), [set('X', false)]))
+  assert.ok(!blown.live.has('L') && blown.findings.some(f => f.id === 'open:X'))
+  const reversed = inspectCircuit(seriesWithLamp('ammeter', 'X.b', 'X.a'))
+  assert.ok(reversed.live.has('L') && reversed.findings.some(f => f.id === 'polarity:X'))
+  const grounded = applyEdits(seriesWithLamp('resistor'), [
+    { op: 'add', id: 'PE', kind: 'earth', x: 200, y: 220 }, connect('E.b', 'PE.a'),
+  ])
+  assert.ok(inspectCircuit(grounded).live.has('L'))
+  assert.ok(!inspectCircuit(grounded).live.has('PE'))
+})
+
+test('DC diodes respect polarity, capacitors block steady current and ideal coils conduct', () => {
+  for (const kind of ['diode', 'led']) {
+    assert.ok(inspectCircuit(seriesWithLamp(kind)).live.has('L'), kind)
+    const reverse = inspectCircuit(seriesWithLamp(kind, 'X.b', 'X.a'))
+    assert.ok(!reverse.live.has('L') && reverse.findings.some(f => f.id === 'reverse:X'), kind)
+  }
+  const direct = (kind) => assemble([['cell', 'E'], [kind, 'X']], [['E.a','X.a'], ['X.b','E.b']])
+  assert.ok(inspectCircuit(direct('diode')).findings.some(f => f.id === 'short:E'))
+  assert.ok(inspectCircuit(direct('led')).findings.some(f => f.id === 'limit:X'))
+  assert.equal(inspectCircuit(seriesWithLamp('capacitor')).live.size, 0)
+  assert.ok(inspectCircuit(seriesWithLamp('inductor')).live.has('L'))
+  const mixed = applyEdits(seriesWithLamp('ammeter'), [
+    { op: 'add', kind: 'transformer', id: 'T', x: 220, y: 280 },
+  ])
+  const result = inspectCircuit(mixed)
+  assert.ok(result.live.has('L'))
+  assert.deepEqual([...result.schematic], ['T'])
+})
+
+test('resistance settings change the branch and distinguish wiper, fixed and shorted ends', () => {
+  const pot = assemble([['cell','E'], ['rheostat','X'], ['voltmeter','V']], [
+    ['E.a','X.a'], ['X.b','E.b'], ['V.a','X.c'], ['V.b','X.b'],
+  ])
+  const adjust = (graph, value) => inspectCircuit(applyEdits(graph, [{ op: 'adjust', id: 'X', value }]))
+  assert.equal(adjust(pot, 0).meters.get('V'), '有电压')
+  assert.equal(adjust(pot, 100).meters.get('V'), '无电压')
+  const bar = inspectCircuit(seriesWithLamp('rheostat', 'X.c', 'X.d'))
+  assert.ok(bar.live.has('L') && bar.findings.some(f => f.id === 'wiper:X'))
+  const box = assemble([['cell','E'], ['resistanceBox','X']], [['E.a','X.a'],['X.b','E.b']])
+  assert.ok(adjust(box, 9999).live.has('X'))
+  assert.ok(adjust(box, 0).findings.some(f => f.id === 'short:E'))
+  assert.throws(() => adjust(box, -1))
+})
+
+test('light and NTC temperature settings unbalance a bridge in the expected direction', () => {
+  for (const kind of ['photoresistor', 'thermistor']) {
+    const bridge = assemble([['cell','E'], [kind,'X'], ['resistor','R'], ['resistor','P'], ['resistor','Q'], ['voltmeter','V']], [
+      ['E.a','X.a'], ['X.b','R.a'], ['R.b','E.b'], ['E.a','P.a'], ['P.b','Q.a'], ['Q.b','E.b'],
+      ['V.a','X.b'], ['V.b','P.b'],
+    ])
+    const reading = value => inspectCircuit(applyEdits(bridge, [{ op: 'adjust', id: 'X', value }])).meters.get('V')
+    assert.deepEqual([reading(0), reading(1), reading(2)], ['反向偏转', '无电压', '有电压'])
+  }
+})
+
 test('both classroom switches select an actual throw in all four combinations', () => {
   const g = assemble(
     [
@@ -177,7 +281,7 @@ test('measurement diagrams distinguish an ammeter across a supply and never fabr
       ['V.b', 'R.b'],
     ]
   )
-  assert.deepEqual(inspectCircuit(g).findings, [])
+  assert.deepEqual(inspectCircuit(g).findings.map(f => f.id), ['open:S'])
   assert.equal(inspectCircuit(g).live.size, 0)
   assert.ok(
     inspectCircuit(applyEdits(g, [set('S', true), connect('A.b', 'E.b')])).findings.some(
@@ -219,7 +323,8 @@ test('textbook volt-ampere templates preserve meter polarity, branch geometry an
     const closed = applyEdits(g, [set('S', true)])
     const checked = inspectCircuit(closed)
     assert.deepEqual(checked.findings, [])
-    assert.equal(checked.live.size, 0)
+    assert.ok(['A', 'R', 'Rp'].every(id => checked.live.has(id)))
+    assert.ok(!checked.live.has('V'))
 
     const { A, E, R, Rp, S, V } = Object.fromEntries(g.parts.map((p) => [p.id, p]))
     assert.ok(A.x < R.x && R.x < Rp.x && E.x < S.x)

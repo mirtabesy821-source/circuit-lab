@@ -1,4 +1,5 @@
 .wrapper {
+  container-type: inline-size;
   --line-height: 24px;
   --input-padding-top: 12px;
   display: flex;
@@ -343,6 +344,13 @@
   .modelPicker {
     max-width: 124px;
   }
+}
+@container (max-width: 390px) {
+  .functionRow { flex-wrap: wrap; gap: 4px; padding-inline: 7px; }
+  .toggles { gap: 3px; flex: 1 0 auto; }
+  .toggle { padding-inline: 6px; }
+  .toggleLabel { display: none; }
+  .modelPicker { max-width: 112px; }
 }
 
 .sendButton {

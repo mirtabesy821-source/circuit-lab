@@ -4,11 +4,13 @@ import { getDraft, setDraftText } from '../../services/chat/drafts.js'
 import { showToast } from '../../components/base/toastState.js'
 import { CircuitSymbol } from './CircuitSymbols.js'
 import { VIEW_WIDTH, VIEW_GAP, type Point } from './board.js'
-import { diagramOnly, isTeachingPart } from './teachingParts.js'
+import { adjustmentFor, isTeachingPart } from './teachingParts.js'
 import {
   applyEdits,
   editGraph,
+  emptyWorkspace,
   editablePosition,
+  partInsets,
   isSupply,
   markChanges,
   terminals,
@@ -30,7 +32,13 @@ const viewModes = ['physical', 'schematic', 'compare'] as const
 type ViewMode = (typeof viewModes)[number]
 type Drawing = Exclude<ViewMode, 'compare'>
 type Presentation = { view?: ViewMode; zoom: number; markerView: Drawing }
-type CircuitProps = { sessionId: string; workspace: Workspace; index: number }
+type CircuitProps = {
+  sessionId: string | null
+  workspace: Workspace
+  initialDrawing: boolean
+  index: number
+  onAsk: () => void
+}
 type Selection = { type: 'part'; id: string } | { type: 'wire'; from: string; to: string }
 function coords(svg: SVGSVGElement, x: number, y: number): Point {
   const matrix = svg.getScreenCTM()
@@ -39,12 +47,51 @@ function coords(svg: SVGSVGElement, x: number, y: number): Point {
   }
   return new DOMPoint(x, y).matrixTransform(matrix.inverse())
 }
+function partState(p: Piece, result: ReturnType<typeof inspectCircuit>) {
+  const active = result.live.has(p.id)
+  if (p.kind === 'switch') {
+    return p.closed ? '闭合' : '断开'
+  }
+  if (p.kind === 'changeover') {
+    return p.closed ? '接 b' : '接 c'
+  }
+  if (result.schematic.has(p.id)) {
+    return '仅接线'
+  }
+  switch (p.kind) {
+    case 'ammeter':
+    case 'voltmeter':
+    case 'galvanometer':
+      return result.meters.get(p.id) ?? '待测'
+    case 'fuse':
+      return p.closed ? '完好' : '已熔断'
+    case 'capacitor':
+      return '直流稳态隔断'
+    case 'motor':
+      return active ? '转动' : '停转'
+    case 'led':
+      return active ? '发光' : '熄灭'
+    case 'buzzer':
+      return active ? '鸣响' : '静音'
+    case 'lamp':
+      return !p.closed ? '已取下' : active ? '亮' : '灭'
+    case 'ac':
+    case 'cell':
+    case 'earth':
+    case 'junction':
+      return ''
+    default:
+      return active ? '通电' : '未通电'
+  }
+}
 function Circuit({
   sessionId,
   workspace,
   index,
   presentation,
   updatePresentation,
+  onAsk,
+  initialDrawing,
 }: CircuitProps & {
   presentation: Presentation
   updatePresentation: (changes: Partial<Presentation>) => void
@@ -58,11 +105,12 @@ function Circuit({
     ...graph.changes.removedParts,
     ...graph.changes.removedWires.map((wire) => wire.join(' ↔ ')),
   ]
-  const schematicStudy = diagramOnly(graph.parts)
+  const inspection = useMemo(() => inspectCircuit(graph), [graph])
+  const schematicStudy = inspection.schematic.size > 0
   const { zoom, markerView } = presentation
   const view = presentation.view ?? (schematicStudy ? 'schematic' : 'physical')
-  const [narrow, setNarrow] = useState(false)
-  const stacked = view === 'compare' && narrow
+  const [frame, setFrame] = useState({ width: VIEW_WIDTH, height: 320 })
+  const stacked = view === 'compare' && frame.width < 680
   const initial = useRef(graph)
   const [selected, select] = useState<Selection>()
   const [startPin, setStartPin] = useState<string>()
@@ -80,13 +128,12 @@ function Circuit({
   const pendingCenter = useRef<{ point: Point; drawing: Drawing }>()
   const drag = useRef<{
     id: string
-    origin: Point
+    origin: Piece
     start: Point
     pointer: number
     moved: boolean
   }>()
   const ignoreClick = useRef(false)
-  const inspection = useMemo(() => inspectCircuit(graph), [graph])
   const { live, directions } = inspection
   const findings = useMemo(
     () =>
@@ -101,8 +148,18 @@ function Circuit({
     ? graph.parts.map((p) => (p.id === preview.id ? { ...p, ...preview.point } : p))
     : graph.parts
   // Keep the coordinate system still while a part is under the pointer.
-  const height = Math.max(215, ...graph.parts.map((p) => p.y + 65))
-  const width = view === 'compare' && !stacked ? 2 * VIEW_WIDTH + VIEW_GAP : VIEW_WIDTH
+  const sideBySide = view === 'compare' && !stacked
+  const scale = Math.min(1.4, frame.width / (sideBySide ? 2 * VIEW_WIDTH + VIEW_GAP : VIEW_WIDTH))
+  const sheetWidth = Math.max(
+    sideBySide ? (frame.width / scale - VIEW_GAP) / 2 : frame.width / scale,
+    ...graph.parts.map((p) => p.x + partInsets(p.kind, p.rotation).right)
+  )
+  const height = Math.max(
+    215,
+    stacked ? (frame.height / scale - VIEW_GAP) / 2 : frame.height / scale,
+    ...graph.parts.map((p) => p.y + partInsets(p.kind, p.rotation).bottom)
+  )
+  const width = sideBySide ? 2 * sheetWidth + VIEW_GAP : sheetWidth
   const sceneHeight = stacked ? 2 * height + VIEW_GAP : height
   const drawings = useMemo<{ name: Drawing; x: number; y: number }[]>(() => {
     if (view !== 'compare') {
@@ -112,15 +169,15 @@ function Circuit({
       { name: 'physical', x: 0, y: 0 },
       {
         name: 'schematic',
-        x: stacked ? 0 : VIEW_WIDTH + VIEW_GAP,
+        x: stacked ? 0 : sheetWidth + VIEW_GAP,
         y: stacked ? height + VIEW_GAP : 0,
       },
     ]
-  }, [view, stacked, height])
+  }, [view, stacked, height, sheetWidth])
   const noteDrawing = view === 'compare' ? markerView : view
   const { pins, routes, crowded } = useMemo(
-    () => routeCircuit(parts, graph.wires, height),
-    [parts, graph.wires, height]
+    () => routeCircuit(parts, graph.wires, height, sheetWidth),
+    [parts, graph.wires, height, sheetWidth]
   )
   const focus = findings.find((f) => f.id === graph.focus) ?? findings[0]
   const noteOpen = graph.checked && focus && hiddenFault !== focus.id
@@ -130,7 +187,15 @@ function Circuit({
     if (!viewport) {
       return
     }
-    const measure = () => setNarrow(viewport.clientWidth < 680)
+    const measure = () => {
+      const width = viewport.clientWidth,
+        height = viewport.clientHeight
+      if (width && height) {
+        setFrame((previous) =>
+          previous.width === width && previous.height === height ? previous : { width, height }
+        )
+      }
+    }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(viewport)
@@ -217,7 +282,11 @@ function Circuit({
     }
   }, [noteOpen, focus, explanation, routes, drawings, noteDrawing, zoom, preview])
   function commit(next: CircuitGraph, record = true) {
-    saveCanvasEdit(sessionId, editGraph(workspace, index, next), workspace)
+    saveCanvasEdit(
+      sessionId,
+      editGraph(workspace, index, next),
+      initialDrawing ? undefined : workspace
+    )
     if (record) {
       setUndo((stack) => [...stack.slice(-24), graph])
     }
@@ -281,7 +350,13 @@ function Circuit({
     const dx = now.x - gesture.start.x,
       dy = now.y - gesture.start.y
     gesture.moved ||= Math.hypot(dx, dy) > 4
-    const point = editablePosition({ x: gesture.origin.x + dx, y: gesture.origin.y + dy })
+    const point = editablePosition(
+      { x: gesture.origin.x + dx, y: gesture.origin.y + dy },
+      gesture.origin.kind,
+      gesture.origin.rotation,
+      sheetWidth,
+      height
+    )
     if (end) {
       drag.current = undefined
       setPreview(undefined)
@@ -296,7 +371,7 @@ function Circuit({
   }
   function activate(p: Piece) {
     select({ type: 'part', id: p.id })
-    if (p.kind === 'switch' || p.kind === 'lamp' || p.kind === 'changeover') {
+    if (['switch', 'lamp', 'changeover', 'fuse'].includes(p.kind)) {
       change([{ op: 'set', id: p.id, closed: !p.closed }])
     }
   }
@@ -310,6 +385,9 @@ function Circuit({
   }
   const measurement =
     partCounts.has('ammeter') && partCounts.has('voltmeter') && partCounts.has('resistor')
+  const selectedPart =
+    selected?.type === 'part' ? graph.parts.find((p) => p.id === selected.id) : undefined
+  const control = selectedPart && adjustmentFor(selectedPart.kind)
   const stamp = (id: string, drawing: Drawing) => {
     updatePresentation({ markerView: drawing })
     setHiddenFault(undefined)
@@ -320,8 +398,12 @@ function Circuit({
     <section
       className={styles.circuit}
       aria-label={graph.title}
+      data-empty={initialDrawing}
       data-editing={workspace.active === index}
       onKeyDown={(e) => {
+        if (e.target instanceof HTMLInputElement) {
+          return
+        }
         if (e.key === 'Escape') {
           setStartPin(undefined)
           select(undefined)
@@ -358,6 +440,7 @@ function Circuit({
             撤销
           </button>
           <button
+            disabled={!graph.parts.length}
             onClick={() => {
               commit(
                 markChanges(graph, {
@@ -369,6 +452,7 @@ function Circuit({
                       x: orig?.x ?? p.x,
                       y: orig?.y ?? p.y,
                       closed: orig?.closed ?? p.kind !== 'switch',
+                      setting: orig?.setting,
                     }
                   }),
                   checked: false,
@@ -391,7 +475,9 @@ function Circuit({
                 setFeedback(
                   schematicStudy
                     ? '已核对接线端。此图用于分析接法，数值和动态过程需按题设判断。'
-                    : '当前接线可形成工作通路。'
+                    : live.size
+                      ? '当前接线可形成工作通路。'
+                      : '接线检查完成，当前没有工作电流。'
                 )
               }
             }}
@@ -451,7 +537,7 @@ function Circuit({
         </div>
       </div>
       <div className={styles.viewport} ref={viewportRef}>
-        <div className={ui.surface} data-drop={drop} style={{ width: `${zoom * 100}%` }}>
+        <div className={ui.surface} data-drop={drop} style={{ width: width * scale * zoom }}>
           {noteOpen && (
             <svg className={ui.noteLeader} aria-hidden="true">
               <line ref={leaderRef} />
@@ -461,7 +547,7 @@ function Circuit({
             ref={sceneRef}
             className={styles.scene}
             viewBox={`0 0 ${width} ${sceneHeight}`}
-            style={stacked ? undefined : { maxHeight: `calc(var(--stage-height) * ${zoom})` }}
+            style={{ height: sceneHeight * scale * zoom }}
             role="group"
             aria-label={viewNames[view] + '画布'}
             onDragOver={(e) => {
@@ -484,9 +570,15 @@ function Circuit({
               try {
                 addToCanvas(
                   sessionId,
-                  workspace,
+                  initialDrawing ? undefined : workspace,
                   kind,
-                  { x: pt.x - origin.x, y: pt.y - origin.y },
+                  editablePosition(
+                    { x: pt.x - origin.x, y: pt.y - origin.y },
+                    kind,
+                    undefined,
+                    sheetWidth,
+                    height
+                  ),
                   index
                 )
               } catch (err) {
@@ -571,33 +663,27 @@ function Circuit({
                 {parts.map((p) => {
                   const junction = p.kind === 'junction',
                     active = live.has(p.id),
-                    state =
-                      p.kind === 'switch'
-                        ? p.closed
-                          ? '闭合'
-                          : '断开'
-                        : p.kind === 'changeover'
-                          ? p.closed
-                            ? '接 b'
-                            : '接 c'
-                          : schematicStudy
-                            ? ''
-                            : p.kind === 'lamp'
-                              ? !p.closed
-                                ? '已取下'
-                                : active
-                                  ? '亮'
-                                  : '灭'
-                              : isSupply(p) || junction
-                                ? ''
-                                : active
-                                  ? '通电'
-                                  : '未通电'
+                    state = partState(p, inspection)
                   const chosen = selected?.type === 'part' && selected.id === p.id
                   const name = [p.name.includes(p.id) ? p.name : p.name + ' ' + p.id, state]
                     .filter(Boolean)
                     .join(' · ')
                   const symbol = p.id.replace(/[0-9]/g, (n) => '₀₁₂₃₄₅₆₇₈₉'[Number(n)])
+                  const label =
+                    drawing === 'physical'
+                      ? name
+                      : p.kind === 'switch' || p.kind === 'lamp' || isTeachingPart(p.kind)
+                        ? symbol
+                        : isSupply(p)
+                          ? p.name
+                          : state
+                  const labelHalf = Array.from(label).reduce(
+                    (w, c) => w + (c.charCodeAt(0) > 255 ? 7.5 : 4.5),
+                    2
+                  )
+                  const labelCenter = p.rotation ? p.x + 34 + labelHalf : p.x
+                  const labelX =
+                    Math.max(labelHalf, Math.min(sheetWidth - labelHalf, labelCenter)) - p.x
                   const textbookLabel =
                     drawing === 'schematic' &&
                     measurement &&
@@ -677,12 +763,24 @@ function Circuit({
                                 {
                                   op: 'move',
                                   id: p.id,
-                                  x:
-                                    p.x +
-                                    (e.key === 'ArrowLeft' ? -5 : e.key === 'ArrowRight' ? 5 : 0),
-                                  y:
-                                    p.y +
-                                    (e.key === 'ArrowUp' ? -5 : e.key === 'ArrowDown' ? 5 : 0),
+                                  ...editablePosition(
+                                    {
+                                      x:
+                                        p.x +
+                                        (e.key === 'ArrowLeft'
+                                          ? -5
+                                          : e.key === 'ArrowRight'
+                                            ? 5
+                                            : 0),
+                                      y:
+                                        p.y +
+                                        (e.key === 'ArrowUp' ? -5 : e.key === 'ArrowDown' ? 5 : 0),
+                                    },
+                                    p.kind,
+                                    p.rotation,
+                                    sheetWidth,
+                                    height
+                                  ),
                                 },
                               ])
                             }
@@ -705,24 +803,18 @@ function Circuit({
                               physical={drawing === 'physical'}
                               closed={p.closed}
                               active={active}
+                              meterState={inspection.meters.get(p.id)}
                               connectedPins={connectedPins}
                             />
                           </g>
                           {!hideLabel && (
                             <text
                               className={styles.partLabel}
-                              x={p.rotation ? 34 : 0}
+                              x={labelX}
                               y={p.rotation ? 5 : labelAbove ? -33 : textbookLabel ? 24 : 42}
                               data-textbook={textbookLabel}
-                              style={p.rotation ? { textAnchor: 'start' } : undefined}
                             >
-                              {drawing === 'physical'
-                                ? name
-                                : p.kind === 'switch' || p.kind === 'lamp' || isTeachingPart(p.kind)
-                                  ? symbol
-                                  : isSupply(p)
-                                    ? p.name
-                                    : state}
+                              {label}
                             </text>
                           )}
                         </g>
@@ -877,13 +969,13 @@ function Circuit({
                 <button
                   onClick={() => {
                     stamp(focus.id, noteDrawing)
-                    if (!getDraft(sessionId).text.trim()) {
+                    if (sessionId && !getDraft(sessionId).text.trim()) {
                       setDraftText(
                         sessionId,
                         `标注 ${findings.indexOf(focus) + 1}（${focus.pin}）为什么会出现“${focus.title}”？应该怎么接？`
                       )
                     }
-                    document.querySelector<HTMLTextAreaElement>('textarea')?.focus()
+                    onAsk()
                   }}
                 >
                   在对话框问 AI ↗
@@ -894,6 +986,48 @@ function Circuit({
         </div>
       </div>
       <div className={ui.hint} role="status">
+        {selectedPart && control && (
+          <label key={selectedPart.id + '/' + selectedPart.setting}>
+            {selectedPart.id} · {control.name}{' '}
+            {control.choices ? (
+              <select
+                value={selectedPart.setting ?? control.initial}
+                onChange={(e) =>
+                  change([{ op: 'adjust', id: selectedPart.id, value: Number(e.target.value) }])
+                }
+              >
+                {control.choices.map((name, i) => (
+                  <option key={name} value={i}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="number"
+                min="0"
+                max={control.max}
+                step="1"
+                defaultValue={selectedPart.setting ?? control.initial}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.currentTarget.blur()
+                  }
+                }}
+                onBlur={(e) => {
+                  const input = e.currentTarget
+                  if (!input.value || !input.validity.valid) {
+                    input.value = String(selectedPart.setting ?? control.initial)
+                    setFeedback(`请输入 0 至 ${control.max} 的整数。`)
+                  } else if (input.valueAsNumber !== (selectedPart.setting ?? control.initial)) {
+                    change([{ op: 'adjust', id: selectedPart.id, value: input.valueAsNumber }])
+                  }
+                }}
+              />
+            )}{' '}
+            {control.unit}{' '}
+          </label>
+        )}
         {graph.changes && (
           <span className={ui.changeKey}>
             紫色标出本次修改。
@@ -906,7 +1040,14 @@ function Circuit({
         {view !== 'physical' && routes.some((r) => r.full !== r.visible) && (
           <span>电路图跨线处留隙，两条导线各自通过。 </span>
         )}
-        {schematicStudy && <span>教学原理图 · 可编辑接线，仪表读数和动态过程需按题设分析。 </span>}
+        {schematicStudy && (
+          <span>
+            {[...inspection.schematic].join('、')} 所在回路仅检查接线，动态现象按题设分析。{' '}
+          </span>
+        )}
+        {graph.parts.some(
+          (p) => !inspection.schematic.has(p.id) && ['capacitor', 'inductor'].includes(p.kind)
+        ) && <span>按直流稳态判断：电容充电完毕，理想线圈忽略绕组电阻。 </span>}
         {crowded && <span>此处接线空间不足，请拉开元件或接线点以看清走线。 </span>}
         {feedback ||
           (startPin
@@ -944,19 +1085,25 @@ export function CircuitCanvas({
   workspace,
   replyId,
   schematic = false,
+  onAsk,
 }: {
-  sessionId: string
-  workspace: Workspace
+  sessionId: string | null
+  workspace?: Workspace
   replyId: string
   schematic?: boolean
+  onAsk: () => void
 }) {
-  return workspace.graphs.map((_, index) => (
+  const blank = useMemo(emptyWorkspace, [])
+  const displayed = workspace ?? blank
+  return displayed.graphs.map((_, index) => (
     <CircuitPanel
       key={index}
       replyId={replyId}
       schematic={schematic}
+      onAsk={onAsk}
       sessionId={sessionId}
-      workspace={workspace}
+      workspace={displayed}
+      initialDrawing={!workspace}
       index={index}
     />
   ))

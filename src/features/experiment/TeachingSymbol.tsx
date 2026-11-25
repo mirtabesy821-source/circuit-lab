@@ -21,13 +21,27 @@ export function TeachingSymbol({
   closed,
   connectedPins,
   rotation,
+  setting,
+  active,
+  meterState,
 }: {
   kind: TeachingKind
   physical: boolean
   closed: boolean
   connectedPins?: readonly boolean[]
   rotation?: 270
+  setting?: number
+  active: boolean
+  meterState?: string
 }) {
+  const wiperX = ((setting ?? 50) - 50) * 0.44
+  const buzzer = (
+    <>
+      <circle r="11" fill={physical ? '#485b70' : 'none'} />
+      <path d="M-4 4 Q0 -8 4 4" />
+      {active && <path d="M11 -13 Q19 -8 17 -2 M15 -18 Q26 -12 23 -2" />}
+    </>
+  )
   if (physical) {
     if (kind === 'earth') {
       return <path d="M-38 0 H0 V9 M-12 9 H12 M-8 14 H8 M-4 19 H4" />
@@ -51,6 +65,19 @@ export function TeachingSymbol({
             <g transform={rotation && 'rotate(90)'}>
               <path d="M-17 5 V-15 Q0 -21 17 -15 V5 Z" fill="#fdfbf1" />
               <path d="M-13 -8 Q0 -15 13 -8 M-11 -8 l1 3 M0 -13 v4 M11 -8 l-1 3" />
+              {meterState && (
+                <path
+                  d="M0 1 V-11"
+                  transform={`rotate(${
+                    meterState === '反向偏转'
+                      ? -34
+                      : meterState === '正向偏转' || meterState === '有电压'
+                        ? 34
+                        : 0
+                  } 0 1)`}
+                  stroke="#aa4539"
+                />
+              )}
               {mark(meterLetters[kind as keyof typeof meterLetters], 0, 16)}
             </g>
             <g transform={rotation && 'rotate(90 -29 -5)'}>{mark('+', -29, -5)}</g>
@@ -62,7 +89,7 @@ export function TeachingSymbol({
             {[-12, -7, -2, 3, 8, 13].map((x) => (
               <path key={x} d={`M${x} -10 v21`} />
             ))}
-            {kind === 'rheostat' && <path d="M-18 -17 H18 M3 -21 V-8" strokeWidth="3" />}
+            {kind === 'rheostat' && <path d={`M-22 -17 H22 M${wiperX} -21 V-8`} strokeWidth="3" />}
           </>
         ) : kind === 'resistor' || kind === 'thermistor' || kind === 'photoresistor' ? (
           <>
@@ -77,6 +104,17 @@ export function TeachingSymbol({
               />
             ))}
           </>
+        ) : kind === 'led' ? (
+          <circle cy="-1" r="10" fill={active ? '#ffbc44' : '#d5a39a'} />
+        ) : kind === 'resistanceBox' ? (
+          <>
+            {[-13, 0, 13].map((x) => (
+              <circle key={x} cx={x} cy="-8" r="4" fill="#485b70" />
+            ))}
+            {mark((setting ?? 10) + ' Ω', 0, 14)}
+          </>
+        ) : kind === 'buzzer' ? (
+          buzzer
         ) : kind === 'changeover' ? (
           <path d={`M-24 0 H-10 L24 ${closed ? -14 : 14}`} strokeWidth="3" />
         ) : (
@@ -135,6 +173,20 @@ export function TeachingSymbol({
       )
     case 'resistor':
       return resistor
+    case 'buzzer':
+      return (
+        <>
+          {buzzer}
+          <path d="M-38 0 H-11 M11 0 H38" />
+        </>
+      )
+    case 'resistanceBox':
+      return (
+        <>
+          {resistor}
+          {mark((setting ?? 10) + ' Ω', 0, -12)}
+        </>
+      )
     case 'thermistor':
       return (
         <>
@@ -169,10 +221,15 @@ export function TeachingSymbol({
             />
           ))}
           <rect x="-24" y="-6" width="48" height="12" />
-          <path d={`M0 ${RHEOSTAT_WIPER_Y} V-14`} />
-          <path d="M-4 -16 L0 -6 L4 -16 Z" fill="currentColor" stroke="none" />
+          <path d={`M${wiperX} ${RHEOSTAT_WIPER_Y} V-14`} />
+          <path
+            d="M-4 -16 L0 -6 L4 -16 Z"
+            transform={`translate(${wiperX})`}
+            fill="currentColor"
+            stroke="none"
+          />
           <text
-            x={limiter && leftWiper ? 9 : -9}
+            x={wiperX + (limiter && leftWiper ? 9 : -9)}
             y="-12"
             textAnchor="middle"
             fill="currentColor"
@@ -205,7 +262,7 @@ export function TeachingSymbol({
       return (
         <>
           {resistor}
-          <path d="M-17 0 H17" />
+          <path d={closed ? 'M-22 0 H22' : 'M-22 0 H-6 M6 0 H22'} />
         </>
       )
     case 'changeover':

@@ -1,4 +1,6 @@
 declare const styles: {
+  readonly "chatPanel": string;
+  readonly "chatToggle": string;
   readonly "discussion": string;
   readonly "log": string;
   readonly "turn": string;

@@ -192,12 +192,14 @@ export function CircuitSymbol({
   closed,
   active,
   connectedPins,
+  meterState,
 }: {
-  part: Omit<Part, 'kind'> & { kind: Part['kind'] | TeachingKind; rotation?: 270 }
+  part: Omit<Part, 'kind'> & { kind: Part['kind'] | TeachingKind; rotation?: 270; setting?: number }
   physical: boolean
   closed: boolean
   active: boolean
   connectedPins?: readonly boolean[]
+  meterState?: string
 }) {
   const { kind, name } = part
   if (isTeachingPart(kind)) {
@@ -208,6 +210,9 @@ export function CircuitSymbol({
         closed={closed}
         connectedPins={connectedPins}
         rotation={part.rotation}
+        setting={part.setting}
+        active={active}
+        meterState={meterState}
       />
     )
   }
