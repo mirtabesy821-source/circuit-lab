@@ -14,7 +14,7 @@ export const en = {
     'Chats or attachments have not been saved locally. Retry before closing this page.',
   sessionDeleteFailed: 'Unable to delete this chat. Please try again.',
   settings: 'Settings',
-  appName: 'Circuit Lab',
+  appName: '循图问电',
   workspaceMode: 'Workspace mode',
   aiMode: 'AI mode',
   buildMode: 'Build mode',

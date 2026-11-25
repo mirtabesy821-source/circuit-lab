@@ -11,7 +11,7 @@ export const zh = {
   sessionSaveFailed: '对话或附件尚未保存到本机，关闭页面可能丢失，请重试',
   sessionDeleteFailed: '删除对话失败，请重试',
   settings: '设置',
-  appName: '一句话搭电路',
+  appName: '循图问电',
   workspaceMode: '模式切换',
   aiMode: 'AI 模式',
   buildMode: '搭建模式',
