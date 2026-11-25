@@ -1,5 +1,6 @@
 export type CircuitId = 'two_lamps_series' | 'two_lamps_parallel'
 export type SwitchPosition = 'main' | 'branches' | 'main_and_branches'
+export type MeterPosition = 'branch1' | 'branch2' | 'main'
 
 export const applianceNames = {
   microwave: '微波炉',
@@ -17,6 +18,11 @@ type CircuitComparison =
 
 export type ExperimentCommand =
   | { action: 'open_experiment'; circuit: CircuitId; switchPosition: SwitchPosition }
+  | {
+      action: 'open_experiment'
+      circuit: 'parallel_current_measurement'
+      meterPosition: MeterPosition
+    }
   | {
       action: 'open_experiment'
       circuit: 'voltmeter_ammeter_resistance'
@@ -70,6 +76,16 @@ export const parseExperimentResponse = (value: unknown): ExperimentResponse => {
 
   switch (value.action) {
     case 'open_experiment':
+      if (
+        'circuit' in value &&
+        value.circuit === 'parallel_current_measurement' &&
+        'meterPosition' in value &&
+        (value.meterPosition === 'branch1' ||
+          value.meterPosition === 'branch2' ||
+          value.meterPosition === 'main')
+      ) {
+        return { action: value.action, circuit: value.circuit, meterPosition: value.meterPosition }
+      }
       if (
         'circuit' in value &&
         value.circuit === 'voltmeter_ammeter_resistance' &&

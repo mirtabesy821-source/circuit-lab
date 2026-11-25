@@ -194,7 +194,7 @@ export function CircuitSymbol({
   connectedPins,
   meterState,
 }: {
-  part: Omit<Part, 'kind'> & { kind: Part['kind'] | TeachingKind; rotation?: 270; setting?: number }
+  part: Omit<Part, 'kind'> & { kind: Part['kind'] | TeachingKind; rotation?: 270; flipped?: boolean; setting?: number }
   physical: boolean
   closed: boolean
   active: boolean
@@ -210,6 +210,7 @@ export function CircuitSymbol({
         closed={closed}
         connectedPins={connectedPins}
         rotation={part.rotation}
+        flipped={part.flipped}
         setting={part.setting}
         active={active}
         meterState={meterState}

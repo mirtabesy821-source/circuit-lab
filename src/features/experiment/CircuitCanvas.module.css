@@ -168,6 +168,24 @@ body[data-ds-dark-theme] .circuit {
 .partLabel {
   fill: var(--dsw-alias-label-secondary);
 }
+.currentLabel {
+  text-anchor: middle;
+  font: italic 16px Georgia, serif;
+  fill: var(--wire);
+  stroke: none;
+  pointer-events: none;
+}
+.part [data-mirrored] text {
+  transform-box: fill-box;
+  transform-origin: center;
+  scale: -1 1;
+}
+.part [data-mirrored][data-rotated] g[transform^='rotate(90'] text {
+  scale: 1 -1;
+}
+.part [data-mirrored] [data-meter-face] text {
+  scale: none;
+}
 .partLabel[data-textbook='true'] {
   fill: var(--wire);
   font-family: Georgia, serif;

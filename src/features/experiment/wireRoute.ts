@@ -1,6 +1,7 @@
 import { VIEW_WIDTH, type Point } from './board.js'
 import { portsFor, RHEOSTAT_WIPER_Y } from './teachingParts.js'
 import { terminals, type Piece, type Wire } from './editorGraph.js'
+import { captionBounds, planPartCaptions } from './partCaption.js'
 
 type Segment = { a: Point; b: Point }
 type Box = { left: number; right: number; top: number; bottom: number; pin?: string }
@@ -321,10 +322,11 @@ function detour(
 }
 
 export function routeCircuit(parts: Piece[], wires: Wire[], height: number, width = VIEW_WIDTH) {
+  const { labels, measurement } = planPartCaptions(parts, width)
   const pins = new Map<string, Point>(),
     boxes: Box[] = []
   for (const p of parts) {
-    const ports = portsFor(p.kind, p.rotation)
+    const ports = portsFor(p.kind, p.rotation, p.flipped)
     for (const [i, pin] of terminals(p).entries()) {
       const port = ports[i],
         x = p.x + port.x,
@@ -335,13 +337,7 @@ export function routeCircuit(parts: Piece[], wires: Wire[], height: number, widt
     if (p.kind !== 'junction') {
       const top = p.kind === 'rheostat' ? p.y + RHEOSTAT_WIPER_Y : p.y - 30
       boxes.push({ left: p.x - 34, right: p.x + 34, top, bottom: p.y + 24 })
-      const label = Math.max(27, Math.min(82, 5 * (p.name.length + p.id.length + 5)))
-      if (p.rotation === 270) {
-        boxes.push({ left: p.x + 34, right: p.x + 34 + 2 * label, top: p.y - 9, bottom: p.y + 9 })
-      } else {
-        const labelTop = p.y + (p.kind === 'voltmeter' ? -46 : 29)
-        boxes.push({ left: p.x - label, right: p.x + label, top: labelTop, bottom: labelTop + 16 })
-      }
+      boxes.push(...Object.values(labels.get(p.id) ?? {}).map(captionBounds))
     }
   }
   function pinPoint(pin: string) {
@@ -375,6 +371,8 @@ export function routeCircuit(parts: Piece[], wires: Wire[], height: number, widt
   if (straight.length === wires.length) {
     return {
       pins,
+      labels,
+      measurement,
       crowded: false,
       routes: straight.map(({ points }) => {
         const full = 'M' + points.map(pointAt).join(' L')
@@ -534,5 +532,5 @@ export function routeCircuit(parts: Piece[], wires: Wire[], height: number, widt
     })
     return { full, visible, points: path.points, lead: physicalLead(path.points, height, width), arrow }
   })
-  return { pins, routes, crowded }
+  return { pins, routes, crowded, labels, measurement }
 }

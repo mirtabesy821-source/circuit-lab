@@ -1054,6 +1054,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     title: graph.title,
     parts: graph.parts,
     wires: graph.wires,
+    currentLabels: graph.currentLabels,
     findings: inspection.findings,
     selectedFault: graph.focus,
   })

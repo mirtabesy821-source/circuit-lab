@@ -40,6 +40,42 @@ const makeReply = (text, extra) => ({
 })
 const canvas = (...messages) => getSessionCanvas({ messages }, (key) => key)
 
+test('a fresh AI drawing of the photographed parallel measurement gets three rows; a follow-up move stays put', () => {
+  const parts = [
+    ['lamp', 'L1', 180, 85], ['ammeter', 'A1', 262, 85], ['lamp', 'L2', 182, 180],
+    ['switch', 'S', 95, 255], ['cell', 'E', 182, 278],
+  ]
+  const wires = [
+    ['E.a','S.b'], ['S.a','L1.a'], ['L1.a','L2.a'], ['L1.b','A1.a'],
+    ['A1.b','L2.b'], ['L2.b','E.b'],
+  ]
+  const command = { action: 'edit_circuit', edits: [
+    ...parts.map(([kind, id, x, y]) => ({ op: 'add', kind, id, x, y })),
+    ...wires.map(([from, to]) => ({ op: 'connect', from, to })),
+  ] }
+  const first = completeCanvasReply(makeReply(fence('circuit', command)))
+  const g = first.workspace.graphs[0]
+  const { L1, A1, L2, S, E } = Object.fromEntries(g.parts.map(p => [p.id, p]))
+  assert.ok(L1.y < L2.y && L2.y < S.y)
+  assert.equal(L1.y, A1.y)
+  assert.equal(S.y, E.y, 'the switch and supply belong on the common return row')
+  assert.ok(A1.x - L1.x >= 125)
+  const move = { action: 'edit_circuit', edits: [{ op: 'move', id: 'L2', x: 306, y: 149 }] }
+  const revised = completeCanvasReply(makeReply(fence('circuit', move)), first.workspace)
+  const after = revised.workspace.graphs[0]
+  assert.deepEqual(after.parts.find(p => p.id === 'L2'), { ...L2, x: 306, y: 149 })
+  assert.deepEqual(after.wires, g.wires)
+  const wrong = {
+    ...command,
+    edits: command.edits.map(e => e.op === 'connect' && e.from === 'L2.b' && e.to === 'E.b'
+      ? { ...e, from: 'L2.a' } : e),
+  }
+  const faulty = completeCanvasReply(makeReply(fence('circuit', wrong))).workspace.graphs[0]
+  assert.equal(faulty.focus, 'switch-short:S')
+  assert.equal(faulty.checked, true)
+  assert.equal(faulty.parts.find(p => p.id === 'S').closed, false)
+})
+
 test('AI edits record just the surviving changes and describe removed connections', () => {
   const base = canvas(makeReply(fence('circuit', template))).drawing.workspace
   const g = base.graphs[0], [from,to] = g.wires[0]
@@ -140,4 +176,23 @@ test('a truncated or malformed reply preserves the previous drawing and identifi
       .notice.text,
     '连接失败'
   )
+})
+
+test('an uploaded two-lamp problem keeps its answer and installs the requested ammeter circuit', () => {
+  const upload = { id: 'textbook', role: 'user', content: '', files: [{ id: 'image' }] }
+  for (const meterPosition of ['branch1', 'branch2', 'main']) {
+    const analysis = '连接电路时断开总开关。'
+    const command = { action: 'open_experiment', circuit: 'parallel_current_measurement', meterPosition }
+    const reply = completeCanvasReply(makeReply(analysis + '\n\n' + fence('circuit', command)))
+    const state = canvas(upload, reply)
+    assert.equal(state.notice, undefined)
+    assert.equal(state.drawing.uploadId, upload.id)
+    assert.equal(conversationText(reply), analysis)
+    const parts = Object.fromEntries(state.drawing.workspace.graphs[0].parts.map(p => [p.id, p]))
+    if (meterPosition === 'main') {
+      assert.ok(parts.A.y > parts.L2.y && parts.A.y < parts.E.y)
+    } else {
+      assert.equal(parts.A.y, parts[meterPosition === 'branch1' ? 'L1' : 'L2'].y)
+    }
+  }
 })

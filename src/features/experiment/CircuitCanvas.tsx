@@ -4,14 +4,13 @@ import { getDraft, setDraftText } from '../../services/chat/drafts.js'
 import { showToast } from '../../components/base/toastState.js'
 import { CircuitSymbol } from './CircuitSymbols.js'
 import { VIEW_WIDTH, VIEW_GAP, type Point } from './board.js'
-import { adjustmentFor, isTeachingPart } from './teachingParts.js'
+import { adjustmentFor } from './teachingParts.js'
 import {
   applyEdits,
   editGraph,
   emptyWorkspace,
   editablePosition,
   partInsets,
-  isSupply,
   markChanges,
   terminals,
   pairKey,
@@ -22,7 +21,9 @@ import {
 } from './editorGraph.js'
 import { inspectCircuit } from './inspectCircuit.js'
 import { routeCircuit } from './wireRoute.js'
+import { captionText } from './partCaption.js'
 import { positionFaultNote } from './faultNoteLayout.js'
+import { layoutTextbookCircuit } from './textbookLayout.js'
 import { addToCanvas, paletteType, readDropped } from './PartPalette.js'
 import styles from './CircuitCanvas.module.css'
 import ui from './Editor.module.css'
@@ -46,6 +47,15 @@ function coords(svg: SVGSVGElement, x: number, y: number): Point {
     throw new Error('无法读取画布坐标')
   }
   return new DOMPoint(x, y).matrixTransform(matrix.inverse())
+}
+function currentLabelPoint(arrow: Point & { angle: number }, width: number, height: number) {
+  const vertical = Math.abs(arrow.angle) === 90
+  const dx = vertical ? (arrow.x > width - 26 ? -14 : 14) : 0
+  const dy = vertical ? 5 : arrow.y < 23 ? 18 : -8
+  return {
+    x: Math.max(12, Math.min(width - 12, arrow.x + dx)),
+    y: Math.max(16, Math.min(height - 4, arrow.y + dy)),
+  }
 }
 function partState(p: Piece, result: ReturnType<typeof inspectCircuit>) {
   const active = result.live.has(p.id)
@@ -175,7 +185,7 @@ function Circuit({
     ]
   }, [view, stacked, height, sheetWidth])
   const noteDrawing = view === 'compare' ? markerView : view
-  const { pins, routes, crowded } = useMemo(
+  const { pins, routes, crowded, labels, measurement } = useMemo(
     () => routeCircuit(parts, graph.wires, height, sheetWidth),
     [parts, graph.wires, height, sheetWidth]
   )
@@ -379,12 +389,6 @@ function Circuit({
   for (const pin of graph.wires.flat()) {
     degree.set(pin, (degree.get(pin) ?? 0) + 1)
   }
-  const partCounts = new Map<Piece['kind'], number>()
-  for (const p of graph.parts) {
-    partCounts.set(p.kind, (partCounts.get(p.kind) ?? 0) + 1)
-  }
-  const measurement =
-    partCounts.has('ammeter') && partCounts.has('voltmeter') && partCounts.has('resistor')
   const selectedPart =
     selected?.type === 'part' ? graph.parts.find((p) => p.id === selected.id) : undefined
   const control = selectedPart && adjustmentFor(selectedPart.kind)
@@ -424,6 +428,30 @@ function Circuit({
           )}
           <button disabled={!selected} onClick={remove}>
             删除所选
+          </button>
+          <button
+            disabled={!graph.parts.length}
+            onClick={() => {
+              const current = graph.changes ? { ...graph, changes: undefined } : graph
+              const arranged = layoutTextbookCircuit(current)
+              if (arranged === current) {
+                const issue = inspection.findings.find((f) => f.id.startsWith('switch-short:') || f.id.startsWith('short:'))
+                if (issue) {
+                  setHiddenFault(undefined)
+                  commit({ ...graph, checked: true, focus: issue.id }, false)
+                  setFeedback('请先核对标出的接线，再整理布局。')
+                } else {
+                  setFeedback('已保留当前布局。自动整理适用于接线完整的单回路和共用两侧节点的并联电路。')
+                }
+                return
+              }
+              commit(arranged)
+              select(undefined)
+              setStartPin(undefined)
+              setFeedback('已整理元件与导线的位置。可点“撤销”恢复原布局。')
+            }}
+          >
+            整理布局
           </button>
           <button
             disabled={!undo.length}
@@ -615,6 +643,10 @@ function Circuit({
                   const path = physical ? route.lead.d : route.full
                   const arrow = physical ? route.lead.arrow : route.arrow
                   const direction = directions.get(key)
+                  const currentLabel = graph.currentLabels?.[key]
+                  const currentMark = !physical && arrow && currentLabel
+                    ? currentLabelPoint(arrow, sheetWidth, height)
+                    : undefined
                   const chosen =
                     selected?.type === 'wire' && pairKey(selected.from, selected.to) === key
                   return (
@@ -627,6 +659,7 @@ function Circuit({
                         a +
                         ' 到 ' +
                         b +
+                        (currentLabel ? '，标记电流 ' + currentLabel : '') +
                         (direction
                           ? '，电流从 ' + (direction === 1 ? a + ' 流向 ' + b : b + ' 流向 ' + a)
                           : '')
@@ -657,6 +690,16 @@ function Circuit({
                           transform={`translate(${arrow.x} ${arrow.y}) rotate(${arrow.angle + (direction < 0 ? 180 : 0)})`}
                         />
                       )}
+                      {currentMark && currentLabel && (
+                        <text
+                          className={styles.currentLabel}
+                          data-note-obstacle=""
+                          x={currentMark.x}
+                          y={currentMark.y}
+                        >
+                          {currentLabel.replace(/\d/g, (n) => '₀₁₂₃₄₅₆₇₈₉'[Number(n)])}
+                        </text>
+                      )}
                     </g>
                   )
                 })}
@@ -668,38 +711,12 @@ function Circuit({
                   const name = [p.name.includes(p.id) ? p.name : p.name + ' ' + p.id, state]
                     .filter(Boolean)
                     .join(' · ')
-                  const symbol = p.id.replace(/[0-9]/g, (n) => '₀₁₂₃₄₅₆₇₈₉'[Number(n)])
-                  const label =
-                    drawing === 'physical'
-                      ? name
-                      : p.kind === 'switch' || p.kind === 'lamp' || isTeachingPart(p.kind)
-                        ? symbol
-                        : isSupply(p)
-                          ? p.name
-                          : state
-                  const labelHalf = Array.from(label).reduce(
-                    (w, c) => w + (c.charCodeAt(0) > 255 ? 7.5 : 4.5),
-                    2
-                  )
-                  const labelCenter = p.rotation ? p.x + 34 + labelHalf : p.x
-                  const labelX =
-                    Math.max(labelHalf, Math.min(sheetWidth - labelHalf, labelCenter)) - p.x
-                  const textbookLabel =
-                    drawing === 'schematic' &&
-                    measurement &&
-                    (p.kind === 'resistor' || p.kind === 'switch')
-                  const hideLabel =
-                    drawing === 'schematic' &&
-                    measurement &&
-                    partCounts.get(p.kind) === 1 &&
-                    (p.kind === 'ammeter' ||
-                      p.kind === 'voltmeter' ||
-                      p.kind === 'rheostat' ||
-                      p.kind === 'cell')
+                  const caption = labels.get(p.id)?.[drawing]
+                  const label = caption && captionText(caption, state)
                   const partPins = terminals(p)
                   const labelAbove = p.kind === 'voltmeter' && !p.rotation
-                  const hitTop = labelAbove && !hideLabel ? -48 : p.kind === 'resistor' ? -16 : -30
-                  const hitBottom = labelAbove || hideLabel ? 24 : 44
+                  const hitTop = labelAbove && caption ? -48 : p.kind === 'resistor' ? -16 : -30
+                  const hitBottom = labelAbove || !caption ? 24 : 44
                   const connectedPins = partPins.map((pin) => degree.has(pin))
                   const limitedRheostat =
                     drawing === 'schematic' &&
@@ -797,7 +814,11 @@ function Circuit({
                             height={hitBottom - hitTop}
                             rx="5"
                           />
-                          <g transform={p.rotation ? `rotate(${p.rotation})` : undefined}>
+                          <g
+                            transform={`rotate(${p.rotation ?? 0}) scale(${p.flipped ? -1 : 1} 1)`}
+                            data-mirrored={p.flipped || undefined}
+                            data-rotated={p.rotation || undefined}
+                          >
                             <CircuitSymbol
                               part={{ ...p, kind: p.kind, index: 0 }}
                               physical={drawing === 'physical'}
@@ -807,14 +828,17 @@ function Circuit({
                               connectedPins={connectedPins}
                             />
                           </g>
-                          {!hideLabel && (
+                          {caption && label && (
                             <text
                               className={styles.partLabel}
-                              x={labelX}
-                              y={p.rotation ? 5 : labelAbove ? -33 : textbookLabel ? 24 : 42}
-                              data-textbook={textbookLabel}
+                              x={caption.x - p.x}
+                              y={caption.y - p.y}
+                              style={{fontSize: caption.fontSize}}
+                              textLength={label.width}
+                              lengthAdjust="spacingAndGlyphs"
+                              data-textbook={caption.textbook}
                             >
-                              {label}
+                              {label.text}
                             </text>
                           )}
                         </g>
@@ -958,14 +982,11 @@ function Circuit({
                   ×
                 </button>
               </div>
-              {explanation ? (
-                <>
-                  <p>{explanation.reason}</p>
-                  <p>
-                    <b>改法</b> {explanation.correction}
-                  </p>
-                </>
-              ) : (
+              <p>{explanation?.reason ?? focus.reason}</p>
+              <p>
+                <b>改法</b> {explanation?.correction ?? focus.correction}
+              </p>
+              {!explanation && (
                 <button
                   onClick={() => {
                     stamp(focus.id, noteDrawing)

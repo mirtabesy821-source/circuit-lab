@@ -7,7 +7,7 @@ const resolver = registerHooks({
   resolve(id, context, next) {
     if (
       context.parentURL?.includes('/features/experiment/') &&
-      /^\.\/(board|contract|editorGraph|teachingParts)\.js$/.test(id)
+      /^\.\/(board|contract|editorGraph|teachingParts|partCaption)\.js$/.test(id)
     ) {
       return next(id.replace(/\.js$/, '.ts'), context)
     }

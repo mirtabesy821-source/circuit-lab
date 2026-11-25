@@ -387,6 +387,18 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
   const metal = adjacency(conductor)
   const trace = walk(pos, metal),
     negativeMetal = walk(neg, metal)
+  if (!trace.has(neg)) {
+    for (const sw of switches.filter((p) => !p.closed)) {
+      const [a, b] = terminals(sw)
+      if ((trace.has(a) && negativeMetal.has(b)) || (trace.has(b) && negativeMetal.has(a))) {
+        hint(
+          'switch-short:' + sw.id, a, '闭合 ' + sw.id + ' 会使电源短路',
+          `${sw.id} 的两个端子分别经低阻通路接到 ${s.id} 的两极。闭合后电流会绕过用电器。`,
+          `保持 ${sw.id} 断开。沿电源两极分别追踪接线，确认工作电流必须经过负载才能回到另一极。`
+        )
+      }
+    }
+  }
   if (
     diode?.kind === 'led' &&
     diodeDirection === 1 &&

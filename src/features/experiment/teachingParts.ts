@@ -69,7 +69,13 @@ const offsets: Record<string, Point[]> = {
   transformer: [sides(-PIN, -16), sides(-PIN, 16), sides(PIN, -16), sides(PIN, 16)],
   relay: [sides(-PIN, -14), sides(-PIN, 14), right, sides(PIN, -18), sides(PIN, 18)],
 }
-export const portsFor = (kind: string, rotation?: 270): Point[] => {
+export const portsFor = (kind: string, rotation?: 270, flipped = false): Point[] => {
   const ports = offsets[kind] ?? two
-  return rotation === 270 ? ports.map(({ x, y }) => ({ x: y, y: -x })) : ports
+  if (!flipped && !rotation) {
+    return ports
+  }
+  return ports.map(({ x, y }) => {
+    const localX = flipped ? -x : x
+    return rotation === 270 ? { x: y, y: -localX } : { x: localX, y }
+  })
 }

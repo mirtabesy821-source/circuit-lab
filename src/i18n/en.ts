@@ -74,7 +74,7 @@ export const en = {
   guideAsk: 'Ask about the diagram',
   guideAskText: 'Stay in the same chat and refer to component labels, for example “Why does L2 stay on when S1 is open?” You can also change the wiring by hand and ask what happened. To request an edit, specify the part and the intended result. Enter sends and Shift+Enter adds a line. The composer includes model, thinking, search, microphone and stop controls.',
   guideBuild: 'Place and connect parts',
-  guideBuildText: 'Select Build mode and use the component picker to add or drag parts onto the canvas. Drag a part to move it. Select two terminals to connect them. Select a wire or part to delete it, or use Undo. With multiple diagrams, select the one you want to edit and discuss.',
+  guideBuildText: 'In Build mode, use the picker to add parts. Select two terminals to connect them. Use “整理布局” to arrange connected series or parallel branches in rows. Undo restores the previous drawing. You can also drag individual parts or select a wire or part to delete it. With multiple diagrams, select the one you want to edit and discuss.',
   guideRead: 'Explore the circuit',
   guideReadText: 'Compare the physical and schematic views. Click a switch to toggle it, a lamp to remove or reinstall it, or a fuse to simulate blowing or replacing it. Select a resistance box or rheostat to adjust its value below the canvas. In DC experiments, arrows show conventional current and meters show qualitative deflection. Use the problem data for numerical readings.',
   guideCheck: 'Check wiring and reset',

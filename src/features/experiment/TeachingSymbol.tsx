@@ -21,6 +21,7 @@ export function TeachingSymbol({
   closed,
   connectedPins,
   rotation,
+  flipped,
   setting,
   active,
   meterState,
@@ -30,11 +31,13 @@ export function TeachingSymbol({
   closed: boolean
   connectedPins?: readonly boolean[]
   rotation?: 270
+  flipped?: boolean
   setting?: number
   active: boolean
   meterState?: string
 }) {
   const wiperX = ((setting ?? 50) - 50) * 0.44
+  const upright = `scale(${flipped ? -1 : 1} 1) rotate(${rotation ? 90 : 0})`
   const buzzer = (
     <>
       <circle r="11" fill={physical ? '#485b70' : 'none'} />
@@ -62,7 +65,7 @@ export function TeachingSymbol({
         />
         {kind in meterLetters && kind !== 'motor' ? (
           <>
-            <g transform={rotation && 'rotate(90)'}>
+            <g data-meter-face="" transform={upright}>
               <path d="M-17 5 V-15 Q0 -21 17 -15 V5 Z" fill="#fdfbf1" />
               <path d="M-13 -8 Q0 -15 13 -8 M-11 -8 l1 3 M0 -13 v4 M11 -8 l-1 3" />
               {meterState && (
@@ -146,7 +149,7 @@ export function TeachingSymbol({
         <>
           {leads}
           <circle r="17" />
-          <g transform={rotation && 'rotate(90)'}>
+          <g data-meter-face="" transform={upright}>
             {kind === 'ammeter' || kind === 'voltmeter' ? (
               <text
                 y="7"

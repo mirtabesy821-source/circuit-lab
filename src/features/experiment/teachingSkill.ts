@@ -9,6 +9,12 @@ const resistanceExample = {
   connection: 'external',
 } satisfies ExperimentCommand
 
+const parallelCurrentExample = {
+  action: 'open_experiment',
+  circuit: 'parallel_current_measurement',
+  meterPosition: 'branch1',
+} satisfies ExperimentCommand
+
 export async function loadTeachingSkill(signal: AbortSignal): Promise<string> {
   const response = await fetch(endpoint, { signal, cache: 'no-store', credentials: 'omit' })
   if (!response.ok) {
@@ -35,7 +41,12 @@ export async function loadTeachingSkill(signal: AbortSignal): Promise<string> {
     '新画普通伏安法测电阻时，直接返回下面的 circuit 代码块。未指定接法时以电流表外接作为示例；明确要求内接时将 connection 改为 internal。',
     '```circuit\n' + JSON.stringify(resistanceExample) + '\n```',
     '标准外接图按人教版九年级《物理》图17.3-1布置。改接时认准端子编号：rotation 为 270 的电流表竖放，a 是下方正端，b 是上方负端。',
+    '快照中 flipped 表示元件在画布上水平翻转，端子编号和极性保持不变：电池、电流表和电压表的 a 始终为正端、b 始终为负端。说明接线时以编号和导线为准，再按 flipped 与 rotation 判断它们在画面上的位置。',
     '若题目另有器件、分压接法等要求，或要求在已有画布上改线，使用 edit_circuit 保留题设与现有接线。若要求根据阻值选接法，按题给条件判断。',
+    '本客户端在服务端模板表基础上增加单表测流模板。新图满足两灯 L1、L2 并联、一个干路总开关 S 初始断开、一个电源 E，并且图中或题意明确有一只电流表 A 时，按要求的测量位置选用。L1 支路用 branch1，L2 支路用 branch2，干路用 main。只考查两灯并联且没有仪表时用普通并联模板。',
+    '```circuit\n' + JSON.stringify(parallelCurrentExample) + '\n```',
+    '一张题纸有多幅图时，先辨认各幅图的用途。若甲是接线图、乙丙是表盘，按甲图画初始电路，读数小问再查对应表盘。后续移表是同一只表的多次测量。逐问回答开关状态、故障、读数或电流关系，以题干、量程和分度值为据，手写填空仅作学生作答参考。',
+    '模板上、下支路分别对应 L1、L2；支路表在灯的右侧，干路表在左母线上，电源正极经底部开关接左母线。若题图要求其他排列、极性、标号、表数、开关位置或初态，用 edit_circuit 还原题图。如果明确要求改变现有画布的测量位置，用 edit_circuit 移动已有的表并更换接线，保留学生的其他改动。只问某次移动后的读数或原理时，用正文作答，保留当前图。',
     '本客户端同时展示对话和画布。绘图回复先写给学生的电路分析，再另起一个 circuit 代码块给出配套指令。正文放在代码块外，保持指令字段不变。',
     '学生上传题图或题目文件时，即使没有附加文字，也要阅读题设和附图。条件足够时在同一轮画出题中的实际接线，并在正文结合图中元件编号，说明电流路径、开关作用和所问结论。涉及计算时列出题给量、公式、单位和结果。题图无法辨认或接点有歧义时，在对话中指出具体疑点，用 clarify 请学生补充。',
     '看图追问时结合原题、前文和当前画布快照。询问原理、现象或计算，只返回自然语言分析；需要解释已有故障时可附 explain_fault。学生明确要求改图时才编辑当前接线。',

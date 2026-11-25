@@ -1,4 +1,9 @@
-import { applianceNames, type ExperimentCommand, type SwitchPosition } from './contract.js'
+import {
+  applianceNames,
+  type ExperimentCommand,
+  type MeterPosition,
+  type SwitchPosition,
+} from './contract.js'
 import {
   circuitRows,
   partPosition,
@@ -33,6 +38,7 @@ export type Piece = Point & {
   name: string
   closed: boolean
   rotation?: 270
+  flipped?: boolean
   setting?: number
 }
 export type Wire = [string, string]
@@ -40,6 +46,7 @@ export type CircuitGraph = {
   title: string
   parts: Piece[]
   wires: Wire[]
+  currentLabels?: Record<string, string>
   checked: boolean
   changes?: { parts: string[]; wires: string[]; removedParts: string[]; removedWires: Wire[] }
   focus?: string
@@ -56,6 +63,13 @@ export const emptyWorkspace = (): Workspace => ({ active: 0, version: 0, graphs:
 export const isSupply = (p: Piece) => p.kind === 'ac' || p.kind === 'cell'
 export const terminals = (p: Piece) => portsFor(p.kind).map((_, i) => p.id + '.' + 'abcde'[i])
 export const pairKey = (a: string, b: string) => [a, b].sort().join('|')
+export function labelsOnWires(labels: CircuitGraph['currentLabels'], wires: Wire[]) {
+  if (!labels) {
+    return undefined
+  }
+  const connected = new Set(wires.map(([a, b]) => pairKey(a, b)))
+  return Object.fromEntries(Object.entries(labels).filter(([wire]) => connected.has(wire)))
+}
 export function newPiece(kind: Kind, id: string, position: Point): Piece {
   return { id, kind, ...position, name: partNames[kind], closed: kind !== 'switch' }
 }
@@ -152,7 +166,8 @@ export function markChanges(before: CircuitGraph, after: CircuitGraph): CircuitG
         old.setting !== p.setting ||
         old.x !== p.x ||
         old.y !== p.y ||
-        old.rotation !== p.rotation
+        old.rotation !== p.rotation ||
+        Boolean(old.flipped) !== Boolean(p.flipped)
       )
     })
     .map((p) => p.id)
@@ -258,6 +273,9 @@ export function applyEdits(original: CircuitGraph, edits: Edit[]): CircuitGraph 
     ...original,
     parts,
     wires,
+    ...(original.currentLabels && wires !== original.wires
+      ? { currentLabels: labelsOnWires(original.currentLabels, wires) }
+      : {}),
     checked,
     ...(onlyMoved ? {} : { focus: undefined, explanation: undefined }),
   })
@@ -363,7 +381,61 @@ function resistanceMeasurement(internal: boolean): CircuitGraph {
   }
 }
 
+function parallelCurrentMeasurement(position: MeterPosition): CircuitGraph {
+  const location = { branch1: 'L1 支路', branch2: 'L2 支路', main: '干路' }[position]
+  const graph = emptyGraph()
+  graph.title = '并联电路电流 · 测' + location
+  const leftRail = position === 'main' ? 46 : LEFT_RAIL
+  const lowerBranchY = 179
+  const supplyY = lowerBranchY + (position === 'main' ? 146 : 104)
+  const rows = [
+    [newPiece('lamp', 'L1', { x: 142, y: 75 })],
+    [newPiece('lamp', 'L2', { x: 142, y: lowerBranchY })],
+    [newPiece('switch', 'S', { x: 142, y: supplyY }), newPiece('cell', 'E', { x: 304, y: supplyY })],
+  ]
+  if (position !== 'main') {
+    const branch = rows[position === 'branch1' ? 0 : 1]
+    branch.push(newPiece('ammeter', 'A', { x: 304, y: branch[0].y }))
+  }
+  rows.forEach((row, i) => {
+    const left = 'Jleft' + i
+    const right = 'Jright' + i
+    const y = row[0].y
+    graph.parts.push(
+      newPiece('junction', left, { x: leftRail, y }),
+      ...row,
+      newPiece('junction', right, { x: RIGHT_RAIL, y })
+    )
+    let previous = left + '.a'
+    for (const p of row) {
+      graph.wires.push([previous, p.id + '.a'])
+      previous = p.id + '.b'
+    }
+    graph.wires.push([previous, right + '.a'])
+    if (i > 0) {
+      graph.wires.push(['Jright' + (i - 1) + '.a', right + '.a'])
+      if (i === 2 && position === 'main') {
+        // Current goes up the left rail. The positive terminal of a 270° meter is at the bottom.
+        const meter = newPiece('ammeter', 'A', { x: leftRail, y: (lowerBranchY + supplyY) / 2 })
+        graph.parts.push({ ...meter, rotation: 270 })
+        graph.wires.push([left + '.a', 'A.a'], ['A.b', 'Jleft1.a'])
+      } else {
+        graph.wires.push(['Jleft' + (i - 1) + '.a', left + '.a'])
+      }
+    }
+  })
+  graph.currentLabels = {
+    [pairKey('L1.b', position === 'branch1' ? 'A.a' : 'Jright0.a')]: 'I₁',
+    [pairKey('L2.b', position === 'branch2' ? 'A.a' : 'Jright1.a')]: 'I₂',
+    [pairKey('Jright1.a', 'Jright2.a')]: 'I',
+  }
+  return graph
+}
+
 export function templateWorkspace(command: ExperimentCommand): Workspace {
+  if (command.action === 'open_experiment' && command.circuit === 'parallel_current_measurement') {
+    return { active: 0, version: 0, graphs: [parallelCurrentMeasurement(command.meterPosition)] }
+  }
   if (command.action === 'open_experiment' && command.circuit === 'voltmeter_ammeter_resistance') {
     return {
       active: 0,
