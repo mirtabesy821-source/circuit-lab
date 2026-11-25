@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 concurrency:
   group: standalone-html
@@ -30,6 +31,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - name: Publish the same HTML to the development branch and the main download
+        id: sync
         shell: bash
         run: |
           set -euo pipefail
@@ -58,7 +60,26 @@ jobs:
             commit_html "$main_dir"
             main_commit=$(git -C "$main_dir" rev-parse HEAD)
             if git push --atomic origin "HEAD:refs/heads/$source_branch" "$main_commit:refs/heads/main"; then
+              echo 'published=true' >> "$GITHUB_OUTPUT"
               exit 0
             fi
           done
           exit 1
+      - name: Publish and verify the anonymous website
+        if: steps.sync.outputs.published == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          site='https://circuit-lab.mirtabesy821.chatgpt.site'
+          endpoint="$site/_release/html"
+          file=循图问电.html
+          sha=$(sha256sum "$file" | cut -d ' ' -f 1)
+          token=$(curl --fail --silent --show-error --get --data-urlencode "audience=$endpoint" \
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er '.value')
+          echo "::add-mask::$token"
+          result=$(curl --fail --silent --show-error --retry 3 -X PUT \
+            -H "X-Circuit-Publish-Token: $token" -H "X-Content-Sha256: $sha" \
+            -H 'Content-Type: text/html; charset=utf-8' --data-binary "@$file" "$endpoint")
+          test "$result" = "$sha"
+          live=$(curl --fail --silent --show-error --retry 3 "$site/" | sha256sum | cut -d ' ' -f 1)
+          test "$live" = "$sha"

@@ -1,5 +1,7 @@
 # 循图问电 · circuit-lab
 
+[打开循图问电](https://circuit-lab.mirtabesy821.chatgpt.site/)。访客可以直接使用电路画布，开发分支每次成功发布后，刷新此网址即可看到新版。
+
 [下载单文件演示版](https://github.com/mirtabesy821-source/circuit-lab/raw/refs/heads/main/循图问电.html)。保存后双击 HTML 即可手动搭电路。AI 画图和追问需要联网，并在设置中填写自己的 DeepSeek API Key。
 
 一个为初中物理《串联和并联》设计的个人项目，基于 [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo)。学生用中文描述电路，在同一画布查看电路图和实物电路示意图，并操作开关观察两灯电路或家庭用电的闭合通路。
