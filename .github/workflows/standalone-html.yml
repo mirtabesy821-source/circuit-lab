@@ -81,5 +81,15 @@ jobs:
             -H "X-Circuit-Publish-Token: $token" -H "X-Content-Sha256: $sha" \
             -H 'Content-Type: text/html; charset=utf-8' --data-binary "@$file" "$endpoint")
           test "$result" = "$sha"
-          live=$(curl --fail --silent --show-error --retry 3 "$site/" | sha256sum | cut -d ' ' -f 1)
-          test "$live" = "$sha"
+          page="$RUNNER_TEMP/circuit-live.html"
+          served=$(curl --fail --silent --show-error --retry 3 -o "$page" -w '%header{x-release-sha256}' "$site/")
+          test "$served" = "$sha"
+          node --input-type=module - "$file" "$page" <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          const [built, live] = process.argv.slice(2).map(path => readFileSync(path, 'utf8'))
+          // Sites appends a platform script just before the closing body tag.
+          const end = built.lastIndexOf('</body>')
+          assert(end > 0 && live.startsWith(built.slice(0, end)) && live.endsWith(built.slice(end)),
+            'The public page does not contain the complete released HTML')
+          JS
