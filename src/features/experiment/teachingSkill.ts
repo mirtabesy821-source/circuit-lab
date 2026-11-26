@@ -56,8 +56,8 @@ export async function loadTeachingSkill(signal: AbortSignal): Promise<string> {
     '面向中学生，首句直接回答所问。多小问按题目顺序分项，每项先给结论，再给一到两句依据。用短段落和必要的加粗。简单题可以只用两句话。',
     '解释通断时沿实际接线写一条可核对的路径，用图上编号，例如“电源正极 → S1 → L1 → 电源负极”。并联题分别追踪受影响的支路；说明当前状态与操作后的预测。找故障时指出具体端子和一次可验证的改接。',
     '计算题先辨认待求量，再写关系式、代入题给量，最后写带单位的结果。数量关系用数学式。缺数据就保留符号并点明缺哪一个量。正文用“正接线柱”等课堂语言，内部字段和绘图指令只出现在协议代码块。',
-    '以本轮 lamps 和 currentCarryingParts 为通断观察依据。电流表串联导通，电压表理想开路、并接测压。schematicOnlyParts 所列元件只核对接线；仪表没有实时数值，灯态只表示通断。电阻箱可用 adjust 的 value 设置 0–9999 Ω，滑动变阻器可设 0–100（从 a 端起的百分比）。',
-    'meterObservations 记录电表的定性偏转。单个二极管的直流回路按单向导电判断，忽略导通阈值；直流稳态电容开路、理想线圈导通。熔断器可用 set 演示完好或熔断。需要电压、电流、亮度或熔断阈值的数值时，使用题目给出的参数。',
+    '以本轮 lamps、currentCarryingParts 与 readings 为观察依据。电流表默认理想导通（可设内阻和 0.6A/3A 量程），电压表默认理想开路（可设内阻和 3V/15V 量程）。compose_circuit 与 edit_circuit（add / configure）支持通过 params 设置真实参数：电源 voltage / internalResistance、电阻与灯泡 resistance / ratedVoltage、滑动变阻器 maxResistance、熔断器 maxCurrent、电容 capacitance、变压器 primaryTurns / secondaryTurns、家电 ratedPower / ratedVoltage；画布会自动按欧姆定律与节点电势计算实时电压、电流、功率和电表示数。电阻箱可用 adjust 的 value 设置 0–9999 Ω，滑动变阻器可设 0–100（从 a 端起的百分比）。',
+    'meterObservations 记录电表的定性偏转。单个二极管的直流回路按单向导电判断，忽略导通阈值；直流稳态电容开路、理想线圈导通。熔断器可用 set 演示完好或熔断，电流超过额定值时会触发过流告警。需要动态瞬态或发光二极管导通阈值时，结合题目给定条件说明。',
     '热敏电阻按负温度系数、光敏电阻按光照增强阻值减小建模。二者 setting 的 0、1、2 对应低、中、高三档环境刺激，省略时为中档，只用于比较变化趋势。',
   ].join('\n')
 }

@@ -21,6 +21,7 @@ import {
   teachingNames,
   type TeachingKind,
 } from './teachingParts.js'
+import { sanitizePartParams, type PartParams } from './partParams.js'
 
 export const partNames = {
   cell: '电池',
@@ -40,6 +41,7 @@ export type Piece = Point & {
   rotation?: 270
   flipped?: boolean
   setting?: number
+  params?: PartParams
 }
 export type Wire = [string, string]
 export type CircuitGraph = {
@@ -139,12 +141,23 @@ export function editGraph(workspace: Workspace, index: number, graph: CircuitGra
   }
 }
 export type Edit =
-  | { op: 'add'; kind: Kind; id: string; x: number; y: number; rotation?: 270; flipped?: boolean }
+  | {
+      op: 'add'
+      kind: Kind
+      id: string
+      x: number
+      y: number
+      rotation?: 270
+      flipped?: boolean
+      name?: string
+      params?: Partial<PartParams>
+    }
   | { op: 'remove'; id: string }
   | { op: 'connect' | 'disconnect'; from: string; to: string }
   | { op: 'move'; id: string; x: number; y: number; rotation?: 270 | null; flipped?: boolean }
   | { op: 'set'; id: string; closed: boolean }
   | { op: 'adjust'; id: string; value: number }
+  | { op: 'configure'; id: string; params?: Partial<PartParams> | null; name?: string }
 
 export function markChanges(before: CircuitGraph, after: CircuitGraph): CircuitGraph {
   if (!before.parts.length) {
@@ -164,6 +177,7 @@ export function markChanges(before: CircuitGraph, after: CircuitGraph): CircuitG
         old.name !== p.name ||
         old.closed !== p.closed ||
         old.setting !== p.setting ||
+        JSON.stringify(old.params ?? null) !== JSON.stringify(p.params ?? null) ||
         old.x !== p.x ||
         old.y !== p.y ||
         old.rotation !== p.rotation ||
@@ -201,12 +215,20 @@ export function applyEdits(original: CircuitGraph, edits: Edit[]): CircuitGraph 
         if (edit.flipped !== undefined && typeof edit.flipped !== 'boolean') {
           throw new Error('元件翻转标记无效')
         }
+        const customName =
+          edit.name === undefined ? undefined : typeof edit.name === 'string' ? edit.name.trim() : ''
+        if (edit.name !== undefined && (!customName || customName.length > 24)) {
+          throw new Error('元件名称必须为 1 至 24 个字符')
+        }
+        const sanitizedParams = sanitizePartParams(edit.kind, edit.params)
         parts = [
           ...parts,
           {
             ...newPiece(edit.kind, edit.id, editablePosition(edit, edit.kind, edit.rotation)),
+            ...(customName ? { name: customName } : {}),
             ...(edit.rotation ? { rotation: 270 as const } : {}),
             ...(edit.flipped ? { flipped: true } : {}),
+            ...(sanitizedParams ? { params: sanitizedParams } : {}),
           },
         ]
         break
@@ -238,6 +260,7 @@ export function applyEdits(original: CircuitGraph, edits: Edit[]): CircuitGraph 
       case 'move':
       case 'remove':
       case 'adjust':
+      case 'configure':
       case 'set': {
         const part = parts.find((p) => p.id === edit.id)
         if (!part) {
@@ -285,6 +308,35 @@ export function applyEdits(original: CircuitGraph, edits: Edit[]): CircuitGraph 
             throw new Error('元件调节值超出范围')
           }
           parts = parts.map((p) => (p === part ? { ...p, setting: edit.value } : p))
+        } else if (edit.op === 'configure') {
+          let nextName = part.name
+          if (edit.name !== undefined) {
+            if (typeof edit.name !== 'string' || !edit.name.trim() || edit.name.trim().length > 24) {
+              throw new Error('元件名称必须为 1 至 24 个字符')
+            }
+            nextName = edit.name.trim()
+          }
+          if (part.kind === 'junction' && edit.params !== undefined && edit.params !== null) {
+            throw new Error('接线点不支持参数设置')
+          }
+          const nextParams =
+            edit.params === null
+              ? undefined
+              : edit.params === undefined
+                ? part.params
+                : sanitizePartParams(part.kind, edit.params, part.params)
+          parts = parts.map((p) => {
+            if (p !== part) {
+              return p
+            }
+            const next: Piece = { ...p, name: nextName }
+            if (nextParams) {
+              next.params = nextParams
+            } else {
+              delete next.params
+            }
+            return next
+          })
         } else {
           if (
             !['switch', 'lamp', 'changeover', 'fuse'].includes(part.kind) ||

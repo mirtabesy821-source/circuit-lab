@@ -1059,11 +1059,42 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       inspection.schematic.size === graph.parts.length ? 'schematic' : 'mixed',
     schematicOnlyParts: [...inspection.schematic],
     meterObservations: Object.fromEntries(inspection.meters),
+    readings: Object.fromEntries(
+      Array.from(inspection.metrics, ([id, m]) => [
+        id,
+        {
+          ...(m.meterDisplay ? { display: m.meterDisplay } : {}),
+          ...(m.voltage !== undefined ? { voltage: Math.round(m.voltage * 1000) / 1000 } : {}),
+          ...(m.current !== undefined ? { current: Math.round(m.current * 10000) / 10000 } : {}),
+          ...(m.power !== undefined ? { power: Math.round(m.power * 1000) / 1000 } : {}),
+          ...(m.operatingState ? { operatingState: m.operatingState } : {}),
+          ...(m.statusNote ? { statusNote: m.statusNote } : {}),
+          ...(m.overloaded ? { overloaded: true } : {}),
+        },
+      ]).filter(([, v]) => Object.keys(v).length > 0)
+    ),
     currentCarryingParts: graph.parts.filter(p => inspection.live.has(p.id)).map(p => p.id),
-    lamps: graph.parts.filter(p => p.kind === 'lamp').map(p => ({
-      id: p.id, state: !p.closed ? '已取下' : inspection.schematic.has(p.id) ? '待题设判断' :
-        inspection.live.has(p.id) ? '亮' : '灭',
-    })),
+    lamps: graph.parts.filter(p => p.kind === 'lamp').map(p => {
+      const os = inspection.metrics.get(p.id)?.operatingState
+      return {
+        id: p.id,
+        state: !p.closed
+          ? '已取下'
+          : inspection.schematic.has(p.id)
+            ? '待题设判断'
+            : os === 'burned'
+              ? '已烧毁'
+              : os === 'undervoltage'
+                ? '不亮(电压不足)'
+                : os === 'dim'
+                  ? '微亮'
+                  : os === 'bright'
+                    ? '过亮'
+                    : inspection.live.has(p.id)
+                      ? '亮'
+                      : '灭',
+      }
+    }),
     title: graph.title,
     parts: graph.parts,
     wires: graph.wires,

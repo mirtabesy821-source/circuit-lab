@@ -1,4 +1,5 @@
 import { teachingNames, portsFor, RHEOSTAT_WIPER_Y, type TeachingKind } from './teachingParts.js'
+import type { OperatingState } from './inspectCircuit.js'
 import ui from './Editor.module.css'
 
 const leads = <path d="M-38 0 H-17 M17 0 H38" />
@@ -24,7 +25,9 @@ export function TeachingSymbol({
   flipped,
   setting,
   active,
+  operatingState,
   meterState,
+  meterFraction,
 }: {
   kind: TeachingKind
   physical: boolean
@@ -34,15 +37,23 @@ export function TeachingSymbol({
   flipped?: boolean
   setting?: number
   active: boolean
+  operatingState?: OperatingState
   meterState?: string
+  meterFraction?: number
 }) {
   const wiperX = ((setting ?? 50) - 50) * 0.44
   const upright = `scale(${flipped ? -1 : 1} 1) rotate(${rotation ? 90 : 0})`
+  const functional =
+    active &&
+    operatingState !== 'undervoltage' &&
+    operatingState !== 'burned' &&
+    operatingState !== 'blown'
+  const intactFuse = closed && operatingState !== 'blown'
   const buzzer = (
     <>
       <circle r="11" fill={physical ? '#485b70' : 'none'} />
       <path d="M-4 4 Q0 -8 4 4" />
-      {active && <path d="M11 -13 Q19 -8 17 -2 M15 -18 Q26 -12 23 -2" />}
+      {functional && <path d="M11 -13 Q19 -8 17 -2 M15 -18 Q26 -12 23 -2" />}
     </>
   )
   if (physical) {
@@ -68,15 +79,17 @@ export function TeachingSymbol({
             <g data-meter-face="" transform={upright}>
               <path d="M-17 5 V-15 Q0 -21 17 -15 V5 Z" fill="#fdfbf1" />
               <path d="M-13 -8 Q0 -15 13 -8 M-11 -8 l1 3 M0 -13 v4 M11 -8 l-1 3" />
-              {meterState && (
+              {(meterFraction !== undefined || meterState) && (
                 <path
                   d="M0 1 V-11"
                   transform={`rotate(${
-                    meterState === '反向偏转'
-                      ? -34
-                      : meterState === '正向偏转' || meterState === '有电压'
-                        ? 34
-                        : 0
+                    meterFraction !== undefined
+                      ? Math.max(-42, Math.min(42, meterFraction * 36))
+                      : meterState === '反向偏转'
+                        ? -34
+                        : meterState === '正向偏转' || meterState === '有电压'
+                          ? 34
+                          : 0
                   } 0 1)`}
                   stroke="#aa4539"
                 />
@@ -108,7 +121,16 @@ export function TeachingSymbol({
             ))}
           </>
         ) : kind === 'led' ? (
-          <circle cy="-1" r="10" fill={active ? '#ffbc44' : '#d5a39a'} />
+          <circle
+            cy="-1"
+            r="10"
+            fill={operatingState === 'burned' ? '#7c828a' : functional ? '#ffbc44' : '#d5a39a'}
+          />
+        ) : kind === 'fuse' ? (
+          <>
+            <path d={intactFuse ? 'M-18 -12 H18' : 'M-18 -12 H-4 M4 -12 H18'} />
+            {mark('F', 0, 8)}
+          </>
         ) : kind === 'resistanceBox' ? (
           <>
             {[-13, 0, 13].map((x) => (
@@ -265,7 +287,7 @@ export function TeachingSymbol({
       return (
         <>
           {resistor}
-          <path d={closed ? 'M-22 0 H22' : 'M-22 0 H-6 M6 0 H22'} />
+          <path d={intactFuse ? 'M-22 0 H22' : 'M-22 0 H-6 M6 0 H22'} />
         </>
       )
     case 'changeover':

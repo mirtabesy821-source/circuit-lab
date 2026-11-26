@@ -1,0 +1,367 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { registerHooks, stripTypeScriptTypes } from 'node:module'
+import { test } from 'node:test'
+
+const sourceRoot = new URL('../src/', import.meta.url).href
+globalThis.__API_ORIGIN__ = ''
+const resolver = registerHooks({
+  resolve(id, context, next) {
+    if (context.parentURL?.startsWith(sourceRoot) && id.startsWith('.') && id.endsWith('.js')) {
+      return next(id.slice(0, -3) + '.ts', context)
+    }
+    return next(id, context)
+  },
+  load(url, context, next) {
+    if (url === sourceRoot + 'services/api/client.ts') {
+      const source = stripTypeScriptTypes(readFileSync(new URL(url), 'utf8'), { mode: 'transform' })
+      return { format: 'module', shortCircuit: true, source }
+    }
+    return next(url, context)
+  },
+})
+
+const { applyEdits, emptyGraph, emptyWorkspace, templateWorkspace } =
+  await import('../src/features/experiment/editorGraph.ts')
+const { inspectCircuit } = await import('../src/features/experiment/inspectCircuit.ts')
+const { composeCircuit, executeCircuitTool } =
+  await import('../src/features/experiment/circuitTools.ts')
+const { partSummaryTag } = await import('../src/features/experiment/partParams.ts')
+resolver.deregister()
+delete globalThis.__API_ORIGIN__
+
+const approx = (actual, expected, tol = 1e-4) => {
+  assert.ok(
+    Math.abs(actual - expected) <= tol,
+    `expected ${expected} ± ${tol}, got ${actual}`
+  )
+}
+
+test('configure edit updates params/name, resets to default and marks changes accurately', () => {
+  const base = templateWorkspace({
+    action: 'open_experiment',
+    circuit: 'two_lamps_series',
+    switchPosition: 'main',
+  }).graphs[0]
+
+  const configured = applyEdits(base, [
+    { op: 'configure', id: 'E', params: { voltage: 6, internalResistance: 1 } },
+    { op: 'configure', id: 'L1', params: { resistance: 20 }, name: '大阻值灯 L1' },
+  ])
+  assert.deepEqual(configured.parts.find((p) => p.id === 'E')?.params, {
+    voltage: 6,
+    internalResistance: 1,
+  })
+  assert.equal(configured.parts.find((p) => p.id === 'L1')?.name, '大阻值灯 L1')
+  assert.ok(configured.changes?.parts.includes('E') && configured.changes?.parts.includes('L1'))
+  assert.equal(partSummaryTag(configured.parts.find((p) => p.id === 'E')), '6V/1Ω')
+
+  const reset = applyEdits(configured, [
+    { op: 'configure', id: 'E', params: null },
+    { op: 'configure', id: 'L1', params: null, name: '灯泡 L1' },
+  ])
+  assert.equal('params' in reset.parts.find((p) => p.id === 'E'), false)
+  assert.equal(reset.parts.find((p) => p.id === 'L1')?.name, '灯泡 L1')
+
+  assert.throws(() => applyEdits(base, [{ op: 'configure', id: 'E', params: { voltage: 100 } }]))
+  assert.throws(() =>
+    applyEdits(base, [{ op: 'configure', id: 'Jleft0', params: { resistance: 10 } }])
+  )
+  assert.throws(() => applyEdits(base, [{ op: 'configure', id: 'L1', name: '   ' }]))
+})
+
+test('series voltage divider and parallel current divider compute exact physical metrics', () => {
+  const series = composeCircuit({
+    title: '串联分压测试',
+    branches: [
+      [
+        { kind: 'resistor', id: 'R1', params: { resistance: 10 } },
+        { kind: 'resistor', id: 'R2', params: { resistance: 20 } },
+      ],
+    ],
+    trunk: [
+      { kind: 'switch', id: 'S', closed: true },
+      { kind: 'cell', id: 'E', params: { voltage: 6 } },
+    ],
+    railMeter: { side: 'left', id: 'A' },
+    voltmeters: [{ id: 'V2', across: 'R2' }],
+  })
+  const sr = inspectCircuit(series)
+  assert.deepEqual(sr.findings, [])
+  approx(sr.metrics.get('A')?.current, 0.2)
+  approx(sr.metrics.get('R1')?.voltage, 2)
+  approx(sr.metrics.get('R2')?.voltage, 4)
+  approx(sr.metrics.get('R2')?.power, 0.8)
+  approx(sr.metrics.get('V2')?.voltage, 4)
+  assert.equal(sr.metrics.get('V2')?.meterDisplay, '4 V')
+
+  const parallel = composeCircuit({
+    title: '并联分流测试',
+    branches: [
+      [{ kind: 'resistor', id: 'R1', params: { resistance: 10 } }],
+      [{ kind: 'resistor', id: 'R2', params: { resistance: 20 } }],
+    ],
+    trunk: [
+      { kind: 'switch', id: 'S', closed: true },
+      { kind: 'cell', id: 'E', params: { voltage: 6 } },
+    ],
+    railMeter: { side: 'left', id: 'A' },
+  })
+  const pr = inspectCircuit(parallel)
+  approx(pr.metrics.get('R1')?.current, 0.6)
+  approx(pr.metrics.get('R2')?.current, 0.3)
+  approx(pr.metrics.get('A')?.current, 0.9)
+  approx(pr.metrics.get('E')?.power, 5.4)
+})
+
+test('closed-circuit Ohm law and non-ideal meter internal resistance model systematic errors', () => {
+  const withInternal = composeCircuit({
+    title: '闭合电路欧姆定律',
+    branches: [[{ kind: 'resistor', id: 'R', params: { resistance: 10 } }]],
+    trunk: [
+      { kind: 'switch', id: 'S', closed: true },
+      { kind: 'cell', id: 'E', params: { voltage: 6, internalResistance: 2 } },
+    ],
+    voltmeters: [{ id: 'V', across: 'R' }],
+  })
+  const res = inspectCircuit(withInternal)
+  approx(res.metrics.get('R')?.current, 0.5)
+  approx(res.metrics.get('E')?.voltage, 5)
+  approx(res.metrics.get('V')?.voltage, 5)
+
+  // Internal ammeter connection (V across A + R) vs external (V across R with finite Rv)
+  const internalConn = composeCircuit({
+    title: '内接误差',
+    branches: [
+      [
+        { kind: 'ammeter', id: 'A', params: { internalResistance: 2 } },
+        { kind: 'resistor', id: 'R', params: { resistance: 10 } },
+      ],
+    ],
+    trunk: [{ kind: 'cell', id: 'E', params: { voltage: 6 } }],
+    voltmeters: [{ id: 'V', across: ['A', 'R'] }],
+  })
+  const intRes = inspectCircuit(internalConn)
+  approx(intRes.metrics.get('A')?.current, 0.5)
+  approx(intRes.metrics.get('R')?.voltage, 5)
+  approx(intRes.metrics.get('V')?.voltage, 6)
+  assert.ok(intRes.metrics.get('V').voltage > intRes.metrics.get('R').voltage)
+
+  const externalConn = composeCircuit({
+    title: '外接误差',
+    branches: [
+      [
+        { kind: 'ammeter', id: 'A' },
+        { kind: 'resistor', id: 'R', params: { resistance: 25 } },
+      ],
+    ],
+    trunk: [{ kind: 'cell', id: 'E', params: { voltage: 6 } }],
+    voltmeters: [{ id: 'V', across: 'R', params: { internalResistance: 100 } }],
+  })
+  const extRes = inspectCircuit(externalConn)
+  // R || Rv = 20 Ω -> I_A = 6 / 20 = 0.3 A, I_R = 6 / 25 = 0.24 A
+  approx(extRes.metrics.get('A')?.current, 0.3)
+  approx(extRes.metrics.get('R')?.current, 0.24)
+  assert.equal(extRes.live.has('V'), false)
+})
+
+test('rheostat maxResistance and wiper setting control circuit current and voltage', () => {
+  const base = composeCircuit({
+    title: '滑动变阻器调压',
+    branches: [
+      [
+        { kind: 'resistor', id: 'R', params: { resistance: 10 } },
+        { kind: 'rheostat', id: 'Rp', setting: 50, params: { maxResistance: 40 } },
+      ],
+    ],
+    trunk: [{ kind: 'cell', id: 'E', params: { voltage: 6 } }],
+    railMeter: { side: 'left', id: 'A' },
+  })
+  // Left-fixed 50% of 40 Ω = 20 Ω; total R = 30 Ω -> I = 0.2 A
+  approx(inspectCircuit(base).metrics.get('A')?.current, 0.2)
+  approx(inspectCircuit(base).metrics.get('Rp')?.resistance, 20)
+
+  const updated = applyEdits(base, [
+    { op: 'configure', id: 'Rp', params: { maxResistance: 100 } },
+    { op: 'adjust', id: 'Rp', value: 20 },
+  ])
+  // 20% of 100 Ω = 20 Ω -> total 30 Ω -> I = 0.2 A; move slider to 80% -> 80 Ω -> total 90 Ω
+  const higher = applyEdits(updated, [{ op: 'adjust', id: 'Rp', value: 80 }])
+  approx(inspectCircuit(higher).metrics.get('A')?.current, 6 / 90)
+  approx(inspectCircuit(higher).metrics.get('Rp')?.resistance, 80)
+})
+
+test('fixed meter ranges and fuse rating detect overrange/blown fuse accurately', () => {
+  const g = applyEdits(emptyGraph(), [
+    { op: 'add', kind: 'cell', id: 'E', x: 100, y: 200, params: { voltage: 6 } },
+    { op: 'add', kind: 'fuse', id: 'F', x: 200, y: 200, params: { maxCurrent: 1 } },
+    { op: 'add', kind: 'ammeter', id: 'A', x: 300, y: 200, params: { range: '0.6' } },
+    { op: 'add', kind: 'resistor', id: 'R', x: 200, y: 90, params: { resistance: 5 } },
+    { op: 'add', kind: 'voltmeter', id: 'V', x: 320, y: 90, params: { range: '3' } },
+    { op: 'connect', from: 'E.a', to: 'F.a' },
+    { op: 'connect', from: 'F.b', to: 'A.a' },
+    { op: 'connect', from: 'A.b', to: 'R.a' },
+    { op: 'connect', from: 'R.b', to: 'E.b' },
+    { op: 'connect', from: 'V.a', to: 'R.a' },
+    { op: 'connect', from: 'V.b', to: 'R.b' },
+  ])
+  // Initial 1.2 A exceeds 1 A fuse, so fuse blows first and opens the loop to protect R.
+  const blown = inspectCircuit(g)
+  assert.ok(blown.findings.some((f) => f.id === 'overload:F'))
+  assert.equal(blown.metrics.get('F')?.operatingState, 'blown')
+  assert.equal(blown.live.has('R'), false)
+  assert.ok(blown.blockedPins.has('F.a'))
+
+  // With a 2 A fuse intact, 1.2 A and 6 V stay above the 0.6 A / 3 V fixed ranges.
+  const overrange = inspectCircuit(
+    applyEdits(g, [{ op: 'configure', id: 'F', params: { maxCurrent: 2 } }])
+  )
+  const overIds = overrange.findings.map((f) => f.id)
+  assert.ok(overIds.includes('overrange:A'))
+  assert.ok(overIds.includes('overrange:V'))
+  assert.equal(overrange.metrics.get('A')?.overloaded, true)
+
+  const safe = applyEdits(g, [
+    { op: 'configure', id: 'A', params: { range: '3' } },
+    { op: 'configure', id: 'V', params: { range: '15' } },
+    { op: 'configure', id: 'F', params: { maxCurrent: 2 } },
+  ])
+  assert.deepEqual(inspectCircuit(safe).findings, [])
+})
+
+test('undervoltage loads do not light up and overvoltage lamps burn out and break the branch', () => {
+  // 3V cell with 220V lamp (user scenario: 3V cannot light a 220V bulb!)
+  const lowV = composeCircuit({
+    title: '3V接220V灯泡',
+    branches: [[{ kind: 'lamp', id: 'L1', params: { resistance: 100, ratedVoltage: 220 } }]],
+    trunk: [
+      { kind: 'switch', id: 'S', closed: true },
+      { kind: 'cell', id: 'E', params: { voltage: 3 } },
+    ],
+  })
+  const lowRes = inspectCircuit(lowV)
+  assert.equal(lowRes.metrics.get('L1')?.operatingState, 'undervoltage')
+  assert.equal(lowRes.metrics.get('L1')?.brightness, 0)
+  approx(lowRes.metrics.get('L1')?.current, 0.03)
+  assert.match(lowRes.metrics.get('L1')?.statusNote ?? '', /无法点亮/)
+
+  // 220V AC supply lights a 220V 40W bulb normally.
+  const ratedAc = composeCircuit({
+    title: '220V正常照明',
+    branches: [[{ kind: 'lamp', id: 'L1', params: { resistance: 1210, ratedVoltage: 220 } }]],
+    trunk: [
+      { kind: 'switch', id: 'S', closed: true },
+      { kind: 'ac', id: 'E', params: { voltage: 220 } },
+    ],
+  })
+  const acRes = inspectCircuit(ratedAc)
+  assert.equal(acRes.metrics.get('L1')?.operatingState, 'normal')
+  assert.ok((acRes.metrics.get('L1')?.brightness ?? 0) > 0.7)
+
+  // Parallel 12V supply: 3V lamp L1 burns out and breaks its branch; 12V lamp L2 stays lit.
+  const parallelBurn = composeCircuit({
+    title: '过压烧毁支路断开',
+    branches: [
+      [{ kind: 'lamp', id: 'L1', params: { resistance: 10, ratedVoltage: 3 } }],
+      [{ kind: 'lamp', id: 'L2', params: { resistance: 24, ratedVoltage: 12 } }],
+    ],
+    trunk: [
+      { kind: 'switch', id: 'S', closed: true },
+      { kind: 'cell', id: 'E', params: { voltage: 12 } },
+    ],
+  })
+  const burnRes = inspectCircuit(parallelBurn)
+  assert.equal(burnRes.metrics.get('L1')?.operatingState, 'burned')
+  assert.equal(burnRes.metrics.get('L1')?.brightness, 0)
+  assert.equal(burnRes.live.has('L1'), false)
+  assert.ok(burnRes.blockedPins.has('L1.a'))
+  assert.ok(burnRes.findings.some((f) => f.id === 'burnout:L1'))
+  assert.equal(burnRes.live.has('L2'), true)
+  assert.equal(burnRes.metrics.get('L2')?.operatingState, 'normal')
+
+  // Fuse protects downstream 3V lamp from burning on 12V when current exceeds fuse maxCurrent.
+  const fuseProtected = composeCircuit({
+    title: '熔断器保护串联灯泡',
+    branches: [[{ kind: 'lamp', id: 'L1', params: { resistance: 10, ratedVoltage: 3 } }]],
+    trunk: [
+      { kind: 'fuse', id: 'F', params: { maxCurrent: 1 } },
+      { kind: 'switch', id: 'S', closed: true },
+      { kind: 'cell', id: 'E', params: { voltage: 12 } },
+    ],
+  })
+  const protRes = inspectCircuit(fuseProtected)
+  assert.equal(protRes.metrics.get('F')?.operatingState, 'blown')
+  assert.ok(!protRes.findings.some((f) => f.id === 'burnout:L1'))
+  assert.equal(protRes.metrics.get('L1')?.operatingState, 'off')
+
+  // 3V cell with 220V household appliance or 12V motor/buzzer reports undervoltage.
+  const lowMotor = composeCircuit({
+    title: '3V接12V电动机',
+    branches: [[{ kind: 'motor', id: 'M1', params: { ratedVoltage: 12 } }]],
+    trunk: [{ kind: 'cell', id: 'E', params: { voltage: 3 } }],
+  })
+  assert.equal(inspectCircuit(lowMotor).metrics.get('M1')?.operatingState, 'undervoltage')
+})
+
+test('AC appliance ratings and capacitors compute metrics while preserving steady-state continuity rules', () => {
+  const home = applyEdits(
+    templateWorkspace({
+      action: 'open_appliance_circuit',
+      appliances: ['microwave', 'fan'],
+    }).graphs[0],
+    [
+      { op: 'set', id: 'S', closed: true },
+      { op: 'configure', id: 'load-0', params: { ratedPower: 1100, ratedVoltage: 220 } },
+      { op: 'configure', id: 'load-1', params: { ratedPower: 110, ratedVoltage: 220 } },
+    ]
+  )
+  const hr = inspectCircuit(home)
+  assert.equal(hr.directions.size, 0)
+  approx(hr.metrics.get('load-0')?.current, 5)
+  approx(hr.metrics.get('load-0')?.power, 1100)
+  approx(hr.metrics.get('load-1')?.current, 0.5)
+  approx(hr.metrics.get('E')?.current, 5.5)
+
+  const capLoop = applyEdits(emptyGraph(), [
+    { op: 'add', kind: 'cell', id: 'E', x: 100, y: 200, params: { voltage: 6 } },
+    { op: 'add', kind: 'capacitor', id: 'C', x: 240, y: 200, params: { capacitance: 200 } },
+    { op: 'connect', from: 'E.a', to: 'C.a' },
+    { op: 'connect', from: 'C.b', to: 'E.b' },
+  ])
+  const cr = inspectCircuit(capLoop)
+  assert.equal(cr.live.size, 0)
+  approx(cr.metrics.get('C')?.voltage, 6)
+  approx(cr.metrics.get('C')?.charge, 1200)
+})
+
+test('circuit tools configure operation applies params and reports readings', () => {
+  const ws0 = emptyWorkspace()
+  const built = executeCircuitTool(
+    'compose_circuit',
+    {
+      title: '工具参数测试',
+      branches: [[{ kind: 'resistor', id: 'R1', params: { resistance: 12 } }]],
+      trunk: [
+        { kind: 'switch', id: 'S', closed: true },
+        { kind: 'cell', id: 'E', params: { voltage: 6 } },
+      ],
+      railMeter: { side: 'left', id: 'A' },
+    },
+    ws0
+  )
+  assert.equal(built.isError, false)
+  const report1 = JSON.parse(built.output)
+  approx(report1.whenAllSwitchesClosed.readings.A.current, 0.5)
+
+  const edited = executeCircuitTool(
+    'edit_circuit',
+    {
+      edits: [{ op: 'configure', id: 'R1', params: { resistance: 30 } }],
+    },
+    built.workspace
+  )
+  assert.equal(edited.isError, false)
+  const report2 = JSON.parse(edited.output)
+  approx(report2.whenAllSwitchesClosed.readings.A.current, 0.2)
+  approx(report2.whenAllSwitchesClosed.readings.R1.voltage, 6)
+})

@@ -7,8 +7,34 @@ import {
   type Wire,
 } from './editorGraph.js'
 import { diagramOnly, isDiode } from './teachingParts.js'
+import {
+  effectiveResistance,
+  formatCurrent,
+  formatNum,
+  formatPower,
+  formatVoltage,
+  resolvedParams,
+} from './partParams.js'
 
 export type Finding = { id: string; pin: string; title: string; reason: string; correction: string }
+export type OperatingState = 'off' | 'undervoltage' | 'dim' | 'normal' | 'bright' | 'burned' | 'blown'
+export type PartMetrics = {
+  voltage?: number
+  signedVoltage?: number
+  current?: number
+  signedCurrent?: number
+  power?: number
+  resistance?: number
+  charge?: number
+  overloaded?: boolean
+  overloadReason?: string
+  operatingState?: OperatingState
+  statusNote?: string
+  brightness?: number
+  meterDisplay?: string
+  meterFraction?: number
+}
+
 type Edge = { a: string; b: string; weight: number; key: string }
 type MeterState = '正向偏转' | '反向偏转' | '无电流' | '无电压' | '有电压'
 
@@ -43,18 +69,20 @@ function walk(start: string, neighbors: Map<string, string[]>, stopAt?: Set<stri
   return parents
 }
 
-// 仅作通断演示。用相同的负载电阻和很小的导线电阻解节点电势，不输出额定电流或功率。
-function currentDirections(
+// 解稳态节点电势与支路电流。使用部分主元高斯消元，兼容从毫欧到兆欧的参数跨度。
+function solveNetwork(
   edges: Edge[],
   positive: string,
   negative: string,
-  volts = new Map<string, number>()
+  supplyVoltage = 1,
+  volts = new Map<string, number>(),
+  edgeCurrents = new Map<string, number>()
 ) {
   const directions = new Map<string, 1 | -1>()
   const reachable = walk(positive, adjacency(edges))
   if (!reachable.has(negative)) {
     for (const pin of reachable.keys()) {
-      volts.set(pin, 1)
+      volts.set(pin, supplyVoltage)
     }
     for (const pin of walk(negative, adjacency(edges)).keys()) {
       volts.set(pin, 0)
@@ -79,12 +107,28 @@ function currentDirections(
       if (j !== undefined) {
         m[i][j] -= weight
       } else if (other === positive) {
-        m[i][n] += weight
+        m[i][n] += weight * supplyVoltage
       }
     }
   }
-  // 接到参考电位的连通电阻网络对应正定矩阵。
   for (let k = 0; k < n; k++) {
+    let pivot = k
+    let best = Math.abs(m[k][k])
+    for (let i = k + 1; i < n; i++) {
+      const abs = Math.abs(m[i][k])
+      if (abs > best) {
+        best = abs
+        pivot = i
+      }
+    }
+    if (pivot !== k) {
+      const tmp = m[k]
+      m[k] = m[pivot]
+      m[pivot] = tmp
+    }
+    if (Math.abs(m[k][k]) < 1e-18) {
+      continue
+    }
     for (let i = k + 1; i < n; i++) {
       if (m[i][k] === 0) {
         continue
@@ -95,14 +139,14 @@ function currentDirections(
       }
     }
   }
-  volts.set(positive, 1)
+  volts.set(positive, supplyVoltage)
   volts.set(negative, 0)
   for (let i = n - 1; i >= 0; i--) {
     let v = m[i][n]
     for (let j = i + 1; j < n; j++) {
       v -= m[i][j] * (volts.get(unknown[j]) ?? 0)
     }
-    volts.set(unknown[i], v / m[i][i])
+    volts.set(unknown[i], Math.abs(m[i][i]) < 1e-18 ? 0 : v / m[i][i])
   }
   for (const { a, b, weight, key } of edges) {
     const va = volts.get(a),
@@ -111,20 +155,24 @@ function currentDirections(
       continue
     }
     const current = (va - vb) * weight
-    if (Math.abs(current) > 1e-7) {
+    edgeCurrents.set(key, current)
+    if (Math.abs(current) > 1e-9) {
       directions.set(key, current > 0 ? 1 : -1)
     }
   }
   return directions
 }
+
 function metalEdges(g: CircuitGraph, includeMeters = true): Edge[] {
   const wires = g.wires.map(([a, b]) => ({ a, b, key: pairKey(a, b), weight: 1000 }))
   for (const p of g.parts) {
     if ((p.kind === 'switch' && p.closed) || p.kind === 'changeover') {
       wires.push({ a: p.id + '.a', b: p.id + (p.closed ? '.b' : '.c'), key: p.id, weight: 1000 })
     }
+    const idealAmmeter = p.kind === 'ammeter' && (resolvedParams(p).internalResistance ?? 0) === 0
+    const idealInductor = p.kind === 'inductor' && (resolvedParams(p).resistance ?? 0) === 0
     if (
-      (includeMeters && (p.kind === 'ammeter' || p.kind === 'inductor')) ||
+      (includeMeters && (idealAmmeter || idealInductor)) ||
       (p.kind === 'fuse' && p.closed) ||
       (p.kind === 'resistanceBox' && p.setting === 0)
     ) {
@@ -144,6 +192,7 @@ function metalEdges(g: CircuitGraph, includeMeters = true): Edge[] {
   }
   return wires
 }
+
 export function inspectCircuit(g: CircuitGraph) {
   const schematic = new Set<string>()
   if (!diagramOnly(g.parts)) {
@@ -160,6 +209,8 @@ export function inspectCircuit(g: CircuitGraph) {
     blockedPins = new Set<string>()
   const findings: Finding[] = []
   const meters = new Map<string, MeterState>()
+  const metrics = new Map<string, PartMetrics>()
+  const wireCurrents = new Map<string, number>()
   for (const part of g.parts) {
     if (visited.has(part.id)) {
       continue
@@ -202,6 +253,12 @@ export function inspectCircuit(g: CircuitGraph) {
     for (const [id, reading] of result.meters) {
       meters.set(id, reading)
     }
+    for (const [id, metric] of result.metrics) {
+      metrics.set(id, metric)
+    }
+    for (const [wireKey, amps] of result.wireCurrents) {
+      wireCurrents.set(wireKey, amps)
+    }
   }
   return {
     findings,
@@ -213,6 +270,8 @@ export function inspectCircuit(g: CircuitGraph) {
     blockedPins,
     schematic,
     meters,
+    metrics,
+    wireCurrents,
   }
 }
 
@@ -327,6 +386,8 @@ function inspectSchematic(g: CircuitGraph) {
     blockedDirections: new Map<string, 1 | -1>(),
     blockedPins: new Set<string>(),
     meters: new Map<string, MeterState>(),
+    metrics: new Map<string, PartMetrics>(),
+    wireCurrents: new Map<string, number>(),
   }
 }
 
@@ -335,6 +396,7 @@ function resistiveEdges(p: Piece): Edge[] {
     return []
   }
   if (p.kind === 'rheostat') {
+    const maxR = resolvedParams(p).maxResistance ?? 20
     const left = (p.setting ?? 50) / 100
     return [left, 1 - left].flatMap((fraction, i) =>
       fraction > 0
@@ -343,25 +405,39 @@ function resistiveEdges(p: Piece): Edge[] {
               a: p.id + (i ? '.b' : '.a'),
               b: p.id + '.c',
               key: p.id + (i ? ':right' : ':left'),
-              weight: 1 / fraction,
+              weight: 1 / (maxR * fraction),
             },
           ]
         : []
     )
   }
-  // The three environmental settings model only the ordering of conductance, without calibrated sensor data.
-  const weight =
-    p.kind === 'resistanceBox'
-      ? 1 / (p.setting ?? 10)
-      : p.kind === 'photoresistor' || p.kind === 'thermistor'
-        ? 2 ** ((p.setting ?? 1) - 1)
-        : 1
-  return [{ a: p.id + '.a', b: p.id + '.b', key: p.id, weight }]
+  const resistance = effectiveResistance(p) ?? 10
+  return [{ a: p.id + '.a', b: p.id + '.b', key: p.id, weight: 1 / resistance }]
+}
+
+function nonIdealMeterEdges(g: CircuitGraph): Edge[] {
+  const edges: Edge[] = []
+  for (const p of g.parts) {
+    if (p.kind === 'ammeter') {
+      const rA = resolvedParams(p).internalResistance ?? 0
+      if (rA > 0) {
+        edges.push({ a: p.id + '.a', b: p.id + '.b', key: p.id, weight: 1 / rA })
+      }
+    } else if (p.kind === 'voltmeter') {
+      const rV = resolvedParams(p).internalResistance
+      if (rV && rV > 0) {
+        edges.push({ a: p.id + '.a', b: p.id + '.b', key: p.id, weight: 1 / rV })
+      }
+    }
+  }
+  return edges
 }
 
 function inspect(g: CircuitGraph, suggestWire: boolean) {
   const findings: Finding[] = []
   const meters = new Map<string, MeterState>()
+  const metrics = new Map<string, PartMetrics>()
+  const wireCurrents = new Map<string, number>()
   let live = new Set<string>()
   let directions = new Map<string, 1 | -1>()
   let shortDirections = new Map<string, 1 | -1>()
@@ -371,17 +447,20 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
   const sources = g.parts.filter(isSupply)
   const hint = (id: string, pin: string, title: string, reason: string, correction: string) =>
     findings.push({ id, pin, title, reason, correction })
+  const emptyResult = () => ({
+    findings,
+    live,
+    directions,
+    shortDirections,
+    bypassWires,
+    blockedDirections,
+    blockedPins,
+    meters,
+    metrics,
+    wireCurrents,
+  })
   if (!g.parts.length) {
-    return {
-      findings,
-      live,
-      directions,
-      shortDirections,
-      bypassWires,
-      blockedDirections,
-      blockedPins,
-      meters,
-    }
+    return emptyResult()
   }
   if (sources.length !== 1) {
     hint(
@@ -393,19 +472,13 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
         ? '先保留一个电源，检查其供电回路。'
         : '加入电源，把工作支路接在它的两个不同端子之间。'
     )
-    return {
-      findings,
-      live,
-      directions,
-      shortDirections,
-      bypassWires,
-      blockedDirections,
-      blockedPins,
-      meters,
-    }
+    return emptyResult()
   }
   const s = sources[0],
     [pos, neg] = terminals(s)
+  const supplyParams = resolvedParams(s)
+  const supplyVoltage = supplyParams.voltage ?? (s.kind === 'ac' ? 220 : 3)
+  const supplyInternalR = s.kind === 'cell' ? (supplyParams.internalResistance ?? 0) : 0
   const conductor = metalEdges(g)
   const loads = g.parts.filter(
     (p) =>
@@ -419,17 +492,20 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
         'fuse',
         'earth',
         'capacitor',
-        'inductor',
+        'transformer',
+        'relay',
       ].includes(p.kind) &&
+      !(p.kind === 'inductor' && (resolvedParams(p).resistance ?? 0) === 0) &&
       !(p.kind === 'resistanceBox' && p.setting === 0)
   )
   const switches = g.parts.filter((p) => p.kind === 'switch')
   let loadEdges = loads.flatMap(resistiveEdges)
+  const meterEdges = nonIdealMeterEdges(g)
   const diode = loads.find((p) => isDiode(p.kind))
   // With one diode in a passive DC network, a positive test resistance has the same
   // current sign as the forward branch. Use that sign to select its conducting state.
   const diodeDirection =
-    diode && currentDirections([...conductor, ...loadEdges], pos, neg).get(diode.id)
+    diode && solveNetwork([...conductor, ...loadEdges], pos, neg, supplyVoltage).get(diode.id)
   if (diode && (diodeDirection !== 1 || diode.kind === 'diode')) {
     loadEdges = loadEdges.filter((e) => e.key !== diode.id)
     if (diodeDirection === 1) {
@@ -444,9 +520,23 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
       const [a, b] = terminals(sw)
       if ((trace.has(a) && negativeMetal.has(b)) || (trace.has(b) && negativeMetal.has(a))) {
         hint(
-          'switch-short:' + sw.id, a, '闭合 ' + sw.id + ' 会使电源短路',
+          'switch-short:' + sw.id,
+          a,
+          '闭合 ' + sw.id + ' 会使电源短路',
           `${sw.id} 的两个端子分别经低阻通路接到 ${s.id} 的两极。闭合后电流会绕过用电器。`,
           `保持 ${sw.id} 断开。沿电源两极分别追踪接线，确认工作电流必须经过负载才能回到另一极。`
+        )
+      }
+    }
+    for (const meter of g.parts.filter((p) => p.kind === 'ammeter')) {
+      const [a, b] = terminals(meter)
+      if ((trace.has(a) && negativeMetal.has(b)) || (trace.has(b) && negativeMetal.has(a))) {
+        hint(
+          'meter-short:' + meter.id,
+          a,
+          '电流表跨接电源',
+          meter.id + ' 内阻很小，电流绕过负载，直接返回电源。',
+          '断开开关，将电流表串入要测量的支路。'
         )
       }
     }
@@ -500,7 +590,24 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
     }
     const wire = bypassRoute(pos, neg, trace)
     if (s.kind === 'cell') {
-      shortDirections = currentDirections(conductor, pos, neg)
+      shortDirections = solveNetwork(conductor, pos, neg, supplyVoltage)
+    }
+    if (supplyInternalR > 0) {
+      metrics.set(s.id, {
+        voltage: 0,
+        current: supplyVoltage / supplyInternalR,
+        power: 0,
+        resistance: supplyInternalR,
+        overloaded: true,
+        overloadReason: '电源短路',
+      })
+    } else {
+      metrics.set(s.id, {
+        voltage: 0,
+        power: 0,
+        overloaded: true,
+        overloadReason: '电源短路',
+      })
     }
     hint(
       'short:' + s.id,
@@ -580,31 +687,184 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
       )
     }
   }
+  const emfNode = s.id + ':emf'
+  const internalKey = s.id + ':internal'
+  const applianceSet = new Set(['microwave', 'fridge', 'tv', 'fan', 'washer'])
   if (!trace.has(neg)) {
-    // 理想导线与闭合开关连通的端子属于同一节点。短接负载的两端电压严格为零。
-    const nodes = new Map<string, string>()
-    for (const pin of metal.keys()) {
-      if (!nodes.has(pin)) {
-        for (const member of walk(pin, metal).keys()) {
-          nodes.set(member, pin)
+    type TrippedEntry = {
+      kind: 'blown' | 'burned'
+      pin: string
+      title: string
+      reason: string
+      correction: string
+      preVoltage?: number
+      preCurrent?: number
+    }
+    const tripped = new Map<string, TrippedEntry>()
+    let activeConductor = conductor
+    let activeLoadEdges = loadEdges
+    let nodes = new Map<string, string>()
+    let node = (pin: string) => nodes.get(pin) ?? pin
+    let volts = new Map<string, number>()
+    let pass1Currents = new Map<string, number>()
+    let solveEdges = [...activeLoadEdges, ...meterEdges]
+    let pass2Currents = new Map<string, number>()
+    let currents = new Map<string, 1 | -1>()
+
+    const maxPasses = Math.max(1, g.parts.length + 1)
+    for (let pass = 0; pass < maxPasses; pass++) {
+      activeConductor = conductor.filter((e) => !tripped.has(e.key))
+      activeLoadEdges = loadEdges.filter((e) => !tripped.has(e.key))
+      const activeMetal = adjacency(activeConductor)
+      nodes = new Map<string, string>()
+      for (const pin of activeMetal.keys()) {
+        if (!nodes.has(pin)) {
+          for (const member of walk(pin, activeMetal).keys()) {
+            nodes.set(member, pin)
+          }
         }
       }
+      node = (pin: string) => nodes.get(pin) ?? pin
+      volts = new Map<string, number>()
+      pass1Currents = new Map<string, number>()
+      solveEdges = [...activeLoadEdges, ...meterEdges]
+      const mappedSolveEdges = solveEdges.map((e) => ({ ...e, a: node(e.a), b: node(e.b) }))
+      if (supplyInternalR > 0) {
+        mappedSolveEdges.unshift({
+          a: emfNode,
+          b: node(pos),
+          key: internalKey,
+          weight: 1 / supplyInternalR,
+        })
+      }
+      const powered = solveNetwork(
+        mappedSolveEdges,
+        supplyInternalR > 0 ? emfNode : node(pos),
+        node(neg),
+        supplyVoltage,
+        volts,
+        pass1Currents
+      )
+      const activeEdges = solveEdges.filter((e) => powered.has(e.key))
+      const maxActiveWeight = activeEdges.reduce((m, e) => Math.max(m, e.weight), 1)
+      const wireWeight = Math.max(1e5, maxActiveWeight * 1e5)
+      const scaledConductor = activeConductor.map((e) => ({ ...e, weight: wireWeight }))
+      const pass2Edges = [...scaledConductor, ...activeEdges]
+      if (supplyInternalR > 0 && activeEdges.length > 0) {
+        pass2Edges.unshift({
+          a: emfNode,
+          b: pos,
+          key: internalKey,
+          weight: 1 / supplyInternalR,
+        })
+      }
+      const pass2Volts = new Map<string, number>()
+      pass2Currents = new Map<string, number>()
+      currents = solveNetwork(
+        pass2Edges,
+        supplyInternalR > 0 && activeEdges.length > 0 ? emfNode : pos,
+        neg,
+        supplyVoltage,
+        pass2Volts,
+        pass2Currents
+      )
+      currents.delete(internalKey)
+
+      let changed = false
+      // 优先检测熔断器过流：熔断器先断开保护支路后续元器件。
+      for (const fuse of g.parts.filter((p) => p.kind === 'fuse' && p.closed && !tripped.has(p.id))) {
+        const amps = Math.abs(pass2Currents.get(fuse.id) ?? 0)
+        const maxI = resolvedParams(fuse).maxCurrent ?? 1
+        if (amps > maxI + 1e-6) {
+          tripped.set(fuse.id, {
+            kind: 'blown',
+            pin: fuse.id + '.a',
+            title: '熔断器熔断',
+            reason: `${fuse.name} 此前电流 ${formatCurrent(amps)}，超过额定电流 ${formatNum(maxI)} A，已自动熔断并切断回路。`,
+            correction: '断开开关增大回路总电阻，更换新熔断器或调大额定电流后再通电。',
+            preCurrent: amps,
+          })
+          changed = true
+        }
+      }
+      if (changed) {
+        continue
+      }
+
+      // 再检测过压烧毁的用电器。
+      for (const p of loads) {
+        if (!p.closed || tripped.has(p.id)) {
+          continue
+        }
+        const carrying =
+          powered.has(p.id) || (p.kind === 'led' && diodeDirection === 1 && Math.abs(pass2Currents.get(p.id) ?? 0) > 1e-9)
+        if (!carrying) {
+          continue
+        }
+        const va = volts.get(node(p.id + '.a'))
+        const vb = volts.get(node(p.id + '.b'))
+        const v = va !== undefined && vb !== undefined ? Math.abs(va - vb) : 0
+        if (p.kind === 'lamp') {
+          const ratedV = resolvedParams(p).ratedVoltage ?? 3
+          if (v > ratedV * 1.5 + 1e-6) {
+            tripped.set(p.id, {
+              kind: 'burned',
+              pin: p.id + '.a',
+              title: '灯泡过压烧毁',
+              reason: `${p.name} 两端电压达到 ${formatVoltage(v)}，远超额定电压 ${formatNum(ratedV)} V，灯丝已烧断导致支路断路。`,
+              correction: `断开开关，降低电源电压或串联分压电阻，或更换额定电压匹配 ${formatVoltage(v)} 的灯泡。`,
+              preVoltage: v,
+            })
+            changed = true
+          }
+        } else if (p.kind === 'led') {
+          const ratedV = resolvedParams(p).ratedVoltage ?? 2
+          if (v > ratedV * 1.5 + 1e-6) {
+            tripped.set(p.id, {
+              kind: 'burned',
+              pin: p.id + '.a',
+              title: '发光二极管过压烧毁',
+              reason: `${p.name} 实际电压 ${formatVoltage(v)} 远超额定电压 ${formatNum(ratedV)} V，已烧毁断路。`,
+              correction: '断开开关并串联足够阻值的限流电阻，或降低电源电压。',
+              preVoltage: v,
+            })
+            changed = true
+          }
+        } else if (p.kind === 'motor' || p.kind === 'buzzer') {
+          const ratedV = resolvedParams(p).ratedVoltage ?? 3
+          if (v > ratedV * 1.5 + 1e-6) {
+            tripped.set(p.id, {
+              kind: 'burned',
+              pin: p.id + '.a',
+              title: p.name + '过压烧毁',
+              reason: `${p.name} 实际电压 ${formatVoltage(v)} 远超额定电压 ${formatNum(ratedV)} V，已过载损坏并断路。`,
+              correction: '断开开关，降低电源电压或换用额定电压匹配的元器件。',
+              preVoltage: v,
+            })
+            changed = true
+          }
+        } else if (applianceSet.has(p.kind)) {
+          const ratedV = resolvedParams(p).ratedVoltage ?? 220
+          if (v > ratedV * 1.35 + 1e-6) {
+            tripped.set(p.id, {
+              kind: 'burned',
+              pin: p.id + '.a',
+              title: '用电器过压损坏',
+              reason: `${p.name} 实际电压 ${formatVoltage(v)} 超过额定电压 ${formatNum(ratedV)} V，内部保护断开或烧毁。`,
+              correction: '断开开关，将供电电压调至用电器额定电压范围内。',
+              preVoltage: v,
+            })
+            changed = true
+          }
+        }
+      }
+      if (!changed) {
+        break
+      }
     }
-    const node = (pin: string) => nodes.get(pin) ?? pin
-    const volts = new Map<string, number>()
-    const powered = currentDirections(
-      loadEdges.map((e) => ({ ...e, a: node(e.a), b: node(e.b) })),
-      node(pos),
-      node(neg),
-      volts
-    )
-    const edges = [...conductor, ...loadEdges]
-    const currents = currentDirections(
-      [...conductor, ...loadEdges.filter((e) => powered.has(e.key))],
-      pos,
-      neg
-    )
-    live = new Set(currents.keys())
+
+    const voltmeterIds = new Set(g.parts.filter((p) => p.kind === 'voltmeter').map((p) => p.id))
+    live = new Set([...currents.keys()].filter((k) => !voltmeterIds.has(k)))
     for (const p of loads.filter((p) => p.kind === 'rheostat')) {
       if ([':left', ':right', ':bar', ':end'].some((k) => live.has(p.id + k))) {
         live.add(p.id)
@@ -616,6 +876,272 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
     if (live.size) {
       live.add(s.id)
     }
+
+    for (const [id, entry] of tripped) {
+      hint(entry.kind === 'blown' ? 'overload:' + id : 'burnout:' + id, entry.pin, entry.title, entry.reason, entry.correction)
+    }
+
+    for (const [a, b] of g.wires) {
+      const key = pairKey(a, b)
+      const amps = pass2Currents.get(key)
+      if (amps !== undefined && Math.abs(amps) > 1e-9) {
+        wireCurrents.set(key, Math.abs(amps))
+      }
+    }
+
+    // 汇总各元件实测物理量与真实工作状态
+    for (const p of loads) {
+      const trip = tripped.get(p.id)
+      if (trip) {
+        const va = volts.get(node(p.id + '.a'))
+        const vb = volts.get(node(p.id + '.b'))
+        const openV = va !== undefined && vb !== undefined ? Math.abs(va - vb) : (trip.preVoltage ?? 0)
+        metrics.set(p.id, {
+          voltage: openV,
+          current: 0,
+          power: 0,
+          resistance: effectiveResistance(p),
+          brightness: 0,
+          overloaded: true,
+          overloadReason: trip.title,
+          operatingState: 'burned',
+          statusNote: trip.reason,
+        })
+        continue
+      }
+      if (!p.closed) {
+        metrics.set(p.id, {
+          voltage: 0,
+          current: 0,
+          power: 0,
+          resistance: effectiveResistance(p),
+          operatingState: 'off',
+        })
+        continue
+      }
+      if (p.kind === 'rheostat') {
+        const maxR = resolvedParams(p).maxResistance ?? 20
+        const frac = (p.setting ?? 50) / 100
+        const leftR = maxR * frac
+        const rightR = maxR * (1 - frac)
+        const va = volts.get(node(p.id + '.a'))
+        const vb = volts.get(node(p.id + '.b'))
+        const vc = volts.get(node(p.id + '.c'))
+        const iLeft =
+          leftR > 0
+            ? pass1Currents.get(p.id + ':left') ?? 0
+            : (p.setting ?? 50) === 0
+              ? (pass2Currents.get(p.id + ':end') ?? 0)
+              : 0
+        const iRight =
+          rightR > 0
+            ? pass1Currents.get(p.id + ':right') ?? 0
+            : (p.setting ?? 50) === 100
+              ? (pass2Currents.get(p.id + ':end') ?? 0)
+              : 0
+        const wiredA = degree.has(p.id + '.a')
+        const wiredB = degree.has(p.id + '.b')
+        const usedR = wiredA && !wiredB ? leftR : wiredB && !wiredA ? rightR : maxR
+        const activeV =
+          wiredA && !wiredB
+            ? va !== undefined && vc !== undefined
+              ? Math.abs(va - vc)
+              : 0
+            : wiredB && !wiredA
+              ? vb !== undefined && vc !== undefined
+                ? Math.abs(vc - vb)
+                : 0
+              : va !== undefined && vb !== undefined
+                ? Math.abs(va - vb)
+                : 0
+        const power = iLeft * iLeft * leftR + iRight * iRight * rightR
+        metrics.set(p.id, {
+          voltage: activeV,
+          current: Math.max(Math.abs(iLeft), Math.abs(iRight)),
+          power,
+          resistance: usedR,
+        })
+        continue
+      }
+      if (p.kind === 'diode' && diodeDirection === 1) {
+        const i = Math.abs(pass2Currents.get(p.id) ?? 0)
+        metrics.set(p.id, { voltage: 0, current: i, power: 0, resistance: 0 })
+        continue
+      }
+      const r = effectiveResistance(p) ?? 10
+      const va = volts.get(node(p.id + '.a'))
+      const vb = volts.get(node(p.id + '.b'))
+      const signedV = va !== undefined && vb !== undefined ? va - vb : 0
+      const v = Math.abs(signedV)
+      const signedI = signedV / r
+      const i = Math.abs(signedI)
+      const power = v * i
+      let brightness: number | undefined
+      let overloaded = false
+      let overloadReason: string | undefined
+      let operatingState: OperatingState | undefined
+      let statusNote: string | undefined
+
+      if (p.kind === 'lamp') {
+        const ratedV = resolvedParams(p).ratedVoltage ?? 3
+        if (!live.has(p.id)) {
+          operatingState = 'off'
+          brightness = 0
+        } else {
+          const ratio = v / ratedV
+          if (ratio < 0.28) {
+            operatingState = 'undervoltage'
+            brightness = 0
+            statusNote = `电压过低（实际 ${formatVoltage(v)} / 额定 ${formatNum(ratedV)} V），功率仅 ${formatPower(power)}，无法点亮`
+          } else if (ratio < 0.65) {
+            operatingState = 'dim'
+            brightness = 0.2 + ((ratio - 0.28) / 0.37) * 0.35
+            statusNote = `实际电压偏低（${formatVoltage(v)} / 额定 ${formatNum(ratedV)} V），发光偏暗`
+          } else if (ratio <= 1.25) {
+            operatingState = 'normal'
+            brightness = 0.55 + ((ratio - 0.65) / 0.6) * 0.55
+          } else {
+            operatingState = 'bright'
+            brightness = Math.min(1.5, 1.1 + ((ratio - 1.25) / 0.25) * 0.35)
+            overloaded = true
+            overloadReason = `实际电压 ${formatVoltage(v)} 超过额定 ${formatNum(ratedV)} V`
+            statusNote = `${overloadReason}，灯泡过亮且易烧毁`
+          }
+        }
+      } else if (p.kind === 'led') {
+        const ratedV = resolvedParams(p).ratedVoltage ?? 2
+        if (!live.has(p.id)) {
+          operatingState = 'off'
+        } else if (v / ratedV < 0.5) {
+          operatingState = 'undervoltage'
+          statusNote = `实际电压 ${formatVoltage(v)} 远低于额定 ${formatNum(ratedV)} V，无法点亮`
+        } else if (v / ratedV > 1.25) {
+          operatingState = 'bright'
+          overloaded = true
+          overloadReason = `实际电压 ${formatVoltage(v)} 超过额定 ${formatNum(ratedV)} V`
+          statusNote = `${overloadReason}，建议串联限流电阻`
+        } else {
+          operatingState = 'normal'
+        }
+      } else if (p.kind === 'motor' || p.kind === 'buzzer') {
+        const ratedV = resolvedParams(p).ratedVoltage ?? 3
+        if (!live.has(p.id)) {
+          operatingState = 'off'
+        } else if (v / ratedV < 0.28) {
+          operatingState = 'undervoltage'
+          statusNote = `实际电压 ${formatVoltage(v)} 远低于额定 ${formatNum(ratedV)} V，无法正常${p.kind === 'motor' ? '转动' : '发声'}`
+        } else if (v / ratedV > 1.25) {
+          operatingState = 'bright'
+          overloaded = true
+          overloadReason = `实际电压 ${formatVoltage(v)} 超过额定 ${formatNum(ratedV)} V`
+          statusNote = `${overloadReason}，处于过压运行状态`
+        } else {
+          operatingState = 'normal'
+        }
+      } else if (applianceSet.has(p.kind)) {
+        const ratedV = resolvedParams(p).ratedVoltage ?? 220
+        if (!live.has(p.id)) {
+          operatingState = 'off'
+        } else if (v / ratedV < 0.5) {
+          operatingState = 'undervoltage'
+          statusNote = `实际电压 ${formatVoltage(v)} 远低于额定 ${formatNum(ratedV)} V，无法正常工作`
+        } else {
+          operatingState = 'normal'
+        }
+      }
+
+      metrics.set(p.id, {
+        voltage: v,
+        signedVoltage: signedV,
+        current: i,
+        signedCurrent: signedI,
+        power,
+        resistance: r,
+        ...(operatingState ? { operatingState } : {}),
+        ...(statusNote ? { statusNote } : {}),
+        ...(brightness !== undefined ? { brightness } : {}),
+        ...(overloaded ? { overloaded: true, overloadReason } : {}),
+      })
+    }
+
+    for (const box of g.parts.filter((p) => p.kind === 'resistanceBox' && p.setting === 0)) {
+      metrics.set(box.id, {
+        voltage: 0,
+        current: box.closed ? Math.abs(pass2Currents.get(box.id) ?? 0) : 0,
+        power: 0,
+        resistance: 0,
+      })
+    }
+
+    for (const cap of g.parts.filter((p) => p.kind === 'capacitor')) {
+      const va = volts.get(node(cap.id + '.a'))
+      const vb = volts.get(node(cap.id + '.b'))
+      if (va !== undefined && vb !== undefined) {
+        const v = Math.abs(va - vb)
+        const c = resolvedParams(cap).capacitance ?? 100
+        metrics.set(cap.id, { voltage: v, current: 0, power: 0, charge: v * c })
+      }
+    }
+
+    for (const fuse of g.parts.filter((p) => p.kind === 'fuse')) {
+      const trip = tripped.get(fuse.id)
+      const maxI = resolvedParams(fuse).maxCurrent ?? 1
+      if (trip) {
+        metrics.set(fuse.id, {
+          current: 0,
+          voltage: 0,
+          power: 0,
+          overloaded: true,
+          overloadReason: `已过流熔断（原电流 ${formatCurrent(trip.preCurrent ?? 0)} > ${formatNum(maxI)} A）`,
+          operatingState: 'blown',
+          statusNote: trip.reason,
+        })
+      } else {
+        const i = fuse.closed ? Math.abs(pass2Currents.get(fuse.id) ?? 0) : 0
+        metrics.set(fuse.id, {
+          current: i,
+          voltage: 0,
+          power: 0,
+          operatingState: fuse.closed ? 'normal' : 'off',
+        })
+      }
+    }
+
+    if (s.kind === 'cell') {
+      const internalCurrent = supplyInternalR > 0 ? Math.abs(pass1Currents.get(internalKey) ?? 0) : 0
+      const wireSum = g.wires.reduce((sum, [a, b]) => {
+        if (a !== pos && b !== pos) {
+          return sum
+        }
+        const c = pass2Currents.get(pairKey(a, b)) ?? 0
+        return sum + (a === pos ? c : -c)
+      }, 0)
+      const totalCurrent = supplyInternalR > 0 ? internalCurrent : Math.abs(wireSum)
+      const vPos = volts.get(node(pos)) ?? supplyVoltage
+      const vNeg = volts.get(node(neg)) ?? 0
+      const terminalV = Math.abs(vPos - vNeg)
+      metrics.set(s.id, {
+        voltage: terminalV,
+        current: totalCurrent,
+        power: terminalV * totalCurrent,
+        resistance: supplyInternalR,
+      })
+    } else {
+      const wireSum = g.wires.reduce((sum, [a, b]) => {
+        if (a !== pos && b !== pos) {
+          return sum
+        }
+        const c = pass2Currents.get(pairKey(a, b)) ?? 0
+        return sum + (a === pos ? c : -c)
+      }, 0)
+      const totalCurrent = Math.abs(wireSum)
+      metrics.set(s.id, {
+        voltage: supplyVoltage,
+        current: totalCurrent,
+        power: supplyVoltage * totalCurrent,
+      })
+    }
+
     if (s.kind === 'cell') {
       for (const { a, b, parents } of bypassedPairs) {
         let pin = b
@@ -691,8 +1217,8 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
             ...g.wires
               .filter(([a, b]) => currents.has(pairKey(a, b)))
               .map(([a, b]) => ({ a, b })),
-            ...conductor.filter((e) => currents.has(e.key)),
-            ...loadEdges.filter((e) => currents.has(e.key)),
+            ...activeConductor.filter((e) => currents.has(e.key)),
+            ...solveEdges.filter((e) => currents.has(e.key)),
           ])
           for (const pin of walk(pos, liveAdj).keys()) {
             if (!forbiddenPins.has(pin) && !visitedProbe.has(pin)) {
@@ -717,12 +1243,12 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
           addStep(a, b, key, 1)
           addStep(b, a, key, -1)
         }
-        for (const e of conductor) {
+        for (const e of activeConductor) {
           addStep(e.a, e.b)
           addStep(e.b, e.a)
         }
         for (const p of loads) {
-          if (!p.closed || live.has(p.id) || (diode === p && diodeDirection !== 1)) {
+          if (!p.closed || tripped.has(p.id) || live.has(p.id) || (diode === p && diodeDirection !== 1)) {
             continue
           }
           if (p.kind === 'rheostat') {
@@ -773,12 +1299,15 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
           }
           const count = degree.get(pin) ?? 0
           const isOpenPart =
-            !part.closed && ['switch', 'lamp', 'fuse'].includes(part.kind)
+            (!part.closed && ['switch', 'lamp', 'fuse'].includes(part.kind)) ||
+            tripped.has(part.id)
           const isBlockedComponent =
-            (part.kind === 'voltmeter' && hasSeriesMeterFinding(part.id)) ||
+            (part.kind === 'voltmeter' && hasSeriesMeterFinding(part.id) && !currents.has(part.id)) ||
             part.kind === 'capacitor' ||
             (isDiode(part.kind) && diodeDirection === -1) ||
-            (part.kind === 'changeover' && pin === part.id + '.a' && !degree.has(part.id + (part.closed ? '.b' : '.c')))
+            (part.kind === 'changeover' &&
+              pin === part.id + '.a' &&
+              !degree.has(part.id + (part.closed ? '.b' : '.c')))
           const isLoose =
             (count === 0 && part.kind !== 'rheostat') ||
             (part.kind === 'junction' && count === 1)
@@ -789,7 +1318,9 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
       }
     }
     const possible = adjacency([
-      ...edges,
+      ...conductor,
+      ...loadEdges,
+      ...meterEdges,
       ...switches
         .filter((p) => !p.closed)
         .map((p) => ({ a: p.id + '.a', b: p.id + '.b', key: p.id, weight: 1000 })),
@@ -838,6 +1369,105 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
             meter.id,
             Math.abs(difference) < 1e-7 ? '无电压' : difference > 0 ? '有电压' : '反向偏转'
           )
+        }
+
+        const meterParams = resolvedParams(meter)
+        if (meter.kind === 'ammeter') {
+          const rA = meterParams.internalResistance ?? 0
+          const signedI =
+            rA > 0 ? (pass1Currents.get(meter.id) ?? 0) : (pass2Currents.get(meter.id) ?? 0)
+          const absI = Math.abs(signedI)
+          const range = meterParams.range ?? 'auto'
+          const overloaded = range !== 'auto' && absI > Number(range) + 1e-6
+          const denom = range === 'auto' ? (absI > 0.6 ? 3 : 0.6) : Number(range)
+          const fraction = overloaded
+            ? signedI >= 0
+              ? 1.15
+              : -1.15
+            : Math.max(-1.15, Math.min(1.15, signedI / denom))
+          const display = overloaded
+            ? `超量程 (${formatCurrent(signedI)})`
+            : signedI < -1e-6
+              ? `反向 ${formatCurrent(absI)}`
+              : formatCurrent(signedI)
+          metrics.set(meter.id, {
+            current: absI,
+            signedCurrent: signedI,
+            voltage: absI * rA,
+            resistance: rA,
+            overloaded,
+            ...(overloaded ? { overloadReason: `超出 0–${range} A 量程` } : {}),
+            meterDisplay: display,
+            meterFraction: fraction,
+          })
+          if (overloaded) {
+            hint(
+              'overrange:' + meter.id,
+              a,
+              '电流表超量程',
+              `${meter.name} 实测电流 ${formatCurrent(absI)}，超过当前所选 0–${range} A 量程。`,
+              '断开开关换用更大量程，或增大回路电阻后重新测量。'
+            )
+          }
+        } else if (meter.kind === 'voltmeter') {
+          const rawDiff = va !== undefined && vb !== undefined ? va - vb : 0
+          const signedV = Math.abs(rawDiff) < 1e-7 ? 0 : rawDiff
+          const absV = Math.abs(signedV)
+          const rV = meterParams.internalResistance
+          const range = meterParams.range ?? 'auto'
+          const overloaded = range !== 'auto' && absV > Number(range) + 1e-6
+          const denom = range === 'auto' ? (absV > 3 ? 15 : 3) : Number(range)
+          const fraction = overloaded
+            ? signedV >= 0
+              ? 1.15
+              : -1.15
+            : Math.max(-1.15, Math.min(1.15, signedV / denom))
+          const display = overloaded
+            ? `超量程 (${formatVoltage(signedV)})`
+            : signedV < -1e-6
+              ? `反向 ${formatVoltage(absV)}`
+              : formatVoltage(signedV)
+          metrics.set(meter.id, {
+            voltage: absV,
+            signedVoltage: signedV,
+            current: rV && rV > 0 ? absV / rV : 0,
+            ...(rV && rV > 0 ? { resistance: rV } : {}),
+            overloaded,
+            ...(overloaded ? { overloadReason: `超出 0–${range} V 量程` } : {}),
+            meterDisplay: display,
+            meterFraction: fraction,
+          })
+          if (overloaded) {
+            hint(
+              'overrange:' + meter.id,
+              a,
+              '电压表超量程',
+              `${meter.name} 实测电压 ${formatVoltage(absV)}，超过当前所选 0–${range} V 量程。`,
+              '断开开关换用 0–15 V 量程或降低电源电压。'
+            )
+          }
+        } else {
+          const rG = effectiveResistance(meter) ?? 10
+          const maxMa = meterParams.maxCurrent ?? 3
+          const signedI = pass1Currents.get(meter.id) ?? 0
+          const absI = Math.abs(signedI)
+          const ma = signedI * 1000
+          const overloaded = Math.abs(ma) > maxMa + 1e-6
+          const display =
+            (signedI < -1e-6 ? '反向 ' : '') +
+            (Math.abs(ma) > 0 && Math.abs(ma) < 0.1
+              ? `${formatNum(Math.abs(ma) * 1000, 1)} μA`
+              : `${formatNum(Math.abs(ma), 2)} mA`)
+          metrics.set(meter.id, {
+            current: absI,
+            signedCurrent: signedI,
+            voltage: absI * rG,
+            resistance: rG,
+            overloaded,
+            ...(overloaded ? { overloadReason: `超过满偏电流 ${formatNum(maxMa)} mA` } : {}),
+            meterDisplay: display,
+            meterFraction: Math.max(-1.15, Math.min(1.15, ma / maxMa)),
+          })
         }
       }
       if (meters.get(meter.id) === '反向偏转' && meter.kind !== 'galvanometer') {
@@ -905,16 +1535,7 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
           '按当前掷位沿公共端追踪，没有经过负载的闭合回路。',
           '核对两个掷端对应的导线，再拨动开关观察。'
         )
-        return {
-          findings,
-          live,
-          directions,
-          shortDirections,
-          bypassWires,
-          blockedDirections,
-          blockedPins,
-          meters,
-        }
+        return emptyResult()
       }
       if (!open && diode && diodeDirection === -1) {
         hint(
@@ -924,28 +1545,10 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
           diode.id + ' 的阴极接在高电势侧，这条支路没有电流。',
           '若要让它正向导通，断开开关，对调二极管的两根引线。'
         )
-        return {
-          findings,
-          live,
-          directions,
-          shortDirections,
-          bypassWires,
-          blockedDirections,
-          blockedPins,
-          meters,
-        }
+        return emptyResult()
       }
       if (!open && g.parts.some((p) => p.kind === 'capacitor')) {
-        return {
-          findings,
-          live,
-          directions,
-          shortDirections,
-          bypassWires,
-          blockedDirections,
-          blockedPins,
-          meters,
-        }
+        return emptyResult()
       }
       hint(
         open ? 'open:' + open.id : 'no-loop',
@@ -973,14 +1576,5 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
       }
     }
   }
-  return {
-    findings,
-    live,
-    directions,
-    shortDirections,
-    bypassWires,
-    blockedDirections,
-    blockedPins,
-    meters,
-  }
+  return emptyResult()
 }

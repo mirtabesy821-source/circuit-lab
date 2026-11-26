@@ -411,3 +411,177 @@
   padding: 4px 0 0;
   cursor: pointer;
 }
+.dock {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.inspector {
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  font-size: 13px;
+}
+.inspectorHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+  padding-bottom: 8px;
+}
+.partTabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+.partTab,
+.inspectorActions button,
+.inspectorBody button {
+  font: inherit;
+  font-size: 12px;
+  color: var(--dsw-alias-label-primary);
+  background: transparent;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 7px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.partTab {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.partTab small {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+}
+.partTab[aria-selected='true'],
+.inspectorBody button[aria-pressed='true'] {
+  border-color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-brand-text);
+  font-weight: 600;
+}
+.inspectorActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.inspectorActions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.inspectorClose {
+  font-size: 15px;
+  line-height: 1.2;
+  padding-inline: 7px;
+}
+.inspectorBody {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.paramGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px 14px;
+}
+.paramField {
+  display: grid;
+  gap: 5px;
+  align-content: start;
+  min-width: 0;
+}
+.paramLabel {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+.paramLabel strong {
+  color: var(--dsw-alias-label-primary);
+}
+.paramInputRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.paramInputRow input[type='number'],
+.paramInputRow input[type='text'] {
+  font: inherit;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  padding: 4px 7px;
+  min-width: 0;
+}
+.paramInputRow input[type='number'] {
+  width: 82px;
+}
+.paramInputRow input[type='text'] {
+  width: 120px;
+}
+.paramInputRow input[type='range'] {
+  flex: 1;
+  min-width: 96px;
+  accent-color: var(--dsw-alias-brand-primary);
+}
+.paramUnit {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+.segmented,
+.presetRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.presetRow button {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+.telemetryBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--dsw-alias-border-l1);
+  font-size: 12px;
+}
+.telemetryItem {
+  color: var(--dsw-alias-label-secondary);
+}
+.specRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.telemetryNote {
+  color: var(--blocked-color);
+  font-weight: 600;
+}
+.telemetryWarn {
+  color: var(--short-color);
+  font-weight: 600;
+}
+.valueBadge {
+  text-anchor: middle;
+  font: 600 10.5px sans-serif;
+  fill: var(--dsw-alias-brand-text);
+  stroke: var(--dsw-alias-bg-base);
+  stroke-width: 3px;
+  paint-order: stroke;
+  pointer-events: none;
+}
+.valueBadge[data-overloaded='true'] {
+  fill: var(--short-color);
+}

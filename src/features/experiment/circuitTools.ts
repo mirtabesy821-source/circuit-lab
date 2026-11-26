@@ -22,6 +22,7 @@ import {
   templateWorkspace,
 } from './editorGraph.js'
 import { inspectCircuit } from './inspectCircuit.js'
+import { sanitizePartParams, type PartParams } from './partParams.js'
 import { compactCircuitLayout, layoutTextbookCircuit } from './textbookLayout.js'
 import { routeCircuit } from './wireRoute.js'
 
@@ -97,6 +98,11 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
                   description: '滑动变阻器接法：left_fixed(默认，接 a 与滑片 d)、right_fixed(接滑片 c 与 b) 或 full_wire(接 a 与 b)',
                 },
                 reversedPolarity: { type: 'boolean', description: '是否故意反接电表或二极管极性以演示故障' },
+                params: {
+                  type: 'object',
+                  description:
+                    '可选元件真实参数，如电阻 { resistance: 20 }、灯泡 { resistance: 10, ratedVoltage: 6 }、滑动变阻器 { maxResistance: 50 }、电表 { range: "0.6", internalResistance: 0.5 }',
+                },
               },
               required: ['kind', 'id'],
             },
@@ -119,6 +125,10 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
                 description: '电源正极朝向，默认 left（左正右负，电流由左母线向上、经支路向右）',
               },
               reversedPolarity: { type: 'boolean' },
+              params: {
+                type: 'object',
+                description: '可选元件参数，如电源 { voltage: 6, internalResistance: 1 } 或熔断器 { maxCurrent: 2 }',
+              },
             },
             required: ['kind', 'id'],
           },
@@ -131,6 +141,7 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
             id: { type: 'string' },
             kind: { type: 'string', enum: ['ammeter', 'galvanometer'] },
             reversedPolarity: { type: 'boolean' },
+            params: { type: 'object', description: '可选电流表参数，如 { range: "0.6", internalResistance: 0.5 }' },
           },
           required: ['side', 'id'],
         },
@@ -145,6 +156,7 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
                 description: '单个元件 id、同支路连续元件 id 数组（如 ["A","R"]），或 "parallel"/"supply"',
               },
               reversedPolarity: { type: 'boolean' },
+              params: { type: 'object', description: '可选电压表参数，如 { range: "3", internalResistance: 3000 }' },
             },
             required: ['id', 'across'],
           },
@@ -181,10 +193,11 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
             properties: {
               op: {
                 type: 'string',
-                enum: ['add', 'remove', 'connect', 'disconnect', 'move', 'set', 'adjust'],
+                enum: ['add', 'remove', 'connect', 'disconnect', 'move', 'set', 'adjust', 'configure'],
               },
               kind: { type: 'string' },
               id: { type: 'string' },
+              name: { type: 'string' },
               x: { type: 'number' },
               y: { type: 'number' },
               rotation: { type: 'number' },
@@ -193,6 +206,7 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
               to: { type: 'string' },
               closed: { type: 'boolean' },
               value: { type: 'number' },
+              params: { type: 'object' },
             },
             required: ['op'],
           },
@@ -225,6 +239,7 @@ type ComposeItem = {
   rheostatMode?: 'left_fixed' | 'right_fixed' | 'full_wire'
   plusSide?: 'left' | 'right'
   reversedPolarity?: boolean
+  params?: PartParams
 }
 
 type ComposeRailMeter = {
@@ -232,12 +247,14 @@ type ComposeRailMeter = {
   id: string
   kind: 'ammeter' | 'galvanometer'
   reversedPolarity?: boolean
+  params?: PartParams
 }
 
 type ComposeVoltmeter = {
   id: string
   across: string | string[]
   reversedPolarity?: boolean
+  params?: PartParams
 }
 
 type ComposeLabel = {
@@ -290,6 +307,7 @@ function parseComposeItem(raw: unknown, allowSupplyProps: boolean): ComposeItem 
   if (plusSide !== undefined && (!allowSupplyProps || (plusSide !== 'left' && plusSide !== 'right'))) {
     throw new Error(`元件 ${raw.id} 的 plusSide 无效`)
   }
+  const params = sanitizePartParams(kind, raw.params)
   return {
     kind,
     id: raw.id,
@@ -299,6 +317,7 @@ function parseComposeItem(raw: unknown, allowSupplyProps: boolean): ComposeItem 
     rheostatMode,
     plusSide,
     reversedPolarity: Boolean(raw.reversedPolarity),
+    ...(params ? { params } : {}),
   }
 }
 
@@ -338,6 +357,9 @@ export function composeCircuit(raw: unknown): CircuitGraph {
       id: raw.railMeter.id,
       kind: meterKind,
       reversedPolarity: Boolean(raw.railMeter.reversedPolarity),
+      ...(sanitizePartParams(meterKind, raw.railMeter.params)
+        ? { params: sanitizePartParams(meterKind, raw.railMeter.params) }
+        : {}),
     }
   }
 
@@ -350,11 +372,13 @@ export function composeCircuit(raw: unknown): CircuitGraph {
       if (!isRecord(v) || !validId(v.id)) {
         throw new Error('电压表项缺少合法 id')
       }
+      const vParams = sanitizePartParams('voltmeter', v.params)
       if (typeof v.across === 'string' && v.across.trim()) {
         voltmeters.push({
           id: v.id,
           across: v.across.trim(),
           reversedPolarity: Boolean(v.reversedPolarity),
+          ...(vParams ? { params: vParams } : {}),
         })
       } else if (
         Array.isArray(v.across) &&
@@ -365,6 +389,7 @@ export function composeCircuit(raw: unknown): CircuitGraph {
           id: v.id,
           across: v.across.map((id) => id.trim()),
           reversedPolarity: Boolean(v.reversedPolarity),
+          ...(vParams ? { params: vParams } : {}),
         })
       } else {
         throw new Error(`电压表 ${v.id} 的 across 参数无效`)
@@ -398,14 +423,25 @@ export function composeCircuit(raw: unknown): CircuitGraph {
   const plusSide: 'left' | 'right' = supplyItem.plusSide === 'right' ? 'right' : 'left'
 
   const effectiveBranches: ComposeItem[][] = branches.map((row) => [...row])
-  const shuntVoltmeters: { id: string; spanIds: string[]; rowIdx: number; reversedPolarity: boolean }[] = []
+  const shuntVoltmeters: {
+    id: string
+    spanIds: string[]
+    rowIdx: number
+    reversedPolarity: boolean
+    params?: PartParams
+  }[] = []
 
   // Resolve parallel-wide voltmeters as top rows, and span voltmeters anchored on specific rows.
   const pendingShunts: ComposeVoltmeter[] = []
   for (const v of voltmeters) {
     if (v.across === 'parallel' || v.across === 'supply') {
       effectiveBranches.unshift([
-        { kind: 'voltmeter', id: v.id, reversedPolarity: v.reversedPolarity },
+        {
+          kind: 'voltmeter',
+          id: v.id,
+          reversedPolarity: v.reversedPolarity,
+          ...(v.params ? { params: v.params } : {}),
+        },
       ])
     } else {
       pendingShunts.push(v)
@@ -438,6 +474,7 @@ export function composeCircuit(raw: unknown): CircuitGraph {
       spanIds,
       rowIdx,
       reversedPolarity: Boolean(v.reversedPolarity),
+      ...(v.params ? { params: v.params } : {}),
     })
   }
 
@@ -511,6 +548,7 @@ export function composeCircuit(raw: unknown): CircuitGraph {
           ...newPiece(railMeter.kind, railMeter.id, { x: sideX, y: midY }),
           rotation: 270,
           ...(flipped ? { flipped: true } : {}),
+          ...(railMeter.params ? { params: railMeter.params } : {}),
         }
         parts.push(meterPiece)
         placed[meterPiece.id] = meterPiece
@@ -553,6 +591,7 @@ export function composeCircuit(raw: unknown): CircuitGraph {
         ...(item.name ? { name: item.name } : {}),
         closed: item.closed ?? item.kind !== 'switch',
         ...(item.setting !== undefined ? { setting: item.setting } : {}),
+        ...(item.params ? { params: item.params } : {}),
         ...(flipped ? { flipped: true } : {}),
       }
       parts.push(piece)
@@ -629,6 +668,7 @@ export function composeCircuit(raw: unknown): CircuitGraph {
     const vPiece: Piece = {
       ...newPiece('voltmeter', shunt.id, { x: xV, y: yV }),
       ...(vFlipped ? { flipped: true } : {}),
+      ...(shunt.params ? { params: shunt.params } : {}),
     }
     parts.push(vPiece)
     placed[vPiece.id] = vPiece
@@ -747,6 +787,20 @@ export function inspectWorkspaceForTool(workspace: Workspace) {
     whenAllSwitchesClosed: {
       liveParts: [...closed.live],
       meters: Object.fromEntries(closed.meters),
+      readings: Object.fromEntries(
+        Array.from(closed.metrics, ([id, m]) => [
+          id,
+          {
+            ...(m.meterDisplay ? { display: m.meterDisplay } : {}),
+            ...(m.voltage !== undefined ? { voltage: Math.round(m.voltage * 1000) / 1000 } : {}),
+            ...(m.current !== undefined ? { current: Math.round(m.current * 10000) / 10000 } : {}),
+            ...(m.power !== undefined ? { power: Math.round(m.power * 1000) / 1000 } : {}),
+            ...(m.operatingState ? { operatingState: m.operatingState } : {}),
+            ...(m.statusNote ? { statusNote: m.statusNote } : {}),
+            ...(m.overloaded ? { overloaded: true } : {}),
+          },
+        ]).filter(([, v]) => Object.keys(v).length > 0)
+      ),
       findings: closed.findings.map((f) => ({ id: f.id, title: f.title, pin: f.pin })),
     },
     layoutQuality: {

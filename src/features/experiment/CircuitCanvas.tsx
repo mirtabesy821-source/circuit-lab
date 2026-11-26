@@ -4,7 +4,8 @@ import { getDraft, setDraftText } from '../../services/chat/drafts.js'
 import { showToast } from '../../components/base/toastState.js'
 import { CircuitSymbol } from './CircuitSymbols.js'
 import { VIEW_WIDTH, VIEW_GAP, type Point } from './board.js'
-import { adjustmentFor } from './teachingParts.js'
+import { PartInspector } from './PartInspector.js'
+import { hasCustomParams, partSummaryTag } from './partParams.js'
 import {
   applyEdits,
   editGraph,
@@ -59,6 +60,7 @@ function currentLabelPoint(arrow: Point & { angle: number }, width: number, heig
 }
 function partState(p: Piece, result: ReturnType<typeof inspectCircuit>) {
   const active = result.live.has(p.id)
+  const os = result.metrics.get(p.id)?.operatingState
   if (p.kind === 'switch') {
     return p.closed ? '闭合' : '断开'
   }
@@ -72,26 +74,38 @@ function partState(p: Piece, result: ReturnType<typeof inspectCircuit>) {
     case 'ammeter':
     case 'voltmeter':
     case 'galvanometer':
-      return result.meters.get(p.id) ?? '待测'
+      return result.metrics.get(p.id)?.meterDisplay ?? result.meters.get(p.id) ?? '待测'
     case 'fuse':
-      return p.closed ? '完好' : '已熔断'
+      return os === 'blown' ? '过流熔断' : p.closed ? '完好' : '已熔断'
     case 'capacitor':
       return '直流稳态隔断'
     case 'motor':
-      return active ? '转动' : '停转'
+      return os === 'burned' ? '已烧毁' : os === 'undervoltage' ? '电压不足' : active ? '转动' : '停转'
     case 'led':
-      return active ? '发光' : '熄灭'
+      return os === 'burned' ? '已烧毁' : os === 'undervoltage' ? '不亮(欠压)' : active ? '发光' : '熄灭'
     case 'buzzer':
-      return active ? '鸣响' : '静音'
+      return os === 'burned' ? '已烧毁' : os === 'undervoltage' ? '电压不足' : active ? '鸣响' : '静音'
     case 'lamp':
-      return !p.closed ? '已取下' : active ? '亮' : '灭'
+      return !p.closed
+        ? '已取下'
+        : os === 'burned'
+          ? '已烧毁'
+          : os === 'undervoltage'
+            ? '不亮(欠压)'
+            : os === 'dim'
+              ? '微亮'
+              : os === 'bright'
+                ? '过亮'
+                : active
+                  ? '亮'
+                  : '灭'
     case 'ac':
     case 'cell':
     case 'earth':
     case 'junction':
       return ''
     default:
-      return active ? '通电' : '未通电'
+      return os === 'burned' ? '过压损坏' : os === 'undervoltage' ? '电压不足' : active ? '通电' : '未通电'
   }
 }
 function Circuit({
@@ -129,6 +143,7 @@ function Circuit({
   const [feedback, setFeedback] = useState('')
   const [drop, setDrop] = useState(false)
   const [hiddenFault, setHiddenFault] = useState<string>()
+  const [inspectorOpen, setInspectorOpen] = useState(false)
   const noteId = useId()
   const activeMarker = useRef<SVGGElement>(null)
   const sceneRef = useRef<SVGSVGElement>(null)
@@ -308,9 +323,9 @@ function Circuit({
     }
     setFeedback('')
   }
-  function change(edits: Edit[]) {
+  function change(edits: Edit[], record = true) {
     try {
-      commit(applyEdits(graph, edits))
+      commit(applyEdits(graph, edits), record)
     } catch (e) {
       setFeedback(e instanceof Error ? e.message : String(e))
     }
@@ -389,15 +404,17 @@ function Circuit({
     select({ type: 'part', id: p.id })
     if (['switch', 'lamp', 'changeover', 'fuse'].includes(p.kind)) {
       change([{ op: 'set', id: p.id, closed: !p.closed }])
+    } else if (p.kind !== 'junction') {
+      setInspectorOpen(true)
     }
   }
   const degree = new Map<string, number>()
   for (const pin of graph.wires.flat()) {
     degree.set(pin, (degree.get(pin) ?? 0) + 1)
   }
+  const configurableParts = graph.parts.filter((p) => p.kind !== 'junction')
   const selectedPart =
     selected?.type === 'part' ? graph.parts.find((p) => p.id === selected.id) : undefined
-  const control = selectedPart && adjustmentFor(selectedPart.kind)
   const stamp = (id: string, drawing: Drawing) => {
     updatePresentation({ markerView: drawing })
     setHiddenFault(undefined)
@@ -411,7 +428,11 @@ function Circuit({
       data-empty={initialDrawing}
       data-editing={workspace.active === index}
       onKeyDown={(e) => {
-        if (e.target instanceof HTMLInputElement) {
+        if (
+          e.target instanceof HTMLInputElement ||
+          e.target instanceof HTMLSelectElement ||
+          e.target instanceof HTMLTextAreaElement
+        ) {
           return
         }
         if (e.key === 'Escape') {
@@ -432,6 +453,25 @@ function Circuit({
               {workspace.active === index ? '当前编辑' : '编辑此图'}
             </button>
           )}
+          <button
+            disabled={!configurableParts.length}
+            aria-pressed={inspectorOpen && Boolean(selectedPart && selectedPart.kind !== 'junction')}
+            onClick={() => {
+              if (inspectorOpen && selectedPart && selectedPart.kind !== 'junction') {
+                setInspectorOpen(false)
+                return
+              }
+              if (!selectedPart || selectedPart.kind === 'junction') {
+                const first = configurableParts[0]
+                if (first) {
+                  select({ type: 'part', id: first.id })
+                }
+              }
+              setInspectorOpen(true)
+            }}
+          >
+            参数设置
+          </button>
           <button disabled={!selected} onClick={remove}>
             删除所选
           </button>
@@ -481,8 +521,9 @@ function Circuit({
                   ...graph,
                   parts: graph.parts.map((p) => {
                     const orig = initial.current.parts.find((o) => o.id === p.id)
-                    return {
+                    const next: Piece = {
                       ...p,
+                      name: orig?.name ?? p.name,
                       x: orig?.x ?? p.x,
                       y: orig?.y ?? p.y,
                       rotation: orig ? orig.rotation : p.rotation,
@@ -490,6 +531,12 @@ function Circuit({
                       closed: orig?.closed ?? p.kind !== 'switch',
                       setting: orig?.setting,
                     }
+                    if (orig?.params) {
+                      next.params = orig.params
+                    } else {
+                      delete next.params
+                    }
+                    return next
                   }),
                   checked: false,
                   focus: undefined,
@@ -718,6 +765,15 @@ function Circuit({
                           d={physical ? path : route.visible}
                           className={ui.flowStream}
                           data-reverse={direction < 0 || undefined}
+                          style={(() => {
+                            const wireAmps =
+                              flowKind === 'live' ? inspection.wireCurrents.get(key) : undefined
+                            if (wireAmps === undefined || wireAmps <= 0) {
+                              return undefined
+                            }
+                            const secs = Math.max(0.38, Math.min(1.65, 0.85 * (0.3 / wireAmps)))
+                            return { animationDuration: secs.toFixed(2) + 's' }
+                          })()}
                         />
                       )}
                       {arrow && direction && (
@@ -743,7 +799,15 @@ function Circuit({
                 {parts.map((p) => {
                   const junction = p.kind === 'junction',
                     active = live.has(p.id),
-                    state = partState(p, inspection)
+                    state = partState(p, inspection),
+                    partMetric = !inspection.schematic.has(p.id)
+                      ? inspection.metrics.get(p.id)
+                      : undefined,
+                    visualActive =
+                      active &&
+                      partMetric?.operatingState !== 'undervoltage' &&
+                      partMetric?.operatingState !== 'burned' &&
+                      partMetric?.operatingState !== 'blown'
                   const chosen = selected?.type === 'part' && selected.id === p.id
                   const name = [p.name.includes(p.id) ? p.name : p.name + ' ' + p.id, state]
                     .filter(Boolean)
@@ -760,6 +824,42 @@ function Circuit({
                     p.kind === 'rheostat' &&
                     connectedPins[0] !== connectedPins[1] &&
                     connectedPins[2] !== connectedPins[3]
+                  const isMeter = ['voltmeter', 'ammeter', 'galvanometer'].includes(p.kind)
+                  const physical = drawing === 'physical'
+                  const badgeText =
+                    p.kind === 'junction'
+                      ? undefined
+                      : physical && isMeter && partMetric?.meterDisplay
+                        ? undefined
+                        : !physical && partMetric?.meterDisplay
+                          ? partMetric.meterDisplay
+                          : p.kind !== 'resistanceBox' && (hasCustomParams(p) || inspectorOpen)
+                            ? partSummaryTag(p)
+                            : undefined
+                  const badgeOffset = (() => {
+                    if (p.rotation === 270) {
+                      return { x: p.x < 100 ? 30 : -30, y: -22 }
+                    }
+                    if (p.kind === 'rheostat') {
+                      return { x: 0, y: -28 }
+                    }
+                    if (p.kind === 'voltmeter') {
+                      return { x: 0, y: 27 }
+                    }
+                    if (physical) {
+                      if (p.kind === 'cell' || p.kind === 'lamp') {
+                        return { x: 0, y: 23 }
+                      }
+                      if (p.kind === 'resistor' || p.kind === 'fuse') {
+                        return { x: 0, y: -15 }
+                      }
+                      if (p.kind === 'ac') {
+                        return { x: 0, y: -20 }
+                      }
+                      return { x: 0, y: 55 }
+                    }
+                    return { x: 0, y: -19 }
+                  })()
                   return (
                     <g
                       key={p.id}
@@ -792,7 +892,7 @@ function Circuit({
                           }
                           className={styles.part}
                           data-part={p.id}
-                          data-active={active}
+                          data-active={visualActive}
                           data-chosen={chosen}
                           onPointerDown={(e) => start(e, p)}
                           onPointerMove={(e) => move(e, false)}
@@ -860,11 +960,25 @@ function Circuit({
                               part={{ ...p, kind: p.kind, index: 0 }}
                               physical={drawing === 'physical'}
                               closed={p.closed}
-                              active={active}
+                              active={visualActive}
+                              brightness={partMetric?.brightness}
+                              overloaded={partMetric?.overloaded}
+                              operatingState={partMetric?.operatingState}
                               meterState={inspection.meters.get(p.id)}
+                              meterFraction={partMetric?.meterFraction}
                               connectedPins={connectedPins}
                             />
                           </g>
+                          {badgeText && (
+                            <text
+                              className={ui.valueBadge}
+                              data-overloaded={partMetric?.overloaded || undefined}
+                              x={badgeOffset.x}
+                              y={badgeOffset.y}
+                            >
+                              {badgeText}
+                            </text>
+                          )}
                           {caption && label && (
                             <text
                               className={styles.partLabel}
@@ -1060,75 +1174,50 @@ function Circuit({
           )}
         </div>
       </div>
-      <div className={ui.hint} role="status">
-        {selectedPart && control && (
-          <label key={selectedPart.id + '/' + selectedPart.setting}>
-            {selectedPart.id} · {control.name}{' '}
-            {control.choices ? (
-              <select
-                value={selectedPart.setting ?? control.initial}
-                onChange={(e) =>
-                  change([{ op: 'adjust', id: selectedPart.id, value: Number(e.target.value) }])
-                }
-              >
-                {control.choices.map((name, i) => (
-                  <option key={name} value={i}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                type="number"
-                min="0"
-                max={control.max}
-                step="1"
-                defaultValue={selectedPart.setting ?? control.initial}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.currentTarget.blur()
-                  }
-                }}
-                onBlur={(e) => {
-                  const input = e.currentTarget
-                  if (!input.value || !input.validity.valid) {
-                    input.value = String(selectedPart.setting ?? control.initial)
-                    setFeedback(`请输入 0 至 ${control.max} 的整数。`)
-                  } else if (input.valueAsNumber !== (selectedPart.setting ?? control.initial)) {
-                    change([{ op: 'adjust', id: selectedPart.id, value: input.valueAsNumber }])
-                  }
-                }}
-              />
-            )}{' '}
-            {control.unit}{' '}
-          </label>
+      <div className={ui.dock}>
+        {inspectorOpen && selectedPart && selectedPart.kind !== 'junction' && (
+          <PartInspector
+            parts={graph.parts}
+            selectedId={selectedPart.id}
+            inspection={inspection}
+            onSelect={(id) => select({ type: 'part', id })}
+            onChange={change}
+            onClose={() => setInspectorOpen(false)}
+          />
         )}
-        {graph.changes && (
-          <span className={ui.changeKey}>
-            紫色标出本次修改。
-            {removedItems &&
-              removedItems.length > 0 &&
-              '已移除 ' + removedItems.join('、') + '。'}{' '}
-          </span>
-        )}
-        {directions.size > 0 && <span>箭头表示电流方向。 </span>}
-        {view !== 'physical' && routes.some((r) => r.full !== r.visible) && (
-          <span>电路图跨线处留隙，两条导线各自通过。 </span>
-        )}
-        {schematicStudy && (
-          <span>
-            {[...inspection.schematic].join('、')} 所在回路仅检查接线，动态现象按题设分析。{' '}
-          </span>
-        )}
-        {graph.parts.some(
-          (p) => !inspection.schematic.has(p.id) && ['capacitor', 'inductor'].includes(p.kind)
-        ) && <span>按直流稳态判断：电容充电完毕，理想线圈忽略绕组电阻。 </span>}
-        {crowded && <span>此处接线空间不足，请拉开元件或接线点以看清走线。 </span>}
-        {feedback ||
-          (startPin
-            ? '已选 ' + startPin + '，请点另一个端子完成连线。'
-            : '点两个端子连线。选中导线后可删除，点击开关可通断。')}
-        {startPin && <button onClick={() => setStartPin(undefined)}>取消接线</button>}
+        <div className={ui.hint} role="status">
+          {graph.changes && (
+            <span className={ui.changeKey}>
+              紫色标出本次修改。
+              {removedItems &&
+                removedItems.length > 0 &&
+                '已移除 ' + removedItems.join('、') + '。'}{' '}
+            </span>
+          )}
+          {directions.size > 0 && <span>箭头表示电流方向。 </span>}
+          {view !== 'physical' && routes.some((r) => r.full !== r.visible) && (
+            <span>电路图跨线处留隙，两条导线各自通过。 </span>
+          )}
+          {schematicStudy && (
+            <span>
+              {[...inspection.schematic].join('、')} 所在回路仅检查接线，动态现象按题设分析。{' '}
+            </span>
+          )}
+          {graph.parts.some(
+            (p) => !inspection.schematic.has(p.id) && ['capacitor', 'inductor'].includes(p.kind)
+          ) && <span>按直流稳态判断：电容充电完毕，理想线圈忽略绕组电阻。 </span>}
+          {crowded && <span>此处接线空间不足，请拉开元件或接线点以看清走线。 </span>}
+          {feedback ||
+            (startPin
+              ? '已选 ' + startPin + '，请点另一个端子完成连线。'
+              : '点两个端子连线，点击元件可切换开关或设置参数，选中导线可删除。')}
+          {startPin && <button onClick={() => setStartPin(undefined)}>取消接线</button>}
+          {!inspectorOpen && selectedPart && selectedPart.kind !== 'junction' && (
+            <button type="button" onClick={() => setInspectorOpen(true)}>
+              设置 {selectedPart.id} 参数
+            </button>
+          )}
+        </div>
       </div>
     </section>
   )

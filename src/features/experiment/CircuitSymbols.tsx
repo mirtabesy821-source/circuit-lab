@@ -2,6 +2,7 @@ import type { Part } from './board.js'
 import { isTeachingPart, type TeachingKind } from './teachingParts.js'
 import { TeachingSymbol } from './TeachingSymbol.js'
 import type { ApplianceId } from './contract.js'
+import type { OperatingState } from './inspectCircuit.js'
 import styles from './CircuitCanvas.module.css'
 
 function Switch({ physical, closed }: { physical: boolean; closed: boolean }) {
@@ -85,13 +86,36 @@ function Lamp({
   physical,
   connected,
   active,
+  brightness = 1,
+  overloaded,
+  operatingState,
 }: {
   physical: boolean
   connected: boolean
   active: boolean
+  brightness?: number
+  overloaded?: boolean
+  operatingState?: OperatingState
 }) {
+  const burned = operatingState === 'burned'
+  const lit =
+    active &&
+    !burned &&
+    operatingState !== 'undervoltage' &&
+    brightness > 0
+  const dim = operatingState === 'dim'
   return (
     <>
+      {lit && (
+        <circle
+          cy={physical ? -19 : 0}
+          r={physical ? 17 + 4 * brightness : 18 + 4 * brightness}
+          fill={overloaded ? '#ff7a45' : '#ffcf4d'}
+          opacity={Math.min(0.48, 0.1 + 0.24 * brightness)}
+          stroke={overloaded ? '#d9480f' : 'none'}
+          strokeWidth={overloaded ? 1.5 : 0}
+        />
+      )}
       <path d={connected ? 'M-38 0 H-15' : 'M-38 0 H-31 M-21 0 H-15'} />
       <path d="M15 0 H38" />
       {physical ? (
@@ -99,14 +123,43 @@ function Lamp({
           <rect x="-19" y="-3" width="38" height="12" rx="3" fill="#bbbfc6" />
           <path
             d="M-8 0 V-5 C-8 -9 -14 -11 -14 -19 A14 14 0 1 1 14 -19 C14 -11 8 -9 8 -5 V0Z"
-            fill={active ? '#ffdc72' : '#e8edf0'}
+            fill={
+              burned
+                ? '#c7ccd2'
+                : lit
+                  ? overloaded
+                    ? '#ffb26b'
+                    : dim
+                      ? '#fff1ad'
+                      : '#ffdc72'
+                  : '#e8edf0'
+            }
           />
-          <path d="M-5 -3 L-7 -19 L-3 -15 L0 -19 L3 -15 L7 -19 L5 -3 M-8 -3 H8" />
+          {burned ? (
+            <>
+              <path d="M-5 -3 L-7 -19 L-3 -15 M3 -15 L7 -19 L5 -3 M-8 -3 H8" />
+              <path d="M-3 -22 L3 -16 M-3 -16 L3 -22" stroke="#c92a2a" strokeWidth="1.8" />
+            </>
+          ) : (
+            <path d="M-5 -3 L-7 -19 L-3 -15 L0 -19 L3 -15 L7 -19 L5 -3 M-8 -3 H8" />
+          )}
         </g>
       ) : (
         <>
-          <circle r="15" className={active ? styles.litLamp : styles.contacts} />
-          <path d="M-10.6 -10.6 L10.6 10.6 M-10.6 10.6 L10.6 -10.6" />
+          <circle
+            r="15"
+            className={lit ? styles.litLamp : styles.contacts}
+            fill={burned ? '#dde2e8' : undefined}
+            fillOpacity={lit ? Math.min(1, 0.35 + 0.55 * brightness) : undefined}
+          />
+          {burned ? (
+            <path
+              d="M-10.6 -10.6 L-3.5 -3.5 M3.5 3.5 L10.6 10.6 M-10.6 10.6 L-3.5 3.5 M3.5 -3.5 L10.6 -10.6"
+              stroke="#c92a2a"
+            />
+          ) : (
+            <path d="M-10.6 -10.6 L10.6 10.6 M-10.6 10.6 L10.6 -10.6" />
+          )}
         </>
       )}
     </>
@@ -191,15 +244,23 @@ export function CircuitSymbol({
   physical,
   closed,
   active,
+  brightness,
+  overloaded,
+  operatingState,
   connectedPins,
   meterState,
+  meterFraction,
 }: {
   part: Omit<Part, 'kind'> & { kind: Part['kind'] | TeachingKind; rotation?: 270; flipped?: boolean; setting?: number }
   physical: boolean
   closed: boolean
   active: boolean
+  brightness?: number
+  overloaded?: boolean
+  operatingState?: OperatingState
   connectedPins?: readonly boolean[]
   meterState?: string
+  meterFraction?: number
 }) {
   const { kind, name } = part
   if (isTeachingPart(kind)) {
@@ -213,7 +274,9 @@ export function CircuitSymbol({
         flipped={part.flipped}
         setting={part.setting}
         active={active}
+        operatingState={operatingState}
         meterState={meterState}
+        meterFraction={meterFraction}
       />
     )
   }
@@ -224,15 +287,26 @@ export function CircuitSymbol({
     return <Supply ac={kind === 'ac'} physical={physical} />
   }
   if (kind === 'lamp') {
-    return <Lamp physical={physical} connected={closed} active={active} />
+    return (
+      <Lamp
+        physical={physical}
+        connected={closed}
+        active={active}
+        brightness={brightness}
+        overloaded={overloaded}
+        operatingState={operatingState}
+      />
+    )
   }
+  const working =
+    active && operatingState !== 'undervoltage' && operatingState !== 'burned'
   if (physical) {
     const edge = { microwave: 29, fridge: 17, tv: 29, fan: 19, washer: 21 }[kind]
     return (
       <>
         <path d={`M-38 0 H${-edge} M${edge} 0 H38`} />
         <g stroke="#53616b" strokeWidth="1.5">
-          <Appliance kind={kind} active={active} />
+          <Appliance kind={kind} active={working} />
         </g>
       </>
     )

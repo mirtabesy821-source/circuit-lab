@@ -211,10 +211,29 @@ const decodeDrawingReply = (reply: AssistantMessage): DrawingResult => {
 }
 
 function describeDrawing(graph: CircuitGraph) {
-  const { findings, live, meters, schematic } = inspectCircuit(graph)
-  const lamps = graph.parts.filter(p => p.kind === 'lamp' && !schematic.has(p.id))
+  const { findings, live, meters, metrics, schematic } = inspectCircuit(graph)
+  const lamps = graph.parts.filter((p) => p.kind === 'lamp' && !schematic.has(p.id))
+  const lampLabel = (p: (typeof lamps)[number]) => {
+    if (!p.closed) {
+      return '已取下'
+    }
+    const os = metrics.get(p.id)?.operatingState
+    if (os === 'burned') {
+      return '已烧毁'
+    }
+    if (os === 'undervoltage') {
+      return '不亮（电压不足）'
+    }
+    if (os === 'dim') {
+      return '微亮'
+    }
+    if (os === 'bright') {
+      return '过亮'
+    }
+    return live.has(p.id) ? '亮' : '灭'
+  }
   const observations = [
-    ...lamps.map(p => p.id + (live.has(p.id) ? ' 亮' : p.closed ? ' 灭' : ' 已取下')),
+    ...lamps.map((p) => p.id + ' ' + lampLabel(p)),
     ...Array.from(meters, ([id, reading]) => id + ' ' + reading),
   ]
   const fault = findings.find(f => f.id === graph.focus) ?? findings[0]
