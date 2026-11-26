@@ -68,7 +68,7 @@ const FILE_RETRY_LIMIT = 2
 /** 退避基数，第 n 次重试等待 2^n 倍；连续失败达到上限就放弃，把原始报错展示出来 */
 const FILE_RETRY_BASE_DELAY = 1000
 /** 单次提问允许客户端工具往返的最大轮次，防止死循环 */
-const MAX_TOOL_ROUNDS = 4
+const MAX_TOOL_ROUNDS = 6
 
 /** 阅读链接始终开启，智能搜索开关控制是否另行声明搜索工具（含边想边搜）。 */
 const serverTools = (search: boolean): CreateMessageRequest['tools'] => {
@@ -1095,6 +1095,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
                       : '灭',
       }
     }),
+    graphCount: base?.graphs.length ?? 1,
+    activeIndex: base?.active ?? 0,
+    graphTitles: base ? base.graphs.map((g, idx) => `${idx}: ${g.title}`) : [],
     title: graph.title,
     parts: graph.parts,
     wires: graph.wires,
@@ -1141,12 +1144,12 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             content:
               prepared.question.content +
               (prepared.question.files.length > 0
-                ? '\n\n请结合本轮附件中的题目作答。题意清楚时，同一轮先调用绘图工具画出与题图一致的电路图并核对自检结果，再给出对这道题的文字分析；缺少决定接法的条件时，请说明要补充哪处。'
+                ? '\n\n请结合本轮附件中的题目作答。题意清楚时，同一轮先调用绘图工具画出与题图一致的电路图并核对自检结果，再给出对这道题的文字分析；如果题目包含多个电路图（如选择题 A/B/C/D 或判断题 4 幅图），请调用 compose_circuits 将题目中的全部电路图一次性画出（需要分析电流流向时将对应开关设为闭合），再逐图进行电路分析；缺少决定接法的条件时，请说明要补充哪处。'
                 : '') +
               '\n\n画布协议 editable-v1。' +
               (graph.parts.length === 0
-                ? '（当前为空白画布：需要绘图时请直接调用 open_experiment、compose_circuit 或 edit_circuit 工具；工具会自动返回物理自检与布线检查结果。）'
-                : '（若需修改当前电路或聚焦故障，可直接调用 edit_circuit、compose_circuit 或 explain_fault 工具。）') +
+                ? '（当前为空白画布：需要单图请用 open_experiment、compose_circuit 或 edit_circuit；一题含多幅电路图请用 compose_circuits 一次性绘制全部电路。）'
+                : '（若需修改当前电路或聚焦故障，可直接调用 edit_circuit、compose_circuit、compose_circuits 或 explain_fault 工具。）') +
               '以下是当前选中电路的数据快照：\n' +
               snapshot,
           },

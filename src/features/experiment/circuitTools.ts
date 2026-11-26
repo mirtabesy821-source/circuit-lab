@@ -10,6 +10,7 @@ import {
 import {
   applyEdits,
   editGraph,
+  emptyGraph,
   newPiece,
   pairKey,
   partNames,
@@ -75,11 +76,20 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
   {
     name: 'compose_circuit',
     description:
-      '按串并联拓扑声明并自动生成标准教材布局电路（无需手算坐标和接线点）。适合多元件串并联、带电表/滑动变阻器/电阻/二极管/传感器等单电源电路。',
+      '按串并联拓扑声明并自动生成标准教材布局电路（无需手算坐标和接线点）。适合单电源串并联、带电表/滑动变阻器/电阻/二极管/传感器等新图；支持传入 mode="append" 追加到多图或 graphIndex 替换指定序号的图。',
     input_schema: {
       type: 'object',
       properties: {
         title: { type: 'string', description: '电路名称，如“测量小灯泡的电功率”' },
+        mode: {
+          type: 'string',
+          enum: ['replace', 'append'],
+          description: '可选：replace（默认，重置为单图）或 append（追加一张新图到多图对照，最多 6 张）',
+        },
+        graphIndex: {
+          type: 'number',
+          description: '可选：当画布已有多个电路图时，指定要替换的电路序号（从 0 开始）',
+        },
         branches: {
           type: 'array',
           description: '从上到下排列的支路数组（单回路传 1 条支路；并联传多条支路）。每条支路为从左到右串联的元件列表',
@@ -179,13 +189,51 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
     },
   },
   {
+    name: 'compose_circuits',
+    description:
+      '一次性生成同一道题中的多个电路图（2 至 6 幅，如选择题四个选项 A/B/C/D 或判断题四幅图）。每幅图既可用 branches+trunk 声明拓扑，也可用 edits 自由搭线以还原题设中的短路、断路、电表反接等错误选项。分析各图电流时可将对应开关设为 closed: true。',
+    input_schema: {
+      type: 'object',
+      properties: {
+        circuits: {
+          type: 'array',
+          minItems: 2,
+          maxItems: 6,
+          description: '题目中的全部电路图列表（按题号或 A/B/C/D 顺序排列）',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string', description: '电路标题，如“选项 A · 串联电路”' },
+              branches: { type: 'array', description: '同 compose_circuit.branches' },
+              trunk: { type: 'array', description: '同 compose_circuit.trunk' },
+              railMeter: { type: 'object', description: '同 compose_circuit.railMeter' },
+              voltmeters: { type: 'array', description: '同 compose_circuit.voltmeters' },
+              currentLabels: { type: 'array', description: '同 compose_circuit.currentLabels' },
+              edits: {
+                type: 'array',
+                description: '可选：用 edit_circuit 相同的 add/connect 操作搭建特殊拓扑或故障电路',
+              },
+              rearrange: { type: 'boolean', description: '使用 edits 时是否自动规整布局，默认 true' },
+            },
+            required: ['title'],
+          },
+        },
+      },
+      required: ['circuits'],
+    },
+  },
+  {
     name: 'edit_circuit',
     description:
-      '对当前画布执行精确增删改、移动、翻转/竖放或改线操作。用于按学生要求修改现有电路，或搭建变压器/继电器/双控开关/桥式电路等特殊拓扑。',
+      '对当前画布（或指定 graphIndex 的电路图）执行精确增删改、移动、翻转/竖放或改线操作。用于按学生要求修改现有电路，或搭建变压器/继电器/双控开关/桥式电路等特殊拓扑。',
     input_schema: {
       type: 'object',
       properties: {
         title: { type: 'string', description: '可选更新电路标题' },
+        graphIndex: {
+          type: 'number',
+          description: '可选：多图工作区中要修改的电路序号（从 0 开始，默认当前选中图）',
+        },
         rearrange: { type: 'boolean', description: '是否尝试按教材规则重新规整位置' },
         edits: {
           type: 'array',
@@ -761,8 +809,27 @@ export function composeCircuit(raw: unknown): CircuitGraph {
   }
 }
 
-export function inspectWorkspaceForTool(workspace: Workspace) {
-  const graph = workspace.graphs[workspace.active]
+function buildGraphFromSpec(raw: unknown): CircuitGraph {
+  if (isRecord(raw) && Array.isArray(raw.edits)) {
+    if (typeof raw.title !== 'string' || !raw.title.trim() || raw.title.length > 60) {
+      throw new Error('每个电路需要 1–60 字的 title')
+    }
+    if (!raw.edits.length || raw.edits.length > 240) {
+      throw new Error('edits 必须为 1 至 240 条操作')
+    }
+    const base = { ...emptyGraph(), title: raw.title.trim() }
+    const changed = applyEdits(base, raw.edits as Edit[])
+    if (raw.rearrange === false) {
+      return { ...changed, changes: undefined }
+    }
+    const clean = { ...changed, changes: undefined }
+    const textbook = layoutTextbookCircuit(clean)
+    return textbook !== clean ? textbook : compactCircuitLayout(clean)
+  }
+  return composeCircuit(raw)
+}
+
+function inspectSingleGraphForTool(graph: CircuitGraph, index?: number) {
   const initial = inspectCircuit(graph)
   const closedGraph: CircuitGraph = {
     ...graph,
@@ -786,43 +853,66 @@ export function inspectWorkspaceForTool(workspace: Workspace) {
   )
   const needsReview = activeFindings.length > 0 || routed.crowded
   return {
-    title: graph.title,
-    partIds: graph.parts.filter((p) => p.kind !== 'junction').map((p) => p.id),
-    wires: graph.wires,
-    wireCount: graph.wires.length,
-    initialState: {
-      openSwitches: graph.parts.filter((p) => p.kind === 'switch' && !p.closed).map((p) => p.id),
-      liveParts: [...initial.live],
-      meters: Object.fromEntries(initial.meters),
-      findings: initial.findings.map((f) => ({ id: f.id, title: f.title, pin: f.pin })),
+    summary: {
+      ...(index !== undefined ? { index } : {}),
+      title: graph.title,
+      partIds: graph.parts.filter((p) => p.kind !== 'junction').map((p) => p.id),
+      wires: graph.wires,
+      wireCount: graph.wires.length,
+      initialState: {
+        openSwitches: graph.parts.filter((p) => p.kind === 'switch' && !p.closed).map((p) => p.id),
+        liveParts: [...initial.live],
+        meters: Object.fromEntries(initial.meters),
+        findings: initial.findings.map((f) => ({ id: f.id, title: f.title, pin: f.pin })),
+      },
+      whenAllSwitchesClosed: {
+        liveParts: [...closed.live],
+        meters: Object.fromEntries(closed.meters),
+        readings: Object.fromEntries(
+          Array.from(closed.metrics, ([id, m]) => [
+            id,
+            {
+              ...(m.meterDisplay ? { display: m.meterDisplay } : {}),
+              ...(m.voltage !== undefined ? { voltage: Math.round(m.voltage * 1000) / 1000 } : {}),
+              ...(m.current !== undefined ? { current: Math.round(m.current * 10000) / 10000 } : {}),
+              ...(m.power !== undefined ? { power: Math.round(m.power * 1000) / 1000 } : {}),
+              ...(m.operatingState ? { operatingState: m.operatingState } : {}),
+              ...(m.statusNote ? { statusNote: m.statusNote } : {}),
+              ...(m.overloaded ? { overloaded: true } : {}),
+            },
+          ]).filter(([, v]) => Object.keys(v).length > 0)
+        ),
+        findings: closed.findings.map((f) => ({ id: f.id, title: f.title, pin: f.pin })),
+      },
+      layoutQuality: {
+        crowded: routed.crowded,
+        crossingGaps,
+        maxBends,
+      },
     },
-    whenAllSwitchesClosed: {
-      liveParts: [...closed.live],
-      meters: Object.fromEntries(closed.meters),
-      readings: Object.fromEntries(
-        Array.from(closed.metrics, ([id, m]) => [
-          id,
-          {
-            ...(m.meterDisplay ? { display: m.meterDisplay } : {}),
-            ...(m.voltage !== undefined ? { voltage: Math.round(m.voltage * 1000) / 1000 } : {}),
-            ...(m.current !== undefined ? { current: Math.round(m.current * 10000) / 10000 } : {}),
-            ...(m.power !== undefined ? { power: Math.round(m.power * 1000) / 1000 } : {}),
-            ...(m.operatingState ? { operatingState: m.operatingState } : {}),
-            ...(m.statusNote ? { statusNote: m.statusNote } : {}),
-            ...(m.overloaded ? { overloaded: true } : {}),
-          },
-        ]).filter(([, v]) => Object.keys(v).length > 0)
-      ),
-      findings: closed.findings.map((f) => ({ id: f.id, title: f.title, pin: f.pin })),
-    },
-    layoutQuality: {
-      crowded: routed.crowded,
-      crossingGaps,
-      maxBends,
-    },
-    reviewHint: needsReview
-      ? '自检发现接线/极性异常或布线拥堵：若非题设故意演示的故障，请再调用一次工具修正后再输出解答。'
-      : '自检通过（电路拓扑与布线正常），请直接向学生输出中文解析正文，不要在正文中再输出 circuit 代码块。',
+    needsReview,
+  }
+}
+
+export function inspectWorkspaceForTool(workspace: Workspace) {
+  if (workspace.graphs.length === 1) {
+    const { summary, needsReview } = inspectSingleGraphForTool(workspace.graphs[0])
+    return {
+      ...summary,
+      reviewHint: needsReview
+        ? '自检发现接线/极性异常或布线拥堵：若非题设故意演示的故障，请再调用一次工具修正后再输出解答。'
+        : '自检通过（电路拓扑与布线正常），请直接向学生输出中文解析正文，不要在正文中再输出 circuit 代码块。',
+    }
+  }
+  const results = workspace.graphs.map((g, i) => inspectSingleGraphForTool(g, i))
+  const anyCrowded = results.some((r) => r.summary.layoutQuality.crowded)
+  return {
+    graphCount: workspace.graphs.length,
+    activeIndex: workspace.active,
+    graphs: results.map((r) => r.summary),
+    reviewHint: anyCrowded
+      ? '部分电路图布局较拥挤，可用 edit_circuit 配合 graphIndex 调整元件位置后输出逐图解析。'
+      : '多图已全部生成：请核对每幅图是否忠实还原了题设（包括错误选项中的故意故障），确认无误后逐图向学生输出分析正文。',
   }
 }
 
@@ -886,7 +976,49 @@ export function executeCircuitTool(
 
     if (name === 'compose_circuit') {
       const graph = composeCircuit(input)
-      const next = editGraph(workspace, workspace.active, graph)
+      let next: Workspace
+      if (input.mode === 'append') {
+        if (workspace.graphs.length >= 6) {
+          throw new Error('多图对照最多支持 6 幅电路图')
+        }
+        next = {
+          active: workspace.graphs.length,
+          version: workspace.version + 1,
+          graphs: [...workspace.graphs, graph],
+        }
+      } else if (typeof input.graphIndex === 'number') {
+        if (
+          !Number.isInteger(input.graphIndex) ||
+          input.graphIndex < 0 ||
+          input.graphIndex >= workspace.graphs.length
+        ) {
+          throw new Error('graphIndex 超出当前电路图数量范围')
+        }
+        next = editGraph(workspace, input.graphIndex, graph)
+      } else {
+        next = {
+          active: 0,
+          version: workspace.version + 1,
+          graphs: [graph],
+        }
+      }
+      return {
+        workspace: next,
+        output: JSON.stringify(inspectWorkspaceForTool(next)),
+        isError: false,
+      }
+    }
+
+    if (name === 'compose_circuits') {
+      if (!Array.isArray(input.circuits) || input.circuits.length < 2 || input.circuits.length > 6) {
+        throw new Error('compose_circuits 需要 2 至 6 幅电路图（circuits）')
+      }
+      const graphs = input.circuits.map((spec) => buildGraphFromSpec(spec))
+      const next: Workspace = {
+        active: 0,
+        version: workspace.version + 1,
+        graphs,
+      }
       return {
         workspace: next,
         output: JSON.stringify(inspectWorkspaceForTool(next)),
@@ -898,7 +1030,16 @@ export function executeCircuitTool(
       if (!Array.isArray(input.edits) || !input.edits.length || input.edits.length > 240) {
         throw new Error('edits 必须为 1 至 240 条操作')
       }
-      const graph = workspace.graphs[workspace.active]
+      const targetIndex =
+        typeof input.graphIndex === 'number' ? input.graphIndex : workspace.active
+      if (
+        !Number.isInteger(targetIndex) ||
+        targetIndex < 0 ||
+        targetIndex >= workspace.graphs.length
+      ) {
+        throw new Error('graphIndex 超出当前电路图数量范围')
+      }
+      const graph = workspace.graphs[targetIndex]
       const changed = applyEdits(graph, input.edits as Edit[])
       if (input.title !== undefined) {
         if (typeof input.title !== 'string' || !input.title.trim() || input.title.length > 60) {
@@ -922,7 +1063,7 @@ export function executeCircuitTool(
           drawing = { ...drawing, checked: true, focus: short.id }
         }
       }
-      const next = editGraph(workspace, workspace.active, drawing)
+      const next = editGraph(workspace, targetIndex, drawing)
       return {
         workspace: next,
         output: JSON.stringify(inspectWorkspaceForTool(next)),

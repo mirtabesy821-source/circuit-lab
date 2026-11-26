@@ -6,6 +6,7 @@ import { mathFromMarkdown } from 'mdast-util-math'
 import { gfm } from 'micromark-extension-gfm'
 import { math } from 'micromark-extension-llm-math'
 import type { Source } from '../chat/view.js'
+import { normalizeMarkdownInput } from './callouts.js'
 
 /** 正文里的 [citation:N]，已换成对应来源 */
 export interface CitationNode extends MdAstNode {
@@ -35,7 +36,8 @@ export function toMdAst(
   input: string,
   { sources, disableLink }: { sources: Source[] | undefined; disableLink: boolean }
 ): Root {
-  const ast = fromMarkdown(input, {
+  const normalized = normalizeMarkdownInput(input)
+  const ast = fromMarkdown(normalized, {
     extensions: [
       // codeIndented 语法导致有前导空格的列表无法正常渲染
       { ...gfm(), disable: { null: ['codeIndented'] } },
@@ -57,20 +59,46 @@ export function toMdAst(
       { ignore: ['linkReference'] }
     )
   }
-  const raw = (node: Nodes) => input.slice(node.position?.start.offset, node.position?.end.offset)
+  const raw = (node: Nodes) =>
+    normalized.slice(node.position?.start.offset, node.position?.end.offset)
+  // 将因中文标点紧贴而未被 CommonMark 解析的 **加粗** 转为 strong 节点，并清理残留 **
+  const repairBoldText = (value: string): Nodes[] => {
+    if (!value.includes('**')) {
+      return [text(value)]
+    }
+    const out: Nodes[] = []
+    let cursor = 0
+    for (const match of value.matchAll(/\*\*([^*\n]+?)\*\*/g)) {
+      const start = match.index ?? 0
+      if (start > cursor) {
+        const before = value.slice(cursor, start).replace(/\*\*/g, '')
+        if (before) {
+          out.push(text(before))
+        }
+      }
+      out.push({ type: 'strong', children: [text(match[1])] })
+      cursor = start + match[0].length
+    }
+    if (cursor < value.length) {
+      const tail = value.slice(cursor).replace(/\*\*/g, '')
+      if (tail) {
+        out.push(text(tail))
+      }
+    }
+    return out.length ? out : [text('')]
+  }
   // 先处理子节点，再按需把当前节点换成若干节点
   const simplify = (node: Nodes): Nodes[] => {
     if ('children' in node) {
       ;(node as Parent).children = node.children.flatMap(simplify) as RootContent[]
     }
     switch (node.type) {
+      case 'text':
+        return repairBoldText(node.value)
       case 'link':
         return disableLink ? node.children : [node]
-      case 'delete': {
-        // 解析器保证首尾定界符等长
-        const delimiter = raw(node).match(/^~+/)?.[0] ?? ''
-        return [text(delimiter), ...node.children, text(delimiter)]
-      }
+      case 'delete':
+        return [node]
       case 'footnoteReference':
       case 'imageReference':
       case 'linkReference':

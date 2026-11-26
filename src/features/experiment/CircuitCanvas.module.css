@@ -14,7 +14,44 @@
   color: var(--dsw-alias-label-primary);
 }
 .circuit + .circuit {
-  margin-block-start: 32px;
+  margin-block-start: 20px;
+}
+.circuit[data-multi='true'] {
+  --stage-height: clamp(260px, 44cqh, 420px);
+  padding: 12px 14px;
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 12px;
+}
+.multiBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding: 6px 8px;
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 10px;
+}
+.multiBar button {
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.multiBar button:hover {
+  color: var(--dsw-alias-brand-text);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 6%, transparent);
+}
+.multiBar button[aria-pressed='true'] {
+  color: var(--dsw-alias-bg-base);
+  background: var(--dsw-alias-label-primary);
+  font-weight: 600;
 }
 .circuit:only-child {
   flex: 1;
@@ -258,7 +295,8 @@ body[data-ds-dark-theme] .circuit {
   font-size: 14px;
 }
 .partLabel {
-  fill: var(--dsw-alias-label-secondary);
+  fill: var(--dsw-alias-label-primary);
+  font-weight: 500;
 }
 .currentLabel {
   text-anchor: middle;
@@ -291,9 +329,6 @@ body[data-ds-dark-theme] .circuit {
 }
 .polarity {
   font-size: 13px;
-}
-[data-measurement='true'] [data-part] .polarity {
-  opacity: var(--show-terminal-details, 0);
 }
 .note {
   margin: 0;

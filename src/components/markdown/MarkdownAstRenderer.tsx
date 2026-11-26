@@ -9,6 +9,7 @@ import type {
   Table as TableNode,
 } from 'mdast'
 import { CitationLink } from '../search/CitationLink.js'
+import { classifyCalloutText } from '../../services/markdown/callouts.js'
 import { CodeBlock } from './CodeBlock.js'
 import { ImageAsLink, Link } from './Link.js'
 import { InlineMath, MathBlock } from './MathFormula.js'
@@ -135,6 +136,12 @@ const MarkdownPhrasingContentItem = memo(function MarkdownPhrasingContentItem({
           <MarkdownPhrasingContent nodes={node.children} />
         </strong>
       )
+    case 'delete':
+      return (
+        <del>
+          <MarkdownPhrasingContent nodes={node.children} />
+        </del>
+      )
     case 'text':
       return <TextContent>{node.value}</TextContent>
     case 'citation':
@@ -155,6 +162,26 @@ const TextContent = memo(function TextContent({ children }: { children: string }
   return result
 })
 
+function extractLeadingText(nodes: readonly { type: string; value?: string; children?: readonly unknown[] }[]): string {
+  let acc = ''
+  for (const node of nodes) {
+    if (acc.length >= 40) {
+      break
+    }
+    if (typeof node.value === 'string') {
+      acc += node.value
+    } else if (Array.isArray(node.children)) {
+      acc += extractLeadingText(
+        node.children as readonly { type: string; value?: string; children?: readonly unknown[] }[]
+      )
+    }
+    if (node.type === 'paragraph' || node.type === 'break') {
+      break
+    }
+  }
+  return acc
+}
+
 const MarkdownBlockContentOrDefinitionContent = memo(
   function MarkdownBlockContentOrDefinitionContent({
     nodes,
@@ -169,12 +196,24 @@ const MarkdownBlockContentOrDefinitionContent = memo(
           return <MathBlock key={index} value={node.value} />
         case 'thematicBreak':
           return <hr key={index} />
-        case 'blockquote':
+        case 'blockquote': {
+          const callout = classifyCalloutText(extractLeadingText(node.children))
+          if (callout) {
+            return (
+              <div key={index} className="ds-markdown-callout" data-callout={callout.kind}>
+                <span className="ds-markdown-callout-badge">{callout.badge}</span>
+                <div className="ds-markdown-callout-body">
+                  <MarkdownBlockContentOrDefinitionContent nodes={node.children} loading={loading} />
+                </div>
+              </div>
+            )
+          }
           return (
             <blockquote key={index}>
               <MarkdownBlockContentOrDefinitionContent nodes={node.children} loading={loading} />
             </blockquote>
           )
+        }
         case 'html':
           return <Html key={index} value={node.value} />
         case 'heading':
@@ -185,12 +224,24 @@ const MarkdownBlockContentOrDefinitionContent = memo(
                 { key: index },
                 <MarkdownPhrasingContent nodes={node.children} />
               )
-        case 'paragraph':
+        case 'paragraph': {
+          const callout = classifyCalloutText(extractLeadingText(node.children))
+          if (callout) {
+            return (
+              <div key={index} className="ds-markdown-callout" data-callout={callout.kind}>
+                <span className="ds-markdown-callout-badge">{callout.badge}</span>
+                <p className="ds-markdown-paragraph ds-markdown-callout-body">
+                  <MarkdownPhrasingContent nodes={node.children} />
+                </p>
+              </div>
+            )
+          }
           return (
             <p key={index} className="ds-markdown-paragraph">
               <MarkdownPhrasingContent nodes={node.children} />
             </p>
           )
+        }
         case 'code':
           return (
             <CodeBlock

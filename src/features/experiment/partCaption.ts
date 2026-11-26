@@ -74,7 +74,7 @@ export function planPartCaptions(parts: Piece[], width: number) {
         (!physical &&
           measurement &&
           counts.get(p.kind) === 1 &&
-          ['ammeter', 'voltmeter', 'rheostat', 'cell'].includes(p.kind))
+          ['ammeter', 'voltmeter'].includes(p.kind))
       ) {
         continue
       }

@@ -15,28 +15,34 @@ const Turn = memo(function Turn({ message }: { message: Message }) {
   if (!text && (!student || message.files.length === 0)) {
     return null
   }
-  return (
-    <article className={styles.turn} data-student={student}>
-      <strong>{student ? t('studentRole') : 'AI'}</strong>
-      <div>
-        {student && message.files.length > 0 && (
+  if (student) {
+    return (
+      <article className={styles.turn} data-student="true" aria-label={t('studentRole')}>
+        {message.files.length > 0 && (
           <div className={styles.attachments}>
             {message.files.map((file) => (
               <MessageFile key={file.id} file={file} onRetry={null} />
             ))}
           </div>
         )}
-        {student ? (
-          <p>{text}</p>
-        ) : (
-          text && (
-            <Markdown
-              content={text}
-              cacheKey={message.id}
-              loading={message.status === 'streaming'}
-              disableLink={false}
-            />
-          )
+        {text && <div className={styles.studentBubble}>{text}</div>}
+      </article>
+    )
+  }
+  return (
+    <article className={styles.turn} data-student="false" aria-label="AI 助教">
+      <div className={styles.aiHeader}>
+        <span className={styles.aiBadge}>AI 助教</span>
+      </div>
+      <div className={styles.aiBody}>
+        {text && (
+          <Markdown
+            className={styles.aiMarkdown}
+            content={text}
+            cacheKey={message.id}
+            loading={message.status === 'streaming'}
+            disableLink={false}
+          />
         )}
       </div>
     </article>

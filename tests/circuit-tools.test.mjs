@@ -238,3 +238,73 @@ test('tool loop self-checks reversed polarity, recovers on second call and keeps
   )
   assert.equal(conversationText(preReply), '已为你按题图搭好并联测流电路。')
 })
+
+test('compose_circuits builds all four quiz diagrams in one workspace and edit_circuit targets graphIndex cleanly', () => {
+  const outcome = executeCircuitTool(
+    'compose_circuits',
+    {
+      circuits: [
+        {
+          title: '选项 A · 串联正常通路',
+          branches: [[{ kind: 'lamp', id: 'L1' }, { kind: 'lamp', id: 'L2' }]],
+          trunk: [{ kind: 'switch', id: 'S', closed: true }, { kind: 'cell', id: 'E' }],
+        },
+        {
+          title: '选项 B · 并联电路',
+          branches: [[{ kind: 'lamp', id: 'L1' }], [{ kind: 'lamp', id: 'L2' }]],
+          trunk: [{ kind: 'switch', id: 'S', closed: true }, { kind: 'cell', id: 'E' }],
+        },
+        {
+          title: '选项 C · L1 被短接',
+          edits: [
+            { op: 'add', id: 'E', kind: 'cell', x: 160, y: 270 },
+            { op: 'add', id: 'S', kind: 'switch', x: 300, y: 270 },
+            { op: 'add', id: 'L1', kind: 'lamp', x: 160, y: 90 },
+            { op: 'add', id: 'L2', kind: 'lamp', x: 300, y: 90 },
+            { op: 'set', id: 'S', closed: true },
+            { op: 'connect', from: 'E.a', to: 'L1.a' },
+            { op: 'connect', from: 'L1.b', to: 'L2.a' },
+            { op: 'connect', from: 'L2.b', to: 'S.b' },
+            { op: 'connect', from: 'S.a', to: 'E.b' },
+            { op: 'connect', from: 'L1.a', to: 'L1.b' },
+          ],
+        },
+        {
+          title: '选项 D · 电压表串联断路',
+          branches: [[{ kind: 'voltmeter', id: 'V' }, { kind: 'lamp', id: 'L1' }]],
+          trunk: [{ kind: 'switch', id: 'S', closed: true }, { kind: 'cell', id: 'E' }],
+        },
+      ],
+    },
+    emptyWorkspace()
+  )
+  assert.equal(outcome.isError, false)
+  assert.equal(outcome.workspace.graphs.length, 4)
+
+  const report = JSON.parse(outcome.output)
+  assert.equal(report.graphCount, 4)
+  assert.equal(report.graphs.length, 4)
+  assert.ok(report.graphs[0].initialState.liveParts.includes('L1'))
+  assert.ok(report.graphs[1].initialState.liveParts.includes('L2'))
+  assert.ok(
+    report.graphs[2].initialState.findings.some((f) => f.id === 'bypass:L1'),
+    'option C should preserve the bypass fault'
+  )
+  assert.ok(
+    report.graphs[3].initialState.findings.some((f) => f.id === 'meter-series:V'),
+    'option D should preserve series voltmeter open fault'
+  )
+
+  const edited = executeCircuitTool(
+    'edit_circuit',
+    {
+      graphIndex: 1,
+      edits: [{ op: 'set', id: 'L2', closed: false }],
+    },
+    outcome.workspace
+  )
+  assert.equal(edited.isError, false)
+  assert.equal(edited.workspace.graphs.length, 4)
+  assert.equal(edited.workspace.graphs[1].parts.find((p) => p.id === 'L2')?.closed, false)
+  assert.equal(edited.workspace.graphs[0].parts.find((p) => p.id === 'L2')?.closed, true)
+})

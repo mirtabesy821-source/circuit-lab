@@ -378,3 +378,80 @@
   color: var(--dsw-alias-label-secondary);
   font-size: 14px;
 }
+
+.ds-markdown-callout {
+  margin: 10px 0;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border-left: 3.5px solid var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 7%, transparent);
+  display: grid;
+  gap: 4px;
+}
+
+.ds-markdown-callout-badge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
+.ds-markdown-callout-body,
+.ds-markdown-callout-body > .ds-markdown-paragraph:first-child {
+  margin: 0 !important;
+}
+
+.ds-markdown-callout[data-callout='mnemonic'] {
+  border-left-color: #6d28d9;
+  background: rgba(109, 40, 217, 0.08);
+}
+.ds-markdown-callout[data-callout='mnemonic'] .ds-markdown-callout-badge {
+  color: #5b21b6;
+  background: rgba(109, 40, 217, 0.14);
+}
+body[data-ds-dark-theme] .ds-markdown-callout[data-callout='mnemonic'] {
+  border-left-color: #a78bfa;
+  background: rgba(167, 139, 250, 0.13);
+}
+body[data-ds-dark-theme] .ds-markdown-callout[data-callout='mnemonic'] .ds-markdown-callout-badge {
+  color: #ddd6fe;
+  background: rgba(167, 139, 250, 0.22);
+}
+
+.ds-markdown-callout[data-callout='warning'] {
+  border-left-color: #d97706;
+  background: rgba(217, 119, 6, 0.09);
+}
+.ds-markdown-callout[data-callout='warning'] .ds-markdown-callout-badge {
+  color: #b45309;
+  background: rgba(217, 119, 6, 0.16);
+}
+body[data-ds-dark-theme] .ds-markdown-callout[data-callout='warning'] {
+  border-left-color: #fbbf24;
+  background: rgba(251, 191, 36, 0.13);
+}
+body[data-ds-dark-theme] .ds-markdown-callout[data-callout='warning'] .ds-markdown-callout-badge {
+  color: #fde68a;
+  background: rgba(251, 191, 36, 0.22);
+}
+
+.ds-markdown-callout[data-callout='summary'] {
+  border-left-color: #059669;
+  background: rgba(5, 150, 105, 0.08);
+}
+.ds-markdown-callout[data-callout='summary'] .ds-markdown-callout-badge {
+  color: #047857;
+  background: rgba(5, 150, 105, 0.15);
+}
+body[data-ds-dark-theme] .ds-markdown-callout[data-callout='summary'] {
+  border-left-color: #34d399;
+  background: rgba(52, 211, 153, 0.12);
+}
+body[data-ds-dark-theme] .ds-markdown-callout[data-callout='summary'] .ds-markdown-callout-badge {
+  color: #a7f3d0;
+  background: rgba(52, 211, 153, 0.22);
+}

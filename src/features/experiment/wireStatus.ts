@@ -42,7 +42,7 @@ function pinDisplay(pin: string, partMap: Map<string, Piece>) {
     const label = ({ a: 'A', b: 'B', c: 'C', d: 'D' } as Record<string, string>)[port] ?? port
     return `${baseName} (${label} 端)`
   }
-  return `${baseName} (${port} 端)`
+  return `${baseName} (${port.toUpperCase()} 端)`
 }
 
 function blockedReason(

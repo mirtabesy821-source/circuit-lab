@@ -79,7 +79,7 @@ export function applyToolWorkspace(
   toolWorkspace: Workspace,
   explanationOnly: boolean
 ): AssistantMessage {
-  if (!base || explanationOnly) {
+  if (!base || explanationOnly || toolWorkspace.graphs.length !== base.graphs.length) {
     return { ...reply, workspace: toolWorkspace }
   }
   const next: Workspace = {

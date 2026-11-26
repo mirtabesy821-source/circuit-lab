@@ -548,6 +548,7 @@ function Circuit({
       className={styles.circuit}
       aria-label={graph.title}
       data-empty={initialDrawing}
+      data-multi={workspace.graphs.length > 1 || undefined}
       data-editing={workspace.active === index}
       onKeyDown={(e) => {
         if (
@@ -1302,9 +1303,19 @@ function Circuit({
                             {!variantView && disconnectedPins.has(pin) && (
                               <circle className={ui.changeRing} cx={x} r="6" />
                             )}
-                            {!junction && (
-                              <text className={ui.pinLabel} x={x} y="-9">
-                                {pin.slice(-1)}
+                            {!junction && !(physical && p.kind === 'rheostat') && (
+                              <text
+                                className={ui.pinLabel}
+                                x={p.rotation === 270 ? x + 11 : x}
+                                y={
+                                  p.rotation === 270
+                                    ? 4
+                                    : !physical && p.kind === 'rheostat' && i < 2
+                                      ? 14
+                                      : -9
+                                }
+                              >
+                                {pin.slice(-1).toUpperCase()}
                               </text>
                             )}
                           </g>
@@ -1588,16 +1599,52 @@ export function CircuitCanvas({
 }) {
   const blank = useMemo(emptyWorkspace, [])
   const displayed = workspace ?? blank
-  return displayed.graphs.map((_, index) => (
-    <CircuitPanel
-      key={index}
-      replyId={replyId}
-      schematic={schematic}
-      onAsk={onAsk}
-      sessionId={sessionId}
-      workspace={displayed}
-      initialDrawing={!workspace}
-      index={index}
-    />
-  ))
+  const multi = displayed.graphs.length > 1
+  const [scopeState, setScopeState] = useState<{
+    key: string
+    scope: 'all' | number
+  }>({ key: `${replyId}:${displayed.graphs.length}`, scope: 'all' })
+  const scopeKey = `${replyId}:${displayed.graphs.length}`
+  const scope = scopeState.key === scopeKey ? scopeState.scope : 'all'
+  const indices =
+    multi && typeof scope === 'number' && scope >= 0 && scope < displayed.graphs.length
+      ? [scope]
+      : displayed.graphs.map((_, index) => index)
+  return (
+    <>
+      {multi && (
+        <nav className={styles.multiBar} aria-label="多电路切换">
+          <button
+            type="button"
+            aria-pressed={scope === 'all'}
+            onClick={() => setScopeState({ key: scopeKey, scope: 'all' })}
+          >
+            全部显示 ({displayed.graphs.length})
+          </button>
+          {displayed.graphs.map((g, i) => (
+            <button
+              key={i}
+              type="button"
+              aria-pressed={scope === i}
+              onClick={() => setScopeState({ key: scopeKey, scope: i })}
+            >
+              {i + 1}. {g.title}
+            </button>
+          ))}
+        </nav>
+      )}
+      {indices.map((index) => (
+        <CircuitPanel
+          key={index}
+          replyId={replyId}
+          schematic={schematic}
+          onAsk={onAsk}
+          sessionId={sessionId}
+          workspace={displayed}
+          initialDrawing={!workspace}
+          index={index}
+        />
+      ))}
+    </>
+  )
 }

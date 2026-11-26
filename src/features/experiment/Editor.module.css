@@ -259,16 +259,14 @@
   stroke-width: 1.5;
 }
 .pinLabel {
-  opacity: 0;
+  opacity: 1;
   pointer-events: none;
   text-anchor: middle;
-  font: 10px sans-serif;
-  fill: var(--dsw-alias-label-secondary);
-}
-.component:hover .pinLabel,
-.pin[data-joining='true'] .pinLabel,
-.pin:focus-visible .pinLabel {
-  opacity: 1;
+  font: 600 10.5px var(--dsw-font-family, sans-serif);
+  fill: var(--dsw-alias-label-primary);
+  stroke: var(--dsw-alias-bg-base);
+  stroke-width: 2.8px;
+  paint-order: stroke;
 }
 @media (pointer: coarse) {
   .component .pin[data-joined='true'] .socket {
@@ -303,9 +301,7 @@
   }
 }
 .symbolEditDetail,
-[data-measurement='true'] .meterPolarity,
 .pin[data-spare='true'] .socket,
-[data-measurement='true'] .component .pinLabel,
 [data-measurement='true'] .pin[data-joined='true'][data-dot='false'] .socket {
   opacity: var(--show-terminal-details, 0);
 }
