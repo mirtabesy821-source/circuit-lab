@@ -118,6 +118,60 @@
 .wire[data-live='true'] .line {
   stroke: var(--live);
 }
+.wire[data-flow='short'] .line {
+  stroke: var(--short-color);
+}
+.wire[data-flow='blocked'] .line {
+  stroke: var(--blocked-color);
+  stroke-dasharray: 6 5;
+}
+.flowStream {
+  fill: none;
+  stroke: var(--live-pulse);
+  stroke-width: 2.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 4 12;
+  pointer-events: none;
+  animation: wireFlowForward 0.85s linear infinite;
+}
+.flowStream[data-reverse='true'] {
+  animation-name: wireFlowReverse;
+}
+.wire[data-flow='short'] .flowStream {
+  stroke: var(--short-pulse);
+  stroke-width: 2.6;
+  animation-duration: 0.42s;
+}
+.wire[data-flow='blocked'] .flowStream {
+  stroke: var(--blocked-pulse);
+  stroke-dasharray: 3 13;
+  animation-duration: 1.3s;
+}
+[data-measurement='true'] .flowStream {
+  stroke-width: 1.7;
+}
+@keyframes wireFlowForward {
+  from {
+    stroke-dashoffset: 16;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes wireFlowReverse {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: 16;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .flowStream {
+    animation: none;
+  }
+}
 .insulation {
   stroke: var(--dsw-alias-bg-base);
   stroke-width: 5.5;
@@ -130,6 +184,26 @@
   stroke-linecap: round;
   stroke-linejoin: round;
   pointer-events: none;
+}
+.wire[data-flow='short'] .flowArrow {
+  stroke: var(--short-color);
+}
+.wire[data-flow='blocked'] .flowArrow {
+  stroke: var(--blocked-color);
+}
+.blockStop {
+  pointer-events: none;
+}
+.blockStop circle {
+  fill: var(--dsw-alias-bg-base);
+  stroke: var(--blocked-color);
+  stroke-width: 1.8;
+}
+.blockStop path {
+  fill: none;
+  stroke: var(--blocked-color);
+  stroke-width: 1.6;
+  stroke-linecap: round;
 }
 .wire[data-changed='true'] .line,
 .changeRing {

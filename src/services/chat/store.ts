@@ -1,14 +1,25 @@
 import { create } from 'zustand'
+import { CIRCUIT_CLIENT_TOOLS, executeCircuitTool } from '../../features/experiment/circuitTools.js'
 import { loadTeachingSkill } from '../../features/experiment/teachingSkill.js'
-import { completeCanvasReply, getSessionCanvas } from '../../features/experiment/sessionCanvas.js'
+import {
+  applyToolWorkspace,
+  completeCanvasReply,
+  getSessionCanvas,
+} from '../../features/experiment/sessionCanvas.js'
 import { teachingNames } from '../../features/experiment/teachingParts.js'
-import { emptyGraph, type Workspace } from '../../features/experiment/editorGraph.js'
+import { emptyGraph, emptyWorkspace, type Workspace } from '../../features/experiment/editorGraph.js'
 import { inspectCircuit } from '../../features/experiment/inspectCircuit.js'
 import { translate } from '../../i18n/index.js'
 import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
-import type { ChatModel, CreateMessageRequest } from '../api/types.js'
+import type {
+  AssistantBlockParam,
+  ChatModel,
+  CreateMessageRequest,
+  ToolResultBlockParam,
+  ToolUseBlockParam,
+} from '../api/types.js'
 import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
 import {
   cancelUpload,
@@ -56,6 +67,8 @@ const SAFETY_CHECK = { level: 'high' } as const
 const FILE_RETRY_LIMIT = 2
 /** 退避基数，第 n 次重试等待 2^n 倍；连续失败达到上限就放弃，把原始报错展示出来 */
 const FILE_RETRY_BASE_DELAY = 1000
+/** 单次提问允许客户端工具往返的最大轮次，防止死循环 */
+const MAX_TOOL_ROUNDS = 4
 
 /** 阅读链接始终开启，智能搜索开关控制是否另行声明搜索工具（含边想边搜）。 */
 const serverTools = (search: boolean): CreateMessageRequest['tools'] => {
@@ -1077,6 +1090,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       /** 附件补齐前出错属于上传失败，请求还没有发出 */
       let preparing = true
       let receivedContent = false
+      let workingWorkspace = base ?? emptyWorkspace()
+      let usedCircuitTool = false
+      let explanationOnly = false
       try {
         const prepared = await prepareFiles(sessionId, request, controller.signal)
         preparing = false
@@ -1087,19 +1103,19 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         reply = { ...reply, latestReminder }
         updateReply(sessionId, reply)
         persist(sessionId)
-        const messages = toRequestMessages(
+        const loopMessages = toRequestMessages(
           prepared.history,
           {
             ...prepared.question,
             content:
               prepared.question.content +
               (prepared.question.files.length > 0
-                ? '\n\n请结合本轮附件中的题目作答。题意清楚时，同一轮给出与题图一致的电路图和对这道题的文字分析；缺少决定接法的条件时，请说明要补充哪处。'
+                ? '\n\n请结合本轮附件中的题目作答。题意清楚时，同一轮先调用绘图工具画出与题图一致的电路图并核对自检结果，再给出对这道题的文字分析；缺少决定接法的条件时，请说明要补充哪处。'
                 : '') +
               '\n\n画布协议 editable-v1。' +
               (graph.parts.length === 0
-                ? '（当前为空白画布：符合标准题型时优先使用 open_experiment 模板；用 edit_circuit 新建 2～3 行电路时 y 取 80～310，同行串联元件让互连端子朝内顺向摆放。）'
-                : '') +
+                ? '（当前为空白画布：需要绘图时请直接调用 open_experiment、compose_circuit 或 edit_circuit 工具；工具会自动返回物理自检与布线检查结果。）'
+                : '（若需修改当前电路或聚焦故障，可直接调用 edit_circuit、compose_circuit 或 explain_fault 工具。）') +
               '以下是当前选中电路的数据快照：\n' +
               snapshot,
           },
@@ -1107,45 +1123,208 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           initial.thinking ?? false,
           latestReminder
         )
-        const events = streamMessage(
-          useSettings.getState().apiKey ?? '',
-          {
-            model: initial.model ?? MODEL,
-            system: await loadTeachingSkill(controller.signal),
-            messages,
-            thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
-            safety_check: SAFETY_CHECK,
-            tools: serverTools(initial.search ?? false),
-            ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
-          },
-          controller.signal
-        )
-        const blockIndexes = new Map<number, number>()
-        for await (const event of events) {
-          receivedContent ||= event.type === 'content_block_start'
-          if (
-            event.type === 'message_delta' &&
-            (event.delta.stop_reason === 'end_turn' || event.delta.stop_reason === 'max_tokens') &&
-            event.delta.title?.trim() &&
-            titleRequests.has(controller) &&
-            !controller.signal.aborted &&
-            !get().importingHistory
-          ) {
-            const title = event.delta.title.trim()
-            updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
-            titleRequests.delete(controller)
+        const systemPrompt = await loadTeachingSkill(controller.signal)
+
+        type RoundBlock =
+          | { type: 'thinking'; thinking: string; signature: string }
+          | { type: 'text'; text: string }
+          | {
+              type: 'tool_use'
+              id: string
+              name: string
+              initialInput: Record<string, unknown>
+              jsonChunks: string[]
+            }
+
+        for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
+          if (round > 0) {
+            const tail = reply.blocks.at(-1)
+            if (tail?.type === 'text' && tail.text && !tail.text.endsWith('\n\n')) {
+              const pad = tail.text.endsWith('\n') ? '\n' : '\n\n'
+              reply = {
+                ...reply,
+                blocks: [
+                  ...reply.blocks.slice(0, -1),
+                  { ...tail, text: tail.text + pad },
+                ],
+              }
+            }
           }
-          reply = applyEvent(reply, event, Date.now(), blockIndexes)
-          if (document.visibilityState === 'hidden') {
-            flush()
-          } else {
-            frame ||= requestAnimationFrame(flush)
+          const allowClientTools = round < MAX_TOOL_ROUNDS && !prepared.prefix
+          const requestTools = allowClientTools
+            ? [...serverTools(initial.search ?? false), ...CIRCUIT_CLIENT_TOOLS]
+            : serverTools(initial.search ?? false)
+          const events = streamMessage(
+            useSettings.getState().apiKey ?? '',
+            {
+              model: initial.model ?? MODEL,
+              system: systemPrompt,
+              messages: loopMessages,
+              thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
+              safety_check: SAFETY_CHECK,
+              tools: requestTools,
+              ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
+            },
+            controller.signal
+          )
+          const blockIndexes = new Map<number, number>()
+          const roundBlocks = new Map<number, RoundBlock>()
+          for await (const event of events) {
+            receivedContent ||= event.type === 'content_block_start'
+            if (event.type === 'content_block_start') {
+              const b = event.content_block
+              if (b.type === 'thinking') {
+                roundBlocks.set(event.index, {
+                  type: 'thinking',
+                  thinking: b.thinking,
+                  signature: b.signature,
+                })
+              } else if (b.type === 'text') {
+                roundBlocks.set(event.index, { type: 'text', text: b.text })
+              } else if (b.type === 'tool_use') {
+                roundBlocks.set(event.index, {
+                  type: 'tool_use',
+                  id: b.id,
+                  name: b.name,
+                  initialInput:
+                    typeof b.input === 'object' && b.input !== null && !Array.isArray(b.input)
+                      ? (b.input as Record<string, unknown>)
+                      : {},
+                  jsonChunks: [],
+                })
+              }
+            } else if (event.type === 'content_block_delta') {
+              const tracked = roundBlocks.get(event.index)
+              if (tracked) {
+                if (tracked.type === 'thinking' && event.delta.type === 'thinking_delta') {
+                  tracked.thinking += event.delta.thinking
+                } else if (
+                  tracked.type === 'thinking' &&
+                  event.delta.type === 'signature_delta'
+                ) {
+                  tracked.signature += event.delta.signature
+                } else if (tracked.type === 'text' && event.delta.type === 'text_delta') {
+                  tracked.text += event.delta.text
+                } else if (
+                  tracked.type === 'tool_use' &&
+                  event.delta.type === 'input_json_delta'
+                ) {
+                  tracked.jsonChunks.push(event.delta.partial_json)
+                }
+              }
+            }
+            if (
+              event.type === 'message_delta' &&
+              (event.delta.stop_reason === 'end_turn' || event.delta.stop_reason === 'max_tokens') &&
+              event.delta.title?.trim() &&
+              titleRequests.has(controller) &&
+              !controller.signal.aborted &&
+              !get().importingHistory
+            ) {
+              const title = event.delta.title.trim()
+              updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
+              titleRequests.delete(controller)
+            }
+            reply = applyEvent(reply, event, Date.now(), blockIndexes)
+            if (document.visibilityState === 'hidden') {
+              flush()
+            } else {
+              frame ||= requestAnimationFrame(flush)
+            }
           }
+          const toolCalls = [...roundBlocks.entries()]
+            .sort(([a], [b]) => a - b)
+            .flatMap(([, block]) => (block.type === 'tool_use' ? [block] : []))
+          if (reply.stopReason !== 'tool_use' || toolCalls.length === 0 || !allowClientTools) {
+            break
+          }
+          const roundAssistantContent: AssistantBlockParam[] = []
+          for (const [, block] of [...roundBlocks.entries()].sort(([a], [b]) => a - b)) {
+            if (block.type === 'thinking') {
+              if (block.thinking.trim() || block.signature) {
+                roundAssistantContent.push({
+                  type: 'thinking',
+                  thinking: block.thinking,
+                  signature: block.signature,
+                })
+              }
+            } else if (block.type === 'text') {
+              if (block.text) {
+                roundAssistantContent.push({ type: 'text', text: block.text })
+              }
+            } else {
+              let parsedInput = block.initialInput
+              if (block.jsonChunks.length > 0) {
+                try {
+                  const candidate: unknown = JSON.parse(block.jsonChunks.join(''))
+                  if (typeof candidate === 'object' && candidate !== null && !Array.isArray(candidate)) {
+                    parsedInput = candidate as Record<string, unknown>
+                  }
+                } catch {
+                  // Parse error is reported back to the model in tool_result below.
+                }
+              }
+              const callParam: ToolUseBlockParam = {
+                type: 'tool_use',
+                id: block.id,
+                name: block.name,
+                input: parsedInput,
+              }
+              roundAssistantContent.push(callParam)
+            }
+          }
+          const toolResults: ToolResultBlockParam[] = []
+          for (const call of toolCalls) {
+            let parsedInput = call.initialInput
+            let parseError: string | undefined
+            if (call.jsonChunks.length > 0) {
+              try {
+                const candidate: unknown = JSON.parse(call.jsonChunks.join(''))
+                if (typeof candidate === 'object' && candidate !== null && !Array.isArray(candidate)) {
+                  parsedInput = candidate as Record<string, unknown>
+                } else {
+                  parseError = '工具参数必须是 JSON 对象'
+                }
+              } catch (err) {
+                parseError = '工具参数 JSON 格式错误：' + (err instanceof Error ? err.message : String(err))
+              }
+            }
+            if (parseError) {
+              toolResults.push({
+                type: 'tool_result',
+                tool_use_id: call.id,
+                content: JSON.stringify({ error: parseError }),
+                is_error: true,
+              })
+              continue
+            }
+            const outcome = executeCircuitTool(call.name, parsedInput, workingWorkspace)
+            if (!outcome.isError) {
+              workingWorkspace = outcome.workspace
+              usedCircuitTool = true
+              explanationOnly = Boolean(outcome.isExplanationOnly)
+            }
+            toolResults.push({
+              type: 'tool_result',
+              tool_use_id: call.id,
+              content: outcome.output,
+              ...(outcome.isError ? { is_error: true } : {}),
+            })
+          }
+          loopMessages.push(
+            { role: 'assistant', content: roundAssistantContent },
+            { role: 'user', content: toolResults }
+          )
+          reply = { ...reply, stopReason: undefined }
         }
         if (drawingFor(sessionId)?.workspace !== base) {
           throw new Error('生成期间画布已有新修改，请按当前接线重新提问。')
         }
-        reply = completeCanvasReply(settleReply(reply, 'done', Date.now()), base)
+        let settled = settleReply(reply, 'done', Date.now())
+        if (usedCircuitTool) {
+          settled = applyToolWorkspace(settled, base, workingWorkspace, explanationOnly)
+        }
+        reply = completeCanvasReply(settled, base)
         break
       } catch (error) {
         if (controller.signal.aborted) {
@@ -1183,7 +1362,11 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             })
           } else {
             try {
-              reply = completeCanvasReply(settleReply(reply, 'done', Date.now()), base)
+              let settled = settleReply(reply, 'done', Date.now())
+              if (usedCircuitTool) {
+                settled = applyToolWorkspace(settled, base, workingWorkspace, explanationOnly)
+              }
+              reply = completeCanvasReply(settled, base)
             } catch (e) {
               reply = settleReply(reply, 'error', Date.now(), {
                 kind: 'protocol',

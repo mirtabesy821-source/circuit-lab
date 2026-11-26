@@ -37,7 +37,15 @@ function readCanvasAnswer(reply: AssistantMessage): CanvasAnswer {
   if (cached) {
     return cached
   }
-  const answer = buildReplyView(reply, false).answer?.text ?? ''
+  const view = buildReplyView(reply, false)
+  const preambleText = reply.blocks.some((block) => block.type === 'server_tool_use')
+    ? ''
+    : view.steps
+        .filter((step) => step.type === 'text')
+        .map((step) => step.markdown)
+        .join('\n\n')
+        .trim()
+  const answer = view.answer?.text || preambleText
   const nodes = fromMarkdown(answer).children
   const fences = nodes.filter(
     (node) => node.type === 'code' && node.lang?.toLowerCase() === 'circuit'
@@ -63,6 +71,25 @@ function readCanvasAnswer(reply: AssistantMessage): CanvasAnswer {
   }
   answers.set(reply, result)
   return result
+}
+
+export function applyToolWorkspace(
+  reply: AssistantMessage,
+  base: Workspace | undefined,
+  toolWorkspace: Workspace,
+  explanationOnly: boolean
+): AssistantMessage {
+  if (!base || explanationOnly) {
+    return { ...reply, workspace: toolWorkspace }
+  }
+  const next: Workspace = {
+    ...toolWorkspace,
+    graphs: toolWorkspace.graphs.map((g, i) => {
+      const previous = base.graphs[toolWorkspace.graphs.length === 1 ? base.active : i]
+      return previous ? markChanges(previous, g) : g
+    }),
+  }
+  return { ...reply, workspace: next }
 }
 
 export function completeCanvasReply(

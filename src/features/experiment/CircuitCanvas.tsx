@@ -144,7 +144,8 @@ function Circuit({
     moved: boolean
   }>()
   const ignoreClick = useRef(false)
-  const { live, directions } = inspection
+  const { live, directions, shortDirections, bypassWires, blockedDirections, blockedPins } =
+    inspection
   const findings = useMemo(
     () =>
       graph.checked
@@ -171,6 +172,10 @@ function Circuit({
   )
   const width = sideBySide ? 2 * sheetWidth + VIEW_GAP : sheetWidth
   const sceneHeight = stacked ? 2 * height + VIEW_GAP : height
+  const surfaceWidth = Math.floor(width * scale * zoom + 1e-4)
+  const surfaceHeight = Math.floor(sceneHeight * scale * zoom + 1e-4)
+  const fitsWidth = zoom === 1 && surfaceWidth <= frame.width
+  const fitsHeight = zoom === 1 && surfaceHeight <= frame.height
   const drawings = useMemo<{ name: Drawing; x: number; y: number }[]>(() => {
     if (view !== 'compare') {
       return [{ name: view, x: 0, y: 0 }]
@@ -197,17 +202,18 @@ function Circuit({
     if (!viewport) {
       return
     }
-    const measure = () => {
-      const width = viewport.clientWidth,
-        height = viewport.clientHeight
-      if (width && height) {
+    const measure = (rect?: DOMRectReadOnly) => {
+      const box = rect ?? viewport.getBoundingClientRect()
+      const width = Math.min(viewport.clientWidth, Math.floor(box.width))
+      const height = Math.min(viewport.clientHeight, Math.floor(box.height))
+      if (width > 0 && height > 0) {
         setFrame((previous) =>
           previous.width === width && previous.height === height ? previous : { width, height }
         )
       }
     }
     measure()
-    const observer = new ResizeObserver(measure)
+    const observer = new ResizeObserver(([entry]) => measure(entry?.contentRect))
     observer.observe(viewport)
     return () => observer.disconnect()
   }, [])
@@ -567,7 +573,11 @@ function Circuit({
         </div>
       </div>
       <div className={styles.viewport} ref={viewportRef}>
-        <div className={ui.surface} data-drop={drop} style={{ width: width * scale * zoom }}>
+        <div
+          className={ui.surface}
+          data-drop={drop}
+          style={{ width: fitsWidth ? '100%' : surfaceWidth }}
+        >
           {noteOpen && (
             <svg className={ui.noteLeader} aria-hidden="true">
               <line ref={leaderRef} />
@@ -577,7 +587,7 @@ function Circuit({
             ref={sceneRef}
             className={styles.scene}
             viewBox={`0 0 ${width} ${sceneHeight}`}
-            style={{ height: sceneHeight * scale * zoom }}
+            style={{ height: fitsHeight ? Math.max(1, frame.height - 1) : surfaceHeight }}
             role="group"
             aria-label={viewNames[view] + '画布'}
             onDragOver={(e) => {
@@ -644,13 +654,30 @@ function Circuit({
                     physical = drawing === 'physical'
                   const path = physical ? route.lead.d : route.full
                   const arrow = physical ? route.lead.arrow : route.arrow
-                  const direction = directions.get(key)
+                  const liveDir = directions.get(key)
+                  const shortDir = shortDirections.get(key)
+                  const blockedDir = blockedDirections.get(key)
+                  const direction = liveDir ?? shortDir ?? blockedDir
+                  const flowKind =
+                    shortDir || (liveDir && bypassWires.has(key))
+                      ? 'short'
+                      : liveDir
+                        ? 'live'
+                        : blockedDir
+                          ? 'blocked'
+                          : undefined
                   const currentLabel = graph.currentLabels?.[key]
                   const currentMark = !physical && arrow && currentLabel
                     ? currentLabelPoint(arrow, sheetWidth, height)
                     : undefined
                   const chosen =
                     selected?.type === 'wire' && pairKey(selected.from, selected.to) === key
+                  const flowText =
+                    flowKind === 'short'
+                      ? '，短路电流从 '
+                      : flowKind === 'blocked'
+                        ? '，探路电流到达断点方向从 '
+                        : '，电流从 '
                   return (
                     <g
                       key={key}
@@ -663,12 +690,13 @@ function Circuit({
                         b +
                         (currentLabel ? '，标记电流 ' + currentLabel : '') +
                         (direction
-                          ? '，电流从 ' + (direction === 1 ? a + ' 流向 ' + b : b + ' 流向 ' + a)
+                          ? flowText + (direction === 1 ? a + ' 流向 ' + b : b + ' 流向 ' + a)
                           : '')
                       }
                       aria-pressed={chosen}
                       className={ui.wire}
                       data-live={live.has(key)}
+                      data-flow={flowKind}
                       data-changed={graph.changes?.wires.includes(key)}
                       data-chosen={chosen}
                       onClick={() => {
@@ -685,6 +713,13 @@ function Circuit({
                       <path d={path} stroke="transparent" strokeWidth="13" />
                       {physical && <path d={path} className={ui.insulation} />}
                       <path d={physical ? path : route.visible} className={ui.line} />
+                      {flowKind && direction && (
+                        <path
+                          d={physical ? path : route.visible}
+                          className={ui.flowStream}
+                          data-reverse={direction < 0 || undefined}
+                        />
+                      )}
                       {arrow && direction && (
                         <path
                           className={ui.flowArrow}
@@ -917,6 +952,23 @@ function Circuit({
                           <path d="M11 -12 H17 M14 -15 V-9" />
                         </g>
                       )}
+                    </g>
+                  )
+                })}
+                {[...blockedPins].map((pin) => {
+                  const pt = pins.get(pin)
+                  if (!pt) {
+                    return null
+                  }
+                  return (
+                    <g
+                      key={'stop:' + pin}
+                      className={ui.blockStop}
+                      transform={`translate(${pt.x} ${pt.y})`}
+                      aria-hidden="true"
+                    >
+                      <circle r="5.5" />
+                      <path d="M-2.5 -2.5 L2.5 2.5 M-2.5 2.5 L2.5 -2.5" />
                     </g>
                   )
                 })}

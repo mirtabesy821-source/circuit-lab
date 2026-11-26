@@ -437,13 +437,57 @@ test('a manual open return receives an exact, verified repair and unchanged comp
 
 test('a bypassed lamp stays dark and the other series lamp lights, while a supply short stops both', () => {
   const graph = applyEdits(template('two_lamps_series'), [set('S', true), connect('L1.a', 'L1.b')])
-  const { findings, live } = inspectCircuit(graph)
+  const { findings, live, bypassWires } = inspectCircuit(graph)
   assert.ok(findings.some((f) => f.id === 'bypass:L1'))
   assert.equal(live.has('L1'), false)
   assert.equal(live.has('L2'), true)
+  assert.equal(bypassWires.has('L1.a|L1.b'), true)
   const short = inspectCircuit(applyEdits(graph, [connect('E.a', 'E.b')]))
   assert.equal(short.findings[0].id, 'short:E')
   assert.equal(short.live.size, 0)
+  assert.equal(short.shortDirections.get('E.a|E.b'), 1)
+  assert.equal(short.shortDirections.has('L2.a|L2.b'), false)
+})
+
+test('open main switch shows no current flow, while post-switch open and short faults visualize where current flows or stops', () => {
+  const series = template('two_lamps_series')
+  const openMain = inspectCircuit(series)
+  assert.equal(openMain.directions.size, 0)
+  assert.equal(openMain.shortDirections.size, 0)
+  assert.equal(openMain.blockedDirections.size, 0)
+  assert.equal(openMain.blockedPins.size, 0)
+
+  // Close main switch S and remove L2 in series: current passes L1 and stops at L2.a.
+  const seriesBreak = inspectCircuit(applyEdits(series, [set('S', true), set('L2', false)]))
+  assert.equal(seriesBreak.live.size, 0)
+  assert.ok(seriesBreak.blockedPins.has('L2.a'))
+  assert.ok(seriesBreak.blockedDirections.get('L1.b|L2.a') === 1)
+  assert.equal(seriesBreak.blockedDirections.has('L2.b|Jright1.a'), false)
+
+  // Parallel current measurement: close S and remove L1. L2 carries live current, L1 branch stops at L1.a, ammeter reads zero.
+  const parallelMeter = templateWorkspace({
+    action: 'open_experiment',
+    circuit: 'parallel_current_measurement',
+    meterPosition: 'branch1',
+  }).graphs[0]
+  const branchBreak = inspectCircuit(
+    applyEdits(parallelMeter, [set('S', true), set('L1', false)])
+  )
+  assert.ok(branchBreak.live.has('L2') && !branchBreak.live.has('L1'))
+  assert.equal(branchBreak.meters.get('A'), '无电流')
+  assert.ok(branchBreak.blockedPins.has('L1.a'))
+  assert.ok(branchBreak.blockedDirections.has('Jleft0.a|L1.a'))
+  assert.equal(branchBreak.blockedDirections.has('A.b|Jright0.a'), false)
+  assert.equal(branchBreak.blockedDirections.has('A.a|L1.b'), false)
+
+  // Supply short across parallel circuit: short path flows, lamp branches have no short current.
+  const parallelShort = inspectCircuit(
+    applyEdits(parallelMeter, [set('S', true), connect('Jleft2.a', 'Jright2.a')])
+  )
+  assert.equal(parallelShort.live.size, 0)
+  assert.ok(parallelShort.shortDirections.has('Jleft2.a|Jright2.a'))
+  assert.equal(parallelShort.shortDirections.has('Jleft0.a|L1.a'), false)
+  assert.equal(parallelShort.shortDirections.has('Jleft1.a|L2.a'), false)
 })
 
 test('opening one branch in a healthy parallel circuit preserves the other and its lamp', () => {

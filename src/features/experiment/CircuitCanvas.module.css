@@ -1,6 +1,11 @@
 .circuit {
   --wire: var(--dsw-alias-label-primary);
   --live: #087a66;
+  --live-pulse: #6ee7d2;
+  --short-color: #d9480f;
+  --short-pulse: #ffd43b;
+  --blocked-color: #c27803;
+  --blocked-pulse: #fcd34d;
   --change-color: #7541ae;
   --stage-height: max(240px, calc(100cqh - 150px));
   display: grid;
@@ -21,8 +26,16 @@
 .circuit[data-empty='true'] > :not(.viewport) {
   visibility: hidden;
 }
+.circuit[data-empty='true'] .viewport {
+  overflow: hidden;
+}
 body[data-ds-dark-theme] .circuit {
   --live: #61cdb6;
+  --live-pulse: #b2f5ea;
+  --short-color: #ff7a45;
+  --short-pulse: #ffe066;
+  --blocked-color: #f59f00;
+  --blocked-pulse: #ffe066;
   --change-color: #d0a1ff;
 }
 .heading {

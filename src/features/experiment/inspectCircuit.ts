@@ -153,7 +153,11 @@ export function inspectCircuit(g: CircuitGraph) {
   const neighbors = adjacency(g.wires.map(([a, b]) => ({ a: partOf(a), b: partOf(b) })))
   const visited = new Set<string>(),
     live = new Set<string>(),
-    directions = new Map<string, 1 | -1>()
+    directions = new Map<string, 1 | -1>(),
+    shortDirections = new Map<string, 1 | -1>(),
+    bypassWires = new Set<string>(),
+    blockedDirections = new Map<string, 1 | -1>(),
+    blockedPins = new Set<string>()
   const findings: Finding[] = []
   const meters = new Map<string, MeterState>()
   for (const part of g.parts) {
@@ -183,11 +187,33 @@ export function inspectCircuit(g: CircuitGraph) {
     for (const [id, direction] of result.directions) {
       directions.set(id, direction)
     }
+    for (const [id, direction] of result.shortDirections) {
+      shortDirections.set(id, direction)
+    }
+    for (const wireKey of result.bypassWires) {
+      bypassWires.add(wireKey)
+    }
+    for (const [id, direction] of result.blockedDirections) {
+      blockedDirections.set(id, direction)
+    }
+    for (const pin of result.blockedPins) {
+      blockedPins.add(pin)
+    }
     for (const [id, reading] of result.meters) {
       meters.set(id, reading)
     }
   }
-  return { findings, live, directions, schematic, meters }
+  return {
+    findings,
+    live,
+    directions,
+    shortDirections,
+    bypassWires,
+    blockedDirections,
+    blockedPins,
+    schematic,
+    meters,
+  }
 }
 
 function inspectSchematic(g: CircuitGraph) {
@@ -296,6 +322,10 @@ function inspectSchematic(g: CircuitGraph) {
     findings,
     live: new Set<string>(),
     directions: new Map<string, 1 | -1>(),
+    shortDirections: new Map<string, 1 | -1>(),
+    bypassWires: new Set<string>(),
+    blockedDirections: new Map<string, 1 | -1>(),
+    blockedPins: new Set<string>(),
     meters: new Map<string, MeterState>(),
   }
 }
@@ -334,11 +364,24 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
   const meters = new Map<string, MeterState>()
   let live = new Set<string>()
   let directions = new Map<string, 1 | -1>()
+  let shortDirections = new Map<string, 1 | -1>()
+  const bypassWires = new Set<string>()
+  const blockedDirections = new Map<string, 1 | -1>()
+  const blockedPins = new Set<string>()
   const sources = g.parts.filter(isSupply)
   const hint = (id: string, pin: string, title: string, reason: string, correction: string) =>
     findings.push({ id, pin, title, reason, correction })
   if (!g.parts.length) {
-    return { findings, live, directions, meters }
+    return {
+      findings,
+      live,
+      directions,
+      shortDirections,
+      bypassWires,
+      blockedDirections,
+      blockedPins,
+      meters,
+    }
   }
   if (sources.length !== 1) {
     hint(
@@ -350,7 +393,16 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
         ? '先保留一个电源，检查其供电回路。'
         : '加入电源，把工作支路接在它的两个不同端子之间。'
     )
-    return { findings, live, directions, meters }
+    return {
+      findings,
+      live,
+      directions,
+      shortDirections,
+      bypassWires,
+      blockedDirections,
+      blockedPins,
+      meters,
+    }
   }
   const s = sources[0],
     [pos, neg] = terminals(s)
@@ -447,6 +499,9 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
       }
     }
     const wire = bypassRoute(pos, neg, trace)
+    if (s.kind === 'cell') {
+      shortDirections = currentDirections(conductor, pos, neg)
+    }
     hint(
       'short:' + s.id,
       wire?.[1] ?? neg,
@@ -505,12 +560,14 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
       }
     }
   }
+  const bypassedPairs: { a: string; b: string; parents: Map<string, string> }[] = []
   for (const p of loads.filter(
     (p) => p.kind !== 'rheostat' && !(p.kind === 'diode' && diodeDirection === 1)
   )) {
     const [a, b] = terminals(p),
       parents = walk(a, metal)
     if (parents.has(b)) {
+      bypassedPairs.push({ a, b, parents })
       const w = bypassRoute(a, b, parents)
       hint(
         'bypass:' + p.id,
@@ -558,6 +615,178 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
     }
     if (live.size) {
       live.add(s.id)
+    }
+    if (s.kind === 'cell') {
+      for (const { a, b, parents } of bypassedPairs) {
+        let pin = b
+        while (pin !== a) {
+          const previous = parents.get(pin)
+          if (previous === undefined) {
+            break
+          }
+          const key = pairKey(previous, pin)
+          if (currents.has(key) && g.wires.some(([u, v]) => pairKey(u, v) === key)) {
+            bypassWires.add(key)
+          }
+          pin = previous
+        }
+      }
+      const hasSwitchedOnSupply = (() => {
+        if (switches.length === 0 || live.size > 0 || switches.every((sw) => sw.closed)) {
+          return true
+        }
+        if (switches.every((sw) => !sw.closed)) {
+          return false
+        }
+        const idealLoadLinks = g.parts
+          .filter((p) => !isSupply(p) && !['switch', 'junction', 'changeover'].includes(p.kind))
+          .flatMap((p) => {
+            const pins = terminals(p)
+            return pins.length === 2 ? [{ a: pins[0], b: pins[1] }] : []
+          })
+        const idealBase = [
+          ...g.wires.map(([a, b]) => ({ a, b })),
+          ...idealLoadLinks,
+          ...g.parts
+            .filter((p) => p.kind === 'changeover')
+            .map((p) => ({ a: p.id + '.a', b: p.id + (p.closed ? '.b' : '.c') })),
+        ]
+        const withAllSwitches = adjacency([
+          ...idealBase,
+          ...switches.map((sw) => ({ a: sw.id + '.a', b: sw.id + '.b' })),
+        ])
+        if (!walk(pos, withAllSwitches).has(neg)) {
+          return true
+        }
+        for (const openSw of switches.filter((sw) => !sw.closed)) {
+          const withoutOne = adjacency([
+            ...idealBase,
+            ...switches
+              .filter((sw) => sw !== openSw)
+              .map((sw) => ({ a: sw.id + '.a', b: sw.id + '.b' })),
+          ])
+          if (!walk(pos, withoutOne).has(neg)) {
+            return false
+          }
+        }
+        return true
+      })()
+
+      if (hasSwitchedOnSupply && g.wires.length > 0) {
+        const forbiddenPins = new Set<string>([neg, ...negativeMetal.keys()])
+        if (live.size > 0) {
+          for (const p of g.parts) {
+            for (const pin of terminals(p)) {
+              const v = volts.get(node(pin))
+              if (v !== undefined && v <= 1e-6) {
+                forbiddenPins.add(pin)
+              }
+            }
+          }
+        }
+        const visitedProbe = new Set<string>([pos])
+        const probeQueue: string[] = [pos]
+        if (live.size > 0) {
+          const liveAdj = adjacency([
+            ...g.wires
+              .filter(([a, b]) => currents.has(pairKey(a, b)))
+              .map(([a, b]) => ({ a, b })),
+            ...conductor.filter((e) => currents.has(e.key)),
+            ...loadEdges.filter((e) => currents.has(e.key)),
+          ])
+          for (const pin of walk(pos, liveAdj).keys()) {
+            if (!forbiddenPins.has(pin) && !visitedProbe.has(pin)) {
+              visitedProbe.add(pin)
+              probeQueue.push(pin)
+            }
+          }
+        }
+
+        type ProbeStep = { to: string; wireKey?: string; forward?: 1 | -1 }
+        const probeAdj = new Map<string, ProbeStep[]>()
+        const addStep = (from: string, to: string, wireKey?: string, forward?: 1 | -1) => {
+          const list = probeAdj.get(from) ?? []
+          list.push({ to, wireKey, forward })
+          probeAdj.set(from, list)
+        }
+        for (const [a, b] of g.wires) {
+          const key = pairKey(a, b)
+          if (currents.has(key)) {
+            continue
+          }
+          addStep(a, b, key, 1)
+          addStep(b, a, key, -1)
+        }
+        for (const e of conductor) {
+          addStep(e.a, e.b)
+          addStep(e.b, e.a)
+        }
+        for (const p of loads) {
+          if (!p.closed || live.has(p.id) || (diode === p && diodeDirection !== 1)) {
+            continue
+          }
+          if (p.kind === 'rheostat') {
+            const wiredPins = terminals(p).filter((pin) => degree.has(pin))
+            if (wiredPins.length >= 2) {
+              addStep(p.id + '.c', p.id + '.d')
+              addStep(p.id + '.d', p.id + '.c')
+              if (degree.has(p.id + '.a')) {
+                addStep(p.id + '.a', p.id + '.c')
+                addStep(p.id + '.c', p.id + '.a')
+              }
+              if (degree.has(p.id + '.b')) {
+                addStep(p.id + '.b', p.id + '.c')
+                addStep(p.id + '.c', p.id + '.b')
+              }
+            }
+          } else {
+            addStep(p.id + '.a', p.id + '.b')
+            addStep(p.id + '.b', p.id + '.a')
+          }
+        }
+
+        for (let i = 0; i < probeQueue.length; i++) {
+          const u = probeQueue[i]
+          for (const step of probeAdj.get(u) ?? []) {
+            if (forbiddenPins.has(step.to) || visitedProbe.has(step.to)) {
+              continue
+            }
+            visitedProbe.add(step.to)
+            probeQueue.push(step.to)
+            if (step.wireKey && step.forward && !currents.has(step.wireKey)) {
+              blockedDirections.set(step.wireKey, step.forward)
+            }
+          }
+        }
+
+        const partMap = new Map(g.parts.map((p) => [p.id, p]))
+        const hasSeriesMeterFinding = (id: string) =>
+          findings.some((f) => f.id === 'meter-series:' + id)
+        for (const pin of visitedProbe) {
+          if (pin === pos) {
+            continue
+          }
+          const partId = pin.slice(0, pin.indexOf('.'))
+          const part = partMap.get(partId)
+          if (!part) {
+            continue
+          }
+          const count = degree.get(pin) ?? 0
+          const isOpenPart =
+            !part.closed && ['switch', 'lamp', 'fuse'].includes(part.kind)
+          const isBlockedComponent =
+            (part.kind === 'voltmeter' && hasSeriesMeterFinding(part.id)) ||
+            part.kind === 'capacitor' ||
+            (isDiode(part.kind) && diodeDirection === -1) ||
+            (part.kind === 'changeover' && pin === part.id + '.a' && !degree.has(part.id + (part.closed ? '.b' : '.c')))
+          const isLoose =
+            (count === 0 && part.kind !== 'rheostat') ||
+            (part.kind === 'junction' && count === 1)
+          if (isOpenPart || isBlockedComponent || isLoose) {
+            blockedPins.add(pin)
+          }
+        }
+      }
     }
     const possible = adjacency([
       ...edges,
@@ -676,7 +905,16 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
           '按当前掷位沿公共端追踪，没有经过负载的闭合回路。',
           '核对两个掷端对应的导线，再拨动开关观察。'
         )
-        return { findings, live, directions, meters }
+        return {
+          findings,
+          live,
+          directions,
+          shortDirections,
+          bypassWires,
+          blockedDirections,
+          blockedPins,
+          meters,
+        }
       }
       if (!open && diode && diodeDirection === -1) {
         hint(
@@ -686,10 +924,28 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
           diode.id + ' 的阴极接在高电势侧，这条支路没有电流。',
           '若要让它正向导通，断开开关，对调二极管的两根引线。'
         )
-        return { findings, live, directions, meters }
+        return {
+          findings,
+          live,
+          directions,
+          shortDirections,
+          bypassWires,
+          blockedDirections,
+          blockedPins,
+          meters,
+        }
       }
       if (!open && g.parts.some((p) => p.kind === 'capacitor')) {
-        return { findings, live, directions, meters }
+        return {
+          findings,
+          live,
+          directions,
+          shortDirections,
+          bypassWires,
+          blockedDirections,
+          blockedPins,
+          meters,
+        }
       }
       hint(
         open ? 'open:' + open.id : 'no-loop',
@@ -717,5 +973,14 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
       }
     }
   }
-  return { findings, live, directions, meters }
+  return {
+    findings,
+    live,
+    directions,
+    shortDirections,
+    bypassWires,
+    blockedDirections,
+    blockedPins,
+    meters,
+  }
 }

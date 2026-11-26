@@ -1,0 +1,917 @@
+import type { ClientToolDefinition } from '../../services/api/types.js'
+import { LEFT_RAIL, RIGHT_RAIL } from './board.js'
+import {
+  parseExperimentResponse,
+  type ApplianceId,
+  type ExperimentCommand,
+  type MeterPosition,
+  type SwitchPosition,
+} from './contract.js'
+import {
+  applyEdits,
+  editGraph,
+  newPiece,
+  pairKey,
+  partNames,
+  type CircuitGraph,
+  type Edit,
+  type Kind,
+  type Piece,
+  type Wire,
+  type Workspace,
+  templateWorkspace,
+} from './editorGraph.js'
+import { inspectCircuit } from './inspectCircuit.js'
+import { compactCircuitLayout, layoutTextbookCircuit } from './textbookLayout.js'
+import { routeCircuit } from './wireRoute.js'
+
+export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
+  {
+    name: 'open_experiment',
+    description:
+      '打开课内标准电路模板。两灯串并联、两灯并联测电流（含甲图接线）、伏安法测电阻、串并联对照与家庭用电优先使用此工具，可附加自定义 title。',
+    input_schema: {
+      type: 'object',
+      properties: {
+        circuit: {
+          type: 'string',
+          enum: [
+            'two_lamps_series',
+            'two_lamps_parallel',
+            'parallel_current_measurement',
+            'voltmeter_ammeter_resistance',
+            'compare_experiments',
+            'open_appliance_circuit',
+          ],
+          description: '要生成的标准实验类型',
+        },
+        switchPosition: {
+          type: 'string',
+          enum: ['main', 'branches', 'main_and_branches'],
+          description: 'two_lamps_series 仅支持 main；two_lamps_parallel 支持全部三种',
+        },
+        meterPosition: {
+          type: 'string',
+          enum: ['branch1', 'branch2', 'main'],
+          description: 'parallel_current_measurement 时电流表位置',
+        },
+        connection: {
+          type: 'string',
+          enum: ['external', 'internal'],
+          description: 'voltmeter_ammeter_resistance 时电流表外接或内接',
+        },
+        appliances: {
+          type: 'array',
+          items: { type: 'string', enum: ['microwave', 'fridge', 'tv', 'fan', 'washer'] },
+          description: 'open_appliance_circuit 时选择的 1 到 4 种家用电器',
+        },
+        title: { type: 'string', description: '可选自定义电路标题' },
+      },
+      required: ['circuit'],
+    },
+  },
+  {
+    name: 'compose_circuit',
+    description:
+      '按串并联拓扑声明并自动生成标准教材布局电路（无需手算坐标和接线点）。适合多元件串并联、带电表/滑动变阻器/电阻/二极管/传感器等单电源电路。',
+    input_schema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '电路名称，如“测量小灯泡的电功率”' },
+        branches: {
+          type: 'array',
+          description: '从上到下排列的支路数组（单回路传 1 条支路；并联传多条支路）。每条支路为从左到右串联的元件列表',
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                kind: { type: 'string', description: '元件类型，如 lamp, resistor, ammeter, rheostat, switch, diode 等' },
+                id: { type: 'string', description: '唯一编号，如 L1, A1, R1, Rp' },
+                name: { type: 'string', description: '可选中文名称' },
+                closed: { type: 'boolean', description: '开关是否闭合或灯是否装入，默认开关断开、其余闭合' },
+                setting: { type: 'number', description: '电阻箱阻值(0-9999)、滑动变阻器百分比(0-100)或传感器档位(0-2)' },
+                rheostatMode: {
+                  type: 'string',
+                  enum: ['left_fixed', 'right_fixed', 'full_wire'],
+                  description: '滑动变阻器接法：left_fixed(默认，接 a 与滑片 d)、right_fixed(接滑片 c 与 b) 或 full_wire(接 a 与 b)',
+                },
+                reversedPolarity: { type: 'boolean', description: '是否故意反接电表或二极管极性以演示故障' },
+              },
+              required: ['kind', 'id'],
+            },
+          },
+        },
+        trunk: {
+          type: 'array',
+          description: '底边干路从左到右串联的元件列表，必须包含且仅包含一个电源(cell 或 ac)',
+          items: {
+            type: 'object',
+            properties: {
+              kind: { type: 'string' },
+              id: { type: 'string' },
+              name: { type: 'string' },
+              closed: { type: 'boolean' },
+              setting: { type: 'number' },
+              plusSide: {
+                type: 'string',
+                enum: ['left', 'right'],
+                description: '电源正极朝向，默认 left（左正右负，电流由左母线向上、经支路向右）',
+              },
+              reversedPolarity: { type: 'boolean' },
+            },
+            required: ['kind', 'id'],
+          },
+        },
+        railMeter: {
+          type: 'object',
+          description: '可选：竖直安装在左或右干路母线上的电流表/灵敏电流计',
+          properties: {
+            side: { type: 'string', enum: ['left', 'right'] },
+            id: { type: 'string' },
+            kind: { type: 'string', enum: ['ammeter', 'galvanometer'] },
+            reversedPolarity: { type: 'boolean' },
+          },
+          required: ['side', 'id'],
+        },
+        voltmeters: {
+          type: 'array',
+          description: '可选：并接测电压的电压表列表',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              across: {
+                description: '单个元件 id、同支路连续元件 id 数组（如 ["A","R"]），或 "parallel"/"supply"',
+              },
+              reversedPolarity: { type: 'boolean' },
+            },
+            required: ['id', 'across'],
+          },
+        },
+        currentLabels: {
+          type: 'array',
+          description: '可选：原理图支路或干路上的电流符号标记（如 I1, I2, I）',
+          items: {
+            type: 'object',
+            properties: {
+              target: { type: 'string', description: '对应元件 id 或 "main"' },
+              label: { type: 'string', description: '如 I1, I2, I' },
+            },
+            required: ['target', 'label'],
+          },
+        },
+      },
+      required: ['title', 'branches', 'trunk'],
+    },
+  },
+  {
+    name: 'edit_circuit',
+    description:
+      '对当前画布执行精确增删改、移动、翻转/竖放或改线操作。用于按学生要求修改现有电路，或搭建变压器/继电器/双控开关/桥式电路等特殊拓扑。',
+    input_schema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '可选更新电路标题' },
+        rearrange: { type: 'boolean', description: '是否尝试按教材规则重新规整位置' },
+        edits: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              op: {
+                type: 'string',
+                enum: ['add', 'remove', 'connect', 'disconnect', 'move', 'set', 'adjust'],
+              },
+              kind: { type: 'string' },
+              id: { type: 'string' },
+              x: { type: 'number' },
+              y: { type: 'number' },
+              rotation: { type: 'number' },
+              flipped: { type: 'boolean' },
+              from: { type: 'string' },
+              to: { type: 'string' },
+              closed: { type: 'boolean' },
+              value: { type: 'number' },
+            },
+            required: ['op'],
+          },
+        },
+      },
+      required: ['edits'],
+    },
+  },
+  {
+    name: 'explain_fault',
+    description: '聚焦并解释当前画布上存在的故障标注，保留现有接线不变。',
+    input_schema: {
+      type: 'object',
+      properties: {
+        fault: { type: 'string', description: '来自当前画布 findings 的 id' },
+        reason: { type: 'string', description: '简明故障原因' },
+        correction: { type: 'string', description: '基于当前端子的可执行修正方法' },
+      },
+      required: ['fault', 'reason', 'correction'],
+    },
+  },
+]
+
+type ComposeItem = {
+  kind: Kind
+  id: string
+  name?: string
+  closed?: boolean
+  setting?: number
+  rheostatMode?: 'left_fixed' | 'right_fixed' | 'full_wire'
+  plusSide?: 'left' | 'right'
+  reversedPolarity?: boolean
+}
+
+type ComposeRailMeter = {
+  side: 'left' | 'right'
+  id: string
+  kind: 'ammeter' | 'galvanometer'
+  reversedPolarity?: boolean
+}
+
+type ComposeVoltmeter = {
+  id: string
+  across: string | string[]
+  reversedPolarity?: boolean
+}
+
+type ComposeLabel = {
+  target: string
+  label: string
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+
+const validId = (id: unknown): id is string =>
+  typeof id === 'string' && /^[A-Za-z][\w-]{0,35}$/.test(id)
+
+const POLAR_KINDS = new Set<Kind>(['ammeter', 'voltmeter', 'diode', 'led'])
+const UNSUPPORTED_IN_COMPOSE = new Set<Kind>([
+  'junction',
+  'transformer',
+  'relay',
+  'changeover',
+  'earth',
+])
+
+function parseComposeItem(raw: unknown, allowSupplyProps: boolean): ComposeItem {
+  if (!isRecord(raw) || !validId(raw.id) || typeof raw.kind !== 'string') {
+    throw new Error('元件项缺少有效的 id 或 kind')
+  }
+  if (!Object.hasOwn(partNames, raw.kind)) {
+    throw new Error('未知元件类型：' + raw.kind)
+  }
+  const kind = raw.kind as Kind
+  if (UNSUPPORTED_IN_COMPOSE.has(kind)) {
+    throw new Error(`${kind} 属于特殊多端器件，请改用 edit_circuit 搭建`)
+  }
+  if (raw.closed !== undefined && typeof raw.closed !== 'boolean') {
+    throw new Error(`元件 ${raw.id} 的 closed 必须为布尔值`)
+  }
+  if (raw.setting !== undefined && (typeof raw.setting !== 'number' || !Number.isFinite(raw.setting))) {
+    throw new Error(`元件 ${raw.id} 的 setting 必须为数字`)
+  }
+  const rheostatMode = raw.rheostatMode
+  if (
+    rheostatMode !== undefined &&
+    rheostatMode !== 'left_fixed' &&
+    rheostatMode !== 'right_fixed' &&
+    rheostatMode !== 'full_wire'
+  ) {
+    throw new Error(`滑动变阻器 ${raw.id} 的 rheostatMode 无效`)
+  }
+  const plusSide = raw.plusSide
+  if (plusSide !== undefined && (!allowSupplyProps || (plusSide !== 'left' && plusSide !== 'right'))) {
+    throw new Error(`元件 ${raw.id} 的 plusSide 无效`)
+  }
+  return {
+    kind,
+    id: raw.id,
+    name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : undefined,
+    closed: raw.closed,
+    setting: raw.setting,
+    rheostatMode,
+    plusSide,
+    reversedPolarity: Boolean(raw.reversedPolarity),
+  }
+}
+
+export function composeCircuit(raw: unknown): CircuitGraph {
+  if (!isRecord(raw) || typeof raw.title !== 'string' || !raw.title.trim() || raw.title.length > 60) {
+    throw new Error('compose_circuit 需要 1–60 字的 title')
+  }
+  if (!Array.isArray(raw.branches) || raw.branches.length < 1 || raw.branches.length > 6) {
+    throw new Error('compose_circuit 需要 1 至 6 条支路（branches）')
+  }
+  if (!Array.isArray(raw.trunk) || raw.trunk.length < 1 || raw.trunk.length > 3) {
+    throw new Error('compose_circuit 需要 1 至 3 个干路元件（trunk）')
+  }
+  const branches = raw.branches.map((row) => {
+    if (!Array.isArray(row) || row.length < 1 || row.length > 4) {
+      throw new Error('每条支路需包含 1 至 4 个元件')
+    }
+    return row.map((item) => parseComposeItem(item, false))
+  })
+  const trunk = raw.trunk.map((item) => parseComposeItem(item, true))
+
+  let railMeter: ComposeRailMeter | undefined
+  if (raw.railMeter !== undefined) {
+    if (
+      !isRecord(raw.railMeter) ||
+      (raw.railMeter.side !== 'left' && raw.railMeter.side !== 'right') ||
+      !validId(raw.railMeter.id)
+    ) {
+      throw new Error('railMeter 需包含 side (left/right) 和合法 id')
+    }
+    const meterKind = raw.railMeter.kind ?? 'ammeter'
+    if (meterKind !== 'ammeter' && meterKind !== 'galvanometer') {
+      throw new Error('railMeter.kind 仅支持 ammeter 或 galvanometer')
+    }
+    railMeter = {
+      side: raw.railMeter.side,
+      id: raw.railMeter.id,
+      kind: meterKind,
+      reversedPolarity: Boolean(raw.railMeter.reversedPolarity),
+    }
+  }
+
+  const voltmeters: ComposeVoltmeter[] = []
+  if (raw.voltmeters !== undefined) {
+    if (!Array.isArray(raw.voltmeters)) {
+      throw new Error('voltmeters 必须为数组')
+    }
+    for (const v of raw.voltmeters) {
+      if (!isRecord(v) || !validId(v.id)) {
+        throw new Error('电压表项缺少合法 id')
+      }
+      if (typeof v.across === 'string' && v.across.trim()) {
+        voltmeters.push({
+          id: v.id,
+          across: v.across.trim(),
+          reversedPolarity: Boolean(v.reversedPolarity),
+        })
+      } else if (
+        Array.isArray(v.across) &&
+        v.across.length >= 1 &&
+        v.across.every((id) => typeof id === 'string' && id.trim())
+      ) {
+        voltmeters.push({
+          id: v.id,
+          across: v.across.map((id) => id.trim()),
+          reversedPolarity: Boolean(v.reversedPolarity),
+        })
+      } else {
+        throw new Error(`电压表 ${v.id} 的 across 参数无效`)
+      }
+    }
+  }
+
+  const usedIds = new Set<string>()
+  const registerId = (id: string) => {
+    if (usedIds.has(id)) {
+      throw new Error('元件编号重复：' + id)
+    }
+    usedIds.add(id)
+  }
+  for (const item of [...branches.flat(), ...trunk]) {
+    registerId(item.id)
+  }
+  if (railMeter) {
+    registerId(railMeter.id)
+  }
+  for (const v of voltmeters) {
+    registerId(v.id)
+  }
+
+  const suppliesInBranches = branches.flat().filter((item) => item.kind === 'cell' || item.kind === 'ac')
+  const suppliesInTrunk = trunk.filter((item) => item.kind === 'cell' || item.kind === 'ac')
+  if (suppliesInBranches.length > 0 || suppliesInTrunk.length !== 1) {
+    throw new Error('compose_circuit 必须在 trunk 中包含且仅包含一个电源（cell 或 ac）')
+  }
+  const supplyItem = suppliesInTrunk[0]
+  const plusSide: 'left' | 'right' = supplyItem.plusSide === 'right' ? 'right' : 'left'
+
+  const effectiveBranches: ComposeItem[][] = branches.map((row) => [...row])
+  const shuntVoltmeters: { id: string; spanIds: string[]; rowIdx: number; reversedPolarity: boolean }[] = []
+
+  // Resolve parallel-wide voltmeters as top rows, and span voltmeters anchored on specific rows.
+  const pendingShunts: ComposeVoltmeter[] = []
+  for (const v of voltmeters) {
+    if (v.across === 'parallel' || v.across === 'supply') {
+      effectiveBranches.unshift([
+        { kind: 'voltmeter', id: v.id, reversedPolarity: v.reversedPolarity },
+      ])
+    } else {
+      pendingShunts.push(v)
+    }
+  }
+
+  const allRows = [...effectiveBranches, trunk]
+  const usedSpans = new Set<string>()
+  for (const v of pendingShunts) {
+    const targets = Array.isArray(v.across) ? v.across : [v.across]
+    const rowIdx = allRows.findIndex((row) => targets.every((id) => row.some((p) => p.id === id)))
+    if (rowIdx < 0) {
+      throw new Error(`电压表 ${v.id} 跨接的元件不在同一支路中：${targets.join(', ')}`)
+    }
+    const row = allRows[rowIdx]
+    const indices = targets.map((id) => row.findIndex((p) => p.id === id)).sort((a, b) => a - b)
+    for (let i = 1; i < indices.length; i++) {
+      if (indices[i] !== indices[i - 1] + 1) {
+        throw new Error(`电压表 ${v.id} 跨接的元件在支路中必须连续排列`)
+      }
+    }
+    const spanIds = indices.map((idx) => row[idx].id)
+    const spanKey = `${rowIdx}:${indices[0]}:${indices[indices.length - 1]}`
+    if (usedSpans.has(spanKey)) {
+      throw new Error(`同一段元件两端仅支持挂接一只电压表（${spanIds.join('–')}）`)
+    }
+    usedSpans.add(spanKey)
+    shuntVoltmeters.push({
+      id: v.id,
+      spanIds,
+      rowIdx,
+      reversedPolarity: Boolean(v.reversedPolarity),
+    })
+  }
+
+  const shuntedRows = new Set(shuntVoltmeters.map((s) => s.rowIdx))
+  const spanHasRheostatByRow = new Set<number>()
+  for (const s of shuntVoltmeters) {
+    if (s.spanIds.some((id) => allRows[s.rowIdx].some((p) => p.id === id && p.kind === 'rheostat'))) {
+      spanHasRheostatByRow.add(s.rowIdx)
+    }
+  }
+
+  const rowHeights: number[] = []
+  for (let r = 0; r < allRows.length; r++) {
+    const hasV = shuntedRows.has(r)
+    const hasRp = allRows[r].some((p) => p.kind === 'rheostat')
+    const vOnRp = spanHasRheostatByRow.has(r)
+    if (r === 0) {
+      rowHeights.push(85 + (vOnRp ? 68 : hasV ? 40 : hasRp ? 18 : 0))
+    } else {
+      const baseGap = r === allRows.length - 1 && railMeter ? 146 : 98
+      const extraGap = vOnRp ? 103 : hasV ? 75 : hasRp ? 30 : 0
+      rowHeights.push(rowHeights[r - 1] + baseGap + extraGap)
+    }
+  }
+
+  const columns = Math.max(...allRows.map((r) => r.length))
+  const spacing = 160
+  const leftX = railMeter?.side === 'left' ? 48 : LEFT_RAIL
+  const railSpan = Math.max(RIGHT_RAIL - leftX, 200 + spacing * (columns - 1))
+  const rightX = leftX + railSpan
+
+  const parts: Piece[] = []
+  const wires: Wire[] = []
+  const placed: Record<string, Piece> = Object.create(null)
+  const itemById = new Map<string, ComposeItem>()
+  const wireByPartId = new Map<string, Wire>()
+  let mainLabelWire: Wire | undefined
+
+  const makeJunction = (id: string, x: number, y: number): string => {
+    while (usedIds.has(id)) {
+      id += '_'
+    }
+    usedIds.add(id)
+    parts.push(newPiece('junction', id, { x, y }))
+    return id + '.a'
+  }
+
+  const shuntedPartIds = new Set(shuntVoltmeters.flatMap((s) => s.spanIds))
+
+  allRows.forEach((row, r) => {
+    const y = rowHeights[r]
+    const isTrunkRow = r === allRows.length - 1
+    const leftId = 'Jleft' + r
+    const rightId = 'Jright' + r
+    parts.push(newPiece('junction', leftId, { x: leftX, y }))
+    parts.push(newPiece('junction', rightId, { x: rightX, y }))
+
+    if (r > 0) {
+      const prevLeft = 'Jleft' + (r - 1) + '.a'
+      const curLeft = leftId + '.a'
+      const prevRight = 'Jright' + (r - 1) + '.a'
+      const curRight = rightId + '.a'
+      if (isTrunkRow && railMeter) {
+        const sideX = railMeter.side === 'left' ? leftX : rightX
+        const midY = Math.round((rowHeights[r - 1] + y) / 2)
+        // rotation=270: unflipped has .a at bottom (+38) and .b at top (-38).
+        const defaultFlip =
+          railMeter.side === 'left' ? plusSide === 'right' : plusSide === 'left'
+        const flipped = railMeter.reversedPolarity ? !defaultFlip : defaultFlip
+        const meterPiece: Piece = {
+          ...newPiece(railMeter.kind, railMeter.id, { x: sideX, y: midY }),
+          rotation: 270,
+          ...(flipped ? { flipped: true } : {}),
+        }
+        parts.push(meterPiece)
+        placed[meterPiece.id] = meterPiece
+        const topPin = railMeter.id + (flipped ? '.a' : '.b')
+        const bottomPin = railMeter.id + (flipped ? '.b' : '.a')
+        const prevSide = railMeter.side === 'left' ? prevLeft : prevRight
+        const curSide = railMeter.side === 'left' ? curLeft : curRight
+        wires.push([prevSide, topPin], [bottomPin, curSide])
+        if (railMeter.side === 'left') {
+          wires.push([prevRight, curRight])
+          mainLabelWire = [prevRight, curRight]
+        } else {
+          wires.push([prevLeft, curLeft])
+          mainLabelWire = [prevLeft, curLeft]
+        }
+      } else {
+        wires.push([prevLeft, curLeft], [prevRight, curRight])
+        if (isTrunkRow) {
+          mainLabelWire = [prevRight, curRight]
+        }
+      }
+    }
+
+    const slots = isTrunkRow ? row.length : columns
+    const firstX = leftX + (railSpan - spacing * (slots - 1)) / 2
+    let previous = leftId + '.a'
+
+    row.forEach((item, col) => {
+      itemById.set(item.id, item)
+      const x = Math.round(firstX + spacing * col)
+      let flipped = false
+      if (item.kind === 'cell' || item.kind === 'ac') {
+        flipped = plusSide === 'right'
+      } else if (POLAR_KINDS.has(item.kind)) {
+        const defaultFlip = isTrunkRow ? plusSide === 'left' : plusSide === 'right'
+        flipped = item.reversedPolarity ? !defaultFlip : defaultFlip
+      }
+      const piece: Piece = {
+        ...newPiece(item.kind, item.id, { x, y }),
+        ...(item.name ? { name: item.name } : {}),
+        closed: item.closed ?? item.kind !== 'switch',
+        ...(item.setting !== undefined ? { setting: item.setting } : {}),
+        ...(flipped ? { flipped: true } : {}),
+      }
+      parts.push(piece)
+      placed[piece.id] = piece
+
+      if (item.kind === 'rheostat') {
+        const mode = item.rheostatMode ?? 'left_fixed'
+        if (mode === 'full_wire') {
+          const w: Wire = [previous, item.id + '.a']
+          wires.push(w)
+          wireByPartId.set(item.id, w)
+          previous = item.id + '.b'
+        } else if (mode === 'left_fixed') {
+          let leftTarget = item.id + '.a'
+          if (shuntedPartIds.has(item.id)) {
+            const jLeft = makeJunction('JshL_' + item.id, x - 54, y)
+            wires.push([previous, jLeft])
+            leftTarget = item.id + '.a'
+            wires.push([jLeft, leftTarget])
+          } else {
+            wires.push([previous, leftTarget])
+          }
+          wireByPartId.set(item.id, [previous, leftTarget])
+          const isLastInRow = col === row.length - 1
+          if (isLastInRow && !shuntedRows.has(r)) {
+            const jTopRight = makeJunction('Jrp_' + item.id, rightX, y - 42)
+            wires.push([item.id + '.d', jTopRight])
+            previous = jTopRight
+          } else {
+            const jTop = makeJunction('JrpA_' + item.id, x + 54, y - 42)
+            const jBot = makeJunction('JrpB_' + item.id, x + 54, y)
+            wires.push([item.id + '.d', jTop], [jTop, jBot])
+            previous = jBot
+          }
+        } else {
+          const jBot = makeJunction('JrpA_' + item.id, x - 54, y)
+          const jTop = makeJunction('JrpB_' + item.id, x - 54, y - 42)
+          wires.push([previous, jBot], [jBot, jTop], [jTop, item.id + '.c'])
+          wireByPartId.set(item.id, [previous, jBot])
+          if (shuntedPartIds.has(item.id)) {
+            const jRight = makeJunction('JshR_' + item.id, x + 54, y)
+            wires.push([item.id + '.b', jRight])
+            previous = jRight
+          } else {
+            previous = item.id + '.b'
+          }
+        }
+      } else {
+        const enterPin = item.id + (flipped ? '.b' : '.a')
+        const exitPin = item.id + (flipped ? '.a' : '.b')
+        const w: Wire = [previous, enterPin]
+        wires.push(w)
+        wireByPartId.set(item.id, w)
+        previous = exitPin
+      }
+    })
+    const endWire: Wire = [previous, rightId + '.a']
+    wires.push(endWire)
+    const lastItem = row.at(-1)
+    if (lastItem && !wireByPartId.has(lastItem.id)) {
+      wireByPartId.set(lastItem.id, endWire)
+    }
+  })
+
+  for (const shunt of shuntVoltmeters) {
+    const firstTarget = placed[shunt.spanIds[0]]
+    const lastTarget = placed[shunt.spanIds[shunt.spanIds.length - 1]]
+    const isTrunkRow = shunt.rowIdx === allRows.length - 1
+    const spanHasRheostat = shunt.spanIds.some((id) => placed[id].kind === 'rheostat')
+    const yV = firstTarget.y - (spanHasRheostat ? 96 : 68)
+    const xV = Math.round((firstTarget.x + lastTarget.x) / 2)
+    const defaultFlip = isTrunkRow ? plusSide === 'left' : plusSide === 'right'
+    const vFlipped = shunt.reversedPolarity ? !defaultFlip : defaultFlip
+    const vPiece: Piece = {
+      ...newPiece('voltmeter', shunt.id, { x: xV, y: yV }),
+      ...(vFlipped ? { flipped: true } : {}),
+    }
+    parts.push(vPiece)
+    placed[vPiece.id] = vPiece
+    const vLeftPin = shunt.id + (vFlipped ? '.b' : '.a')
+    const vRightPin = shunt.id + (vFlipped ? '.a' : '.b')
+
+    const leftMeta = itemById.get(firstTarget.id)
+    const rightMeta = itemById.get(lastTarget.id)
+
+    if (firstTarget === lastTarget && firstTarget.kind !== 'rheostat') {
+      const targetLeftPin = firstTarget.id + (firstTarget.flipped ? '.b' : '.a')
+      const targetRightPin = lastTarget.id + (lastTarget.flipped ? '.a' : '.b')
+      wires.push([vLeftPin, targetLeftPin], [vRightPin, targetRightPin])
+    } else {
+      const leftAnchorX =
+        firstTarget.kind === 'rheostat' && (leftMeta?.rheostatMode ?? 'left_fixed') !== 'full_wire'
+          ? firstTarget.x - 54
+          : firstTarget.x - 38
+      const rightAnchorX =
+        lastTarget.kind === 'rheostat' && (rightMeta?.rheostatMode ?? 'left_fixed') !== 'full_wire'
+          ? lastTarget.x + 54
+          : lastTarget.x + 38
+
+      const findLeftTap = () => {
+        if (firstTarget.kind === 'rheostat' && (leftMeta?.rheostatMode ?? 'left_fixed') !== 'full_wire') {
+          const j = parts.find(
+            (p) => p.kind === 'junction' && p.x === leftAnchorX && p.y === firstTarget.y
+          )
+          if (j) {
+            return j.id + '.a'
+          }
+        }
+        return firstTarget.id + (firstTarget.flipped ? '.b' : '.a')
+      }
+      const findRightTap = () => {
+        if (lastTarget.kind === 'rheostat' && (rightMeta?.rheostatMode ?? 'left_fixed') !== 'full_wire') {
+          const j = parts.find(
+            (p) => p.kind === 'junction' && p.x === rightAnchorX && p.y === lastTarget.y
+          )
+          if (j) {
+            return j.id + '.a'
+          }
+        }
+        return lastTarget.id + (lastTarget.flipped ? '.a' : '.b')
+      }
+      const leftTap = findLeftTap()
+      const rightTap = findRightTap()
+      const jVL = makeJunction('JvL_' + shunt.id, leftAnchorX, yV)
+      const jVR = makeJunction('JvR_' + shunt.id, rightAnchorX, yV)
+      wires.push([vLeftPin, jVL], [jVL, leftTap], [vRightPin, jVR], [jVR, rightTap])
+    }
+  }
+
+  let currentLabels: Record<string, string> | undefined
+  if (Array.isArray(raw.currentLabels) && raw.currentLabels.length > 0) {
+    currentLabels = {}
+    for (const entry of raw.currentLabels as ComposeLabel[]) {
+      if (!isRecord(entry) || typeof entry.target !== 'string' || typeof entry.label !== 'string') {
+        continue
+      }
+      const targetWire =
+        entry.target === 'main' ? mainLabelWire : wireByPartId.get(entry.target)
+      if (targetWire) {
+        currentLabels[pairKey(targetWire[0], targetWire[1])] = entry.label.trim()
+      }
+    }
+    if (Object.keys(currentLabels).length === 0) {
+      currentLabels = undefined
+    }
+  }
+
+  return {
+    title: raw.title.trim(),
+    parts,
+    wires,
+    ...(currentLabels ? { currentLabels } : {}),
+    checked: false,
+  }
+}
+
+export function inspectWorkspaceForTool(workspace: Workspace) {
+  const graph = workspace.graphs[workspace.active]
+  const initial = inspectCircuit(graph)
+  const closedGraph: CircuitGraph = {
+    ...graph,
+    parts: graph.parts.map((p) => (p.kind === 'switch' ? { ...p, closed: true } : p)),
+  }
+  const hasOpenSwitch = graph.parts.some((p) => p.kind === 'switch' && !p.closed)
+  const closed = hasOpenSwitch ? inspectCircuit(closedGraph) : initial
+  const maxY = graph.parts.reduce((m, p) => Math.max(m, p.y + 70), 320)
+  const routed = routeCircuit(graph.parts, graph.wires, maxY)
+  const crossingGaps = routed.routes.filter((r) => r.visible !== r.full).length
+  const maxBends = routed.routes.reduce((m, r) => Math.max(m, Math.max(0, r.points.length - 2)), 0)
+  const activeFindings = closed.findings.filter(
+    (f) =>
+      f.id.startsWith('polarity:') ||
+      f.id.startsWith('loose:') ||
+      f.id.startsWith('short:') ||
+      f.id.startsWith('switch-short:') ||
+      f.id.startsWith('bypass:') ||
+      f.id.startsWith('meter-short:') ||
+      f.id.startsWith('meter-series:')
+  )
+  const needsReview = activeFindings.length > 0 || routed.crowded
+  return {
+    title: graph.title,
+    partIds: graph.parts.filter((p) => p.kind !== 'junction').map((p) => p.id),
+    wires: graph.wires,
+    wireCount: graph.wires.length,
+    initialState: {
+      openSwitches: graph.parts.filter((p) => p.kind === 'switch' && !p.closed).map((p) => p.id),
+      liveParts: [...initial.live],
+      meters: Object.fromEntries(initial.meters),
+      findings: initial.findings.map((f) => ({ id: f.id, title: f.title, pin: f.pin })),
+    },
+    whenAllSwitchesClosed: {
+      liveParts: [...closed.live],
+      meters: Object.fromEntries(closed.meters),
+      findings: closed.findings.map((f) => ({ id: f.id, title: f.title, pin: f.pin })),
+    },
+    layoutQuality: {
+      crowded: routed.crowded,
+      crossingGaps,
+      maxBends,
+    },
+    reviewHint: needsReview
+      ? '自检发现接线/极性异常或布线拥堵：若非题设故意演示的故障，请再调用一次工具修正后再输出解答。'
+      : '自检通过（电路拓扑与布线正常），请直接向学生输出中文解析正文，不要在正文中再输出 circuit 代码块。',
+  }
+}
+
+export type ToolExecutionOutcome = {
+  workspace: Workspace
+  output: string
+  isError: boolean
+  isExplanationOnly?: boolean
+}
+
+export function executeCircuitTool(
+  name: string,
+  input: Record<string, unknown>,
+  workspace: Workspace
+): ToolExecutionOutcome {
+  try {
+    if (name === 'open_experiment') {
+      let command: ExperimentCommand
+      const circuit = input.circuit
+      if (circuit === 'compare_experiments') {
+        command = parseExperimentResponse({
+          action: 'compare_experiments',
+          circuits: ['two_lamps_series', 'two_lamps_parallel'],
+          switchPosition: 'main',
+        }) as ExperimentCommand
+      } else if (circuit === 'open_appliance_circuit') {
+        command = parseExperimentResponse({
+          action: 'open_appliance_circuit',
+          appliances: input.appliances as ApplianceId[],
+        }) as ExperimentCommand
+      } else if (circuit === 'parallel_current_measurement') {
+        command = parseExperimentResponse({
+          action: 'open_experiment',
+          circuit,
+          meterPosition: (input.meterPosition ?? 'branch1') as MeterPosition,
+        }) as ExperimentCommand
+      } else if (circuit === 'voltmeter_ammeter_resistance') {
+        command = parseExperimentResponse({
+          action: 'open_experiment',
+          circuit,
+          connection: (input.connection ?? 'external') as 'external' | 'internal',
+        }) as ExperimentCommand
+      } else {
+        command = parseExperimentResponse({
+          action: 'open_experiment',
+          circuit,
+          switchPosition: (input.switchPosition ?? 'main') as SwitchPosition,
+        }) as ExperimentCommand
+      }
+      const next = templateWorkspace(command)
+      if (typeof input.title === 'string' && input.title.trim() && input.title.length <= 60) {
+        const title = input.title.trim()
+        next.graphs = next.graphs.map((g, i) => (i === 0 ? { ...g, title } : g))
+      }
+      return {
+        workspace: next,
+        output: JSON.stringify(inspectWorkspaceForTool(next)),
+        isError: false,
+      }
+    }
+
+    if (name === 'compose_circuit') {
+      const graph = composeCircuit(input)
+      const next = editGraph(workspace, workspace.active, graph)
+      return {
+        workspace: next,
+        output: JSON.stringify(inspectWorkspaceForTool(next)),
+        isError: false,
+      }
+    }
+
+    if (name === 'edit_circuit') {
+      if (!Array.isArray(input.edits) || !input.edits.length || input.edits.length > 240) {
+        throw new Error('edits 必须为 1 至 240 条操作')
+      }
+      const graph = workspace.graphs[workspace.active]
+      const changed = applyEdits(graph, input.edits as Edit[])
+      if (input.title !== undefined) {
+        if (typeof input.title !== 'string' || !input.title.trim() || input.title.length > 60) {
+          throw new Error('电路名称无效')
+        }
+        changed.title = input.title.trim()
+      }
+      let drawing = changed
+      if (!graph.parts.length || input.rearrange === true) {
+        const clean = changed.changes ? { ...changed, changes: undefined } : changed
+        const textbook = layoutTextbookCircuit(clean)
+        if (textbook !== clean) {
+          drawing = textbook
+        } else if (!graph.parts.length) {
+          drawing = compactCircuitLayout(changed)
+        }
+        const short = inspectCircuit(drawing).findings.find(
+          (f) => f.id.startsWith('switch-short:') || f.id.startsWith('short:')
+        )
+        if (short) {
+          drawing = { ...drawing, checked: true, focus: short.id }
+        }
+      }
+      const next = editGraph(workspace, workspace.active, drawing)
+      return {
+        workspace: next,
+        output: JSON.stringify(inspectWorkspaceForTool(next)),
+        isError: false,
+      }
+    }
+
+    if (name === 'explain_fault') {
+      const graph = workspace.graphs[workspace.active]
+      const currentFindings = inspectCircuit(graph).findings
+      const finding = currentFindings.find((f) => f.id === input.fault)
+      if (
+        !finding ||
+        typeof input.reason !== 'string' ||
+        !input.reason.trim() ||
+        typeof input.correction !== 'string' ||
+        !input.correction.trim() ||
+        input.reason.length > 600 ||
+        input.correction.length > 600
+      ) {
+        return {
+          workspace,
+          output: JSON.stringify({
+            error: '未找到对应的故障编号或解释内容过长',
+            availableFindings: currentFindings.map((f) => ({ id: f.id, title: f.title, pin: f.pin })),
+          }),
+          isError: true,
+        }
+      }
+      const next = editGraph(workspace, workspace.active, {
+        ...graph,
+        checked: true,
+        focus: finding.id,
+        explanation: { fault: finding.id, reason: input.reason, correction: input.correction },
+      })
+      return {
+        workspace: next,
+        output: JSON.stringify({ ok: true, focusedFault: finding.id }),
+        isError: false,
+        isExplanationOnly: true,
+      }
+    }
+
+    return {
+      workspace,
+      output: JSON.stringify({ error: '未知工具名称：' + name }),
+      isError: true,
+    }
+  } catch (error) {
+    return {
+      workspace,
+      output: JSON.stringify({
+        error: error instanceof Error ? error.message : String(error),
+      }),
+      isError: true,
+    }
+  }
+}
