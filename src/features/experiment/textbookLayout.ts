@@ -10,6 +10,7 @@ import {
   type Piece,
   type Wire,
 } from './editorGraph.js'
+import { routeCircuit } from './wireRoute.js'
 
 type Net = { devices: Piece[]; junctions: Piece[] }
 type Step = { part: Piece; left: Net; right: Net; reversed: boolean }
@@ -519,6 +520,75 @@ export function compactCircuitLayout(graph: CircuitGraph): CircuitGraph {
     p.x = clamped.x
     p.y = clamped.y
   }
+
+  // Step C: If residual wire crossings remain, try flipping horizontal parts or swapping adjacent peers.
+  if (graph.wires.length > 0 && graph.wires.length <= 36) {
+    const routeMetrics = (candidate: Piece[]) => {
+      const h = Math.max(360, ...candidate.map((p) => p.y + 70))
+      const w = Math.max(VIEW_WIDTH, ...candidate.map((p) => p.x + 60))
+      const routed = routeCircuit(candidate, graph.wires, h, w)
+      const crossings = routed.routes.filter((r) => r.full !== r.visible).length
+      const length = routed.routes.reduce(
+        (sum, r) =>
+          sum +
+          r.points
+            .slice(1)
+            .reduce(
+              (acc, pt, idx) =>
+                acc + Math.abs(pt.x - r.points[idx].x) + Math.abs(pt.y - r.points[idx].y),
+              0
+            ),
+        0
+      )
+      return { crowded: routed.crowded, crossings, length }
+    }
+    let bestScore = routeMetrics(nextParts)
+    if (bestScore.crossings > 0 || bestScore.crowded) {
+      const isBetter = (
+        next: { crowded: boolean; crossings: number; length: number },
+        cur: { crowded: boolean; crossings: number; length: number }
+      ) =>
+        (next.crossings < cur.crossings && (!next.crowded || cur.crowded)) ||
+        (next.crossings === cur.crossings && !next.crowded && cur.crowded)
+      for (const p of nextParts) {
+        if (p.kind === 'junction' || p.rotation || isSupply(p)) {
+          continue
+        }
+        const origFlipped = p.flipped
+        p.flipped = !origFlipped || undefined
+        const score = routeMetrics(nextParts)
+        if (isBetter(score, bestScore)) {
+          bestScore = score
+        } else {
+          p.flipped = origFlipped
+        }
+      }
+      if (bestScore.crossings > 0 || bestScore.crowded) {
+        for (const row of rows) {
+          for (let i = 0; i + 1 < row.items.length; i++) {
+            const left = row.items[i]
+            const right = row.items[i + 1]
+            if (left.rotation || right.rotation) {
+              continue
+            }
+            const tmpX = left.x
+            left.x = right.x
+            right.x = tmpX
+            const score = routeMetrics(nextParts)
+            if (isBetter(score, bestScore)) {
+              bestScore = score
+              row.items[i] = right
+              row.items[i + 1] = left
+            } else {
+              right.x = left.x
+              left.x = tmpX
+            }
+          }
+        }
+      }
+    }
+  }
+
   const unchanged = graph.parts.every((orig, i) => {
     const cur = nextParts[i]
     return (

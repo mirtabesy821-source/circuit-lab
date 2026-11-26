@@ -122,12 +122,37 @@ function optionsFor(start: Point, end: Point, wire: Wire, boxes: Box[], height: 
       return
     }
     const hits = segments.reduce((n, s) => n + obstacles.filter((box) => inBox(s, box)).length, 0)
+    const shortSegs =
+      length(start, end) >= 28 && segments.length > 1
+        ? segments.filter((s) => length(s.a, s.b) < 14).length
+        : 0
     const cost =
-      hits * 1e7 + segments.reduce((n, s) => n + length(s.a, s.b), 0) + 14 * (segments.length - 1)
+      hits * 1e7 +
+      segments.reduce((n, s) => n + length(s.a, s.b), 0) +
+      48 * (segments.length - 1) +
+      35 * shortSegs
     options.push({ points, segments, cost, blocked: hits > 0 })
   }
-  const xTracks = new Set([4, width - 4, start.x, end.x, (start.x + end.x) / 2])
-  const yTracks = new Set([32, height - 5, start.y, end.y, (start.y + end.y) / 2])
+  const xTracks = new Set([
+    4,
+    12,
+    20,
+    width - 20,
+    width - 12,
+    width - 4,
+    start.x,
+    end.x,
+    (start.x + end.x) / 2,
+  ])
+  const yTracks = new Set([
+    30,
+    38,
+    height - 13,
+    height - 5,
+    start.y,
+    end.y,
+    (start.y + end.y) / 2,
+  ])
   for (const b of obstacles) {
     if (b.pin) {
       continue
@@ -139,11 +164,11 @@ function optionsFor(start: Point, end: Point, wire: Wire, boxes: Box[], height: 
   }
   // Keep the perimeter, endpoint tracks and nearest obstacle corridors on a densely populated board.
   function nearby(tracks: Set<number>, from: number, to: number) {
-    if (tracks.size <= 23) {
+    if (tracks.size <= 31) {
       return tracks
     }
     const all = [...tracks],
-      kept = new Set(all.slice(0, 5))
+      kept = new Set(all.slice(0, 10))
     for (const ref of [from, (from + to) / 2, to]) {
       for (const v of all.sort((a, b) => Math.abs(a - ref) - Math.abs(b - ref)).slice(0, 6)) {
         kept.add(v)
@@ -170,7 +195,9 @@ function optionsFor(start: Point, end: Point, wire: Wire, boxes: Box[], height: 
     }
   }
   // Separate conductors that leave collinear terminals or parallel rows on different tracks.
-  const levels = (p: Point) => [Math.max(30, p.y - 12), Math.min(height - 3, p.y + 12)]
+  const levels = (p: Point) => [
+    ...new Set([p.y, Math.max(30, p.y - 12), Math.min(height - 3, p.y + 12)]),
+  ]
   for (const y of levels(start)) {
     for (const z of levels(end)) {
       for (const x of xs) {
@@ -197,11 +224,60 @@ function contactCost(path: Path, other: Path, shared: Point[]) {
         cost += 1e6 + hit
       } else if (!shared.some((p) => same(p, hit))) {
         const corner = [s.a, s.b, t.a, t.b].some((p) => length(p, hit) < 7)
-        cost += corner ? 1e5 : 1e4
+        cost += corner ? 2e5 : 5e4
       }
     }
   }
   return cost
+}
+
+class MinHeap {
+  private items: { state: number; score: number }[] = []
+  get size() {
+    return this.items.length
+  }
+  push(state: number, score: number) {
+    this.items.push({ state, score })
+    let i = this.items.length - 1
+    while (i > 0) {
+      const p = (i - 1) >> 1
+      if (this.items[p].score <= this.items[i].score) {
+        break
+      }
+      const tmp = this.items[p]
+      this.items[p] = this.items[i]
+      this.items[i] = tmp
+      i = p
+    }
+  }
+  pop() {
+    const top = this.items[0]
+    const last = this.items.pop()
+    if (last && this.items.length > 0) {
+      this.items[0] = last
+      let i = 0
+      const n = this.items.length
+      while (true) {
+        const l = 2 * i + 1,
+          r = l + 1
+        let smallest = i
+        if (l < n && this.items[l].score < this.items[smallest].score) {
+          smallest = l
+        }
+        if (r < n && this.items[r].score < this.items[smallest].score) {
+          smallest = r
+        }
+        if (smallest === i) {
+          break
+        }
+        const tmp = this.items[i]
+        this.items[i] = this.items[smallest]
+        this.items[smallest] = tmp
+        i = smallest
+      }
+    }
+    return top
+  }
 }
 
 // Search the remaining free corridors when the fixed candidate shapes cannot avoid another wire.
@@ -213,21 +289,21 @@ function detour(
   height: number,
   width: number
 ): Path | undefined {
-  const xs = new Set([3, width - 3, start.x, end.x])
-  const ys = new Set([30, height - 3, start.y, end.y])
-  function tracks(x: number, y: number) {
-    for (const offset of [-7, 7]) {
+  const xs = new Set([3, 11, 19, width - 19, width - 11, width - 3, start.x, end.x])
+  const ys = new Set([30, 38, height - 19, height - 11, height - 3, start.y, end.y])
+  function tracks(x: number, y: number, offsets: readonly number[]) {
+    for (const offset of offsets) {
       xs.add(Math.max(3, Math.min(width - 3, x + offset)))
       ys.add(Math.max(30, Math.min(height - 3, y + offset)))
     }
   }
   for (const b of boxes) {
-    tracks(b.left, b.top)
-    tracks(b.right, b.bottom)
+    tracks(b.left, b.top, [-7, 7])
+    tracks(b.right, b.bottom, [-7, 7])
   }
   for (const { path } of occupied) {
     for (const p of path.points) {
-      tracks(p.x, p.y)
+      tracks(p.x, p.y, [-7, 7, -15, 15])
     }
   }
   const x = [...xs].sort((a, b) => a - b),
@@ -239,25 +315,20 @@ function detour(
   const parent = new Map<number, number>(),
     cost = new Float64Array(2 * x.length * y.length).fill(Infinity)
   // Each grid cell has horizontal and vertical arrival states so a bend has an explicit cost.
-  const frontier = new Map<number, number>([
-    [2 * origin, 0],
-    [2 * origin + 1, 0],
-  ])
+  const heap = new MinHeap()
+  heap.push(2 * origin, 0)
+  heap.push(2 * origin + 1, 0)
   cost[2 * origin] = 0
   cost[2 * origin + 1] = 0
   // Bound interactive routing work on crowded, user-drawn boards. Residual crossings retain gaps.
-  for (let expanded = 0; frontier.size && expanded < 2400; expanded++) {
-    let state = -1,
-      priority = Infinity
-    for (const [id, score] of frontier) {
-      if (score < priority) {
-        state = id
-        priority = score
-      }
-    }
-    frontier.delete(state)
+  for (let expanded = 0; heap.size && expanded < 6000; expanded++) {
+    const entry = heap.pop()
+    const state = entry.state
     const i = Math.floor(state / 2),
       a = point(i)
+    if (entry.score > cost[state] + length(a, end) + 1e-6) {
+      continue
+    }
     if (i === goal) {
       const points: Point[] = []
       for (let k: number | undefined = state; k !== undefined; k = parent.get(k)) {
@@ -274,10 +345,12 @@ function detour(
         points.push(p)
       }
       points.reverse()
+      const segments = points.slice(1).map((b, k) => ({ a: points[k], b }))
       return {
         points,
-        segments: points.slice(1).map((b, k) => ({ a: points[k], b })),
-        cost: cost[state],
+        segments,
+        cost:
+          segments.reduce((n, s) => n + length(s.a, s.b), 0) + 48 * Math.max(0, segments.length - 1),
         blocked: false,
       }
     }
@@ -297,7 +370,7 @@ function detour(
       const b = point(j),
         next = 2 * j + axis,
         segment = { a, b }
-      const g = cost[state] + length(a, b) + (state % 2 === axis ? 0 : 14)
+      const g = cost[state] + length(a, b) + (state % 2 === axis ? 0 : 48)
       if (g >= cost[next] || boxes.some((box) => inBox(segment, box))) {
         continue
       }
@@ -315,7 +388,7 @@ function detour(
       }
       cost[next] = g
       parent.set(next, state)
-      frontier.set(next, g + length(b, end))
+      heap.push(next, g + length(b, end))
     }
   }
   return undefined
@@ -465,8 +538,55 @@ export function routeCircuit(
     if (reverse.total < best.total) {
       best = reverse
     }
-    // Re-route a conflicted wire against the other wires' actual positions.
-    if (best.total - lowerBound >= 1e4 && wires.length <= 32) {
+    const bySpanDesc = [...order].sort(
+      (i, j) =>
+        length(pinPoint(wires[j][0]), pinPoint(wires[j][1])) -
+          length(pinPoint(wires[i][0]), pinPoint(wires[i][1])) ||
+        wires[i].join().localeCompare(wires[j].join())
+    )
+    const spanOrder = plan(bySpanDesc)
+    if (spanOrder.total < best.total) {
+      best = spanOrder
+    }
+    const countCrossings = (paths: Path[]) => {
+      let count = 0
+      let pathCost = 0
+      for (let i = 0; i < paths.length; i++) {
+        pathCost += paths[i].cost
+        for (let j = 0; j < i; j++) {
+          if (contactCost(paths[i], paths[j], shared(i, j)) > 0) {
+            count++
+          }
+        }
+      }
+      return { count, pathCost }
+    }
+    const tryReroute = (subset: number[], base: Path[]) => {
+      const candidate = [...base]
+      const subsetSet = new Set(subset)
+      for (const idx of subset) {
+        const occupied = order
+          .filter((j) => j !== idx && !subsetSet.has(j))
+          .map((j) => ({ path: candidate[j], common: shared(idx, j) }))
+        const [a, b] = wires[idx]
+        const replacement = detour(
+          pinPoint(a),
+          pinPoint(b),
+          boxes.filter((box) => !box.pin || !wires[idx].includes(box.pin)),
+          occupied,
+          height,
+          width
+        )
+        if (!replacement) {
+          return undefined
+        }
+        candidate[idx] = replacement
+        subsetSet.delete(idx)
+      }
+      return candidate
+    }
+    // Re-route conflicted wires and perform multi-round rip-up & reroute on residual crossings.
+    if (best.total - lowerBound >= 1e4 && wires.length <= 36) {
       const conflicts = order
         .map((i) => ({
           i,
@@ -478,7 +598,7 @@ export function routeCircuit(
         }))
         .filter((item) => item.cost > 0)
         .sort((a, b) => b.cost - a.cost)
-      for (const { i } of conflicts.slice(0, 6)) {
+      for (const { i } of conflicts.slice(0, 8)) {
         const occupied = order
           .filter((j) => j !== i)
           .map((j) => ({ path: best.chosen[j], common: shared(i, j) }))
@@ -496,6 +616,70 @@ export function routeCircuit(
         )
         if (replacement) {
           best.chosen[i] = replacement
+        }
+      }
+      for (let round = 0; round < 4; round++) {
+        const curStats = countCrossings(best.chosen)
+        if (curStats.count === 0) {
+          break
+        }
+        let improved = false
+        const pairs: [number, number][] = []
+        const adjConflicts = new Map<number, number[]>()
+        for (let i = 0; i < best.chosen.length; i++) {
+          for (let j = i + 1; j < best.chosen.length; j++) {
+            if (contactCost(best.chosen[i], best.chosen[j], shared(i, j)) > 0) {
+              pairs.push([i, j])
+              adjConflicts.set(i, [...(adjConflicts.get(i) ?? []), j])
+              adjConflicts.set(j, [...(adjConflicts.get(j) ?? []), i])
+            }
+          }
+        }
+        for (const [i, j] of pairs) {
+          for (const seq of [
+            [i, j],
+            [j, i],
+          ]) {
+            const nextPaths = tryReroute(seq, best.chosen)
+            if (!nextPaths) {
+              continue
+            }
+            const nextStats = countCrossings(nextPaths)
+            if (
+              nextStats.count < curStats.count ||
+              (nextStats.count === curStats.count && nextStats.pathCost < curStats.pathCost)
+            ) {
+              best.chosen = nextPaths
+              improved = true
+              break
+            }
+          }
+          if (improved) {
+            break
+          }
+        }
+        if (!improved) {
+          const hubs = [...adjConflicts.entries()]
+            .filter(([, list]) => list.length >= 2 && list.length <= 3)
+            .sort((a, b) => b[1].length - a[1].length)
+          for (const [hub, neighbors] of hubs) {
+            const nextPaths = tryReroute([hub, ...neighbors], best.chosen)
+            if (!nextPaths) {
+              continue
+            }
+            const nextStats = countCrossings(nextPaths)
+            if (
+              nextStats.count < curStats.count ||
+              (nextStats.count === curStats.count && nextStats.pathCost < curStats.pathCost)
+            ) {
+              best.chosen = nextPaths
+              improved = true
+              break
+            }
+          }
+        }
+        if (!improved) {
+          break
         }
       }
     }

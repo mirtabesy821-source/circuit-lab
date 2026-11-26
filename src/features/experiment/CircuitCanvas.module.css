@@ -2,14 +2,14 @@
   --wire: var(--dsw-alias-label-primary);
   --live: #087a66;
   --live-pulse: #6ee7d2;
-  --short-color: #d9480f;
-  --short-pulse: #ffd43b;
-  --blocked-color: #c27803;
-  --blocked-pulse: #fcd34d;
+  --short-color: #dc2626;
+  --short-pulse: #fde047;
+  --blocked-color: #d97706;
+  --blocked-pulse: #fde68a;
   --change-color: #7541ae;
   --stage-height: max(240px, calc(100cqh - 150px));
   display: grid;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
   color: var(--dsw-alias-label-primary);
 }
@@ -18,7 +18,7 @@
 }
 .circuit:only-child {
   flex: 1;
-  grid-template-rows: auto auto minmax(215px, 1fr) auto;
+  grid-template-rows: auto auto auto minmax(215px, 1fr) auto;
 }
 .circuit:only-child .viewport {
   height: auto;
@@ -30,9 +30,9 @@
   overflow: hidden;
 }
 body[data-ds-dark-theme] .circuit {
-  --live: #61cdb6;
+  --live: #4cd4b8;
   --live-pulse: #b2f5ea;
-  --short-color: #ff7a45;
+  --short-color: #ff5b5b;
   --short-pulse: #ffe066;
   --blocked-color: #f59f00;
   --blocked-pulse: #ffe066;
@@ -121,6 +121,85 @@ body[data-ds-dark-theme] .circuit {
   font-size: 16px;
   font-weight: 600;
   fill: var(--dsw-alias-label-secondary);
+}
+.compareDivider {
+  stroke: var(--dsw-alias-border-l2);
+  stroke-width: 1;
+  stroke-dasharray: 5 5;
+  pointer-events: none;
+}
+.viewControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.variantGroup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.variantButton {
+  border: 1px solid var(--dsw-alias-border-l1) !important;
+  background: var(--dsw-alias-bg-base) !important;
+  color: var(--dsw-alias-label-primary) !important;
+}
+.variantButton[aria-pressed='true'] {
+  border-color: var(--dsw-alias-brand-primary) !important;
+  color: var(--dsw-alias-brand-text) !important;
+  font-weight: 600;
+}
+.variantButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.variantBadge {
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent);
+  color: var(--dsw-alias-brand-text);
+  font-weight: 600;
+}
+.variantReset {
+  font-size: 12px !important;
+  padding: 4px 8px !important;
+  border: 1px solid var(--dsw-alias-border-l1) !important;
+}
+.legendBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 14px;
+  padding: 6px 10px;
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 9px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+.legendItems {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.legendSwatch {
+  width: 24px;
+  height: 10px;
+  flex-shrink: 0;
+}
+.legendHint {
+  font-size: 11.5px;
+  color: var(--dsw-alias-label-secondary);
 }
 .wiring,
 .part {

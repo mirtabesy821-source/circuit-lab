@@ -250,6 +250,7 @@ export function CircuitSymbol({
   connectedPins,
   meterState,
   meterFraction,
+  maxResistance,
 }: {
   part: Omit<Part, 'kind'> & { kind: Part['kind'] | TeachingKind; rotation?: 270; flipped?: boolean; setting?: number }
   physical: boolean
@@ -261,6 +262,7 @@ export function CircuitSymbol({
   connectedPins?: readonly boolean[]
   meterState?: string
   meterFraction?: number
+  maxResistance?: number
 }) {
   const { kind, name } = part
   if (isTeachingPart(kind)) {
@@ -277,6 +279,7 @@ export function CircuitSymbol({
         operatingState={operatingState}
         meterState={meterState}
         meterFraction={meterFraction}
+        maxResistance={maxResistance}
       />
     )
   }

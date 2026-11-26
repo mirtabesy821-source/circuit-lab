@@ -211,6 +211,7 @@ export function inspectCircuit(g: CircuitGraph) {
   const meters = new Map<string, MeterState>()
   const metrics = new Map<string, PartMetrics>()
   const wireCurrents = new Map<string, number>()
+  const pinPotentials = new Map<string, number>()
   for (const part of g.parts) {
     if (visited.has(part.id)) {
       continue
@@ -259,6 +260,9 @@ export function inspectCircuit(g: CircuitGraph) {
     for (const [wireKey, amps] of result.wireCurrents) {
       wireCurrents.set(wireKey, amps)
     }
+    for (const [pin, volts] of result.pinPotentials) {
+      pinPotentials.set(pin, volts)
+    }
   }
   return {
     findings,
@@ -272,6 +276,7 @@ export function inspectCircuit(g: CircuitGraph) {
     meters,
     metrics,
     wireCurrents,
+    pinPotentials,
   }
 }
 
@@ -388,6 +393,7 @@ function inspectSchematic(g: CircuitGraph) {
     meters: new Map<string, MeterState>(),
     metrics: new Map<string, PartMetrics>(),
     wireCurrents: new Map<string, number>(),
+    pinPotentials: new Map<string, number>(),
   }
 }
 
@@ -438,6 +444,7 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
   const meters = new Map<string, MeterState>()
   const metrics = new Map<string, PartMetrics>()
   const wireCurrents = new Map<string, number>()
+  const pinPotentials = new Map<string, number>()
   let live = new Set<string>()
   let directions = new Map<string, 1 | -1>()
   let shortDirections = new Map<string, 1 | -1>()
@@ -458,6 +465,7 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
     meters,
     metrics,
     wireCurrents,
+    pinPotentials,
   })
   if (!g.parts.length) {
     return emptyResult()
@@ -886,6 +894,14 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
       const amps = pass2Currents.get(key)
       if (amps !== undefined && Math.abs(amps) > 1e-9) {
         wireCurrents.set(key, Math.abs(amps))
+      }
+    }
+    for (const p of g.parts) {
+      for (const pin of terminals(p)) {
+        const v = volts.get(node(pin))
+        if (v !== undefined) {
+          pinPotentials.set(pin, v)
+        }
       }
     }
 

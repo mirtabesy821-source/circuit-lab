@@ -28,6 +28,7 @@ export function TeachingSymbol({
   operatingState,
   meterState,
   meterFraction,
+  maxResistance,
 }: {
   kind: TeachingKind
   physical: boolean
@@ -40,8 +41,10 @@ export function TeachingSymbol({
   operatingState?: OperatingState
   meterState?: string
   meterFraction?: number
+  maxResistance?: number
 }) {
-  const wiperX = ((setting ?? 50) - 50) * 0.44
+  const wiperX = ((setting ?? 50) - 50) * 0.4
+  const physWiperX = ((setting ?? 50) - 50) * 0.38
   const upright = `scale(${flipped ? -1 : 1} 1) rotate(${rotation ? 90 : 0})`
   const functional =
     active &&
@@ -59,6 +62,110 @@ export function TeachingSymbol({
   if (physical) {
     if (kind === 'earth') {
       return <path d="M-38 0 H0 V9 M-12 9 H12 M-8 14 H8 M-4 19 H4" />
+    }
+    if (kind === 'rheostat') {
+      const [aConn, bConn, cConn, dConn] = connectedPins ?? []
+      const hasLower = Boolean(aConn || bConn)
+      const hasUpper = Boolean(cConn || dConn)
+      const barOnly = !hasLower && Boolean(cConn && dConn)
+      const activeRange: [number, number] | null = barOnly
+        ? null
+        : aConn && !bConn && hasUpper
+          ? [-19, physWiperX]
+          : bConn && !aConn && hasUpper
+            ? [physWiperX, 19]
+            : aConn && bConn
+              ? [-19, 19]
+              : [-19, physWiperX]
+      const maxR = maxResistance ?? 20
+      const turns = maxR <= 10 ? 11 : maxR <= 20 ? 15 : maxR <= 50 ? 19 : 23
+      const coilXs = Array.from({ length: turns }, (_, idx) => -18 + (36 * idx) / (turns - 1))
+      const activeFill = functional ? '#22b89a' : '#d99b4e'
+      const labelRot = (x: number, y: number, text: string) => (
+        <g transform={rotation && `rotate(90 ${x} ${y})`}>
+          <text x={x} y={y} textAnchor="middle" fontSize="9.5" fontWeight="700" fill="#a62b28" stroke="none">
+            {text}
+          </text>
+        </g>
+      )
+      return (
+        <g stroke="#505d6b" strokeWidth="1.4" strokeLinejoin="round">
+          {/* 四个引脚连向端子坐标 (-38,0) (38,0) (-38,-42) (38,-42) */}
+          <path d="M-38 0 H-23 M23 0 H38 M-38 -42 L-32 -36 M38 -42 L32 -36" fill="none" stroke="currentColor" strokeWidth="2.1" />
+          {/* 左右绝缘支架底座 */}
+          <path d="M-31 -39 H-24 V14 H-27 L-29 19 H-32 L-30 14 Z" fill="#edf1f5" />
+          <path d="M24 -39 H31 L30 14 L32 19 H29 L27 14 H24 Z" fill="#edf1f5" />
+          <rect x="-29" y="13" width="58" height="3.5" rx="1.5" fill="#d7dee6" />
+          {/* 瓷管两端白色露头 */}
+          <rect x="-25" y="-12" width="50" height="17" rx="3" fill="#f7f9fb" />
+          {/* 金属电阻丝绕组圆柱底色 */}
+          <rect x="-21" y="-12" width="42" height="17" rx="1.5" fill="#7c8793" />
+          {/* 有效接入电阻段随滑片和接线实时高亮 */}
+          {activeRange && activeRange[1] - activeRange[0] > 0.5 && (
+            <rect
+              x={activeRange[0]}
+              y="-12"
+              width={activeRange[1] - activeRange[0]}
+              height="17"
+              fill={activeFill}
+              fillOpacity={functional ? 0.65 : 0.48}
+              stroke="none"
+            />
+          )}
+          {/* 圆柱高光 */}
+          <rect x="-20" y="-10.5" width="40" height="3.5" rx="1" fill="#ffffff" fillOpacity="0.28" stroke="none" />
+          {/* 电阻丝密绕纹路（匝数随最大阻值变化） */}
+          {coilXs.map((cx) => {
+            const inActive =
+              activeRange !== null && cx >= activeRange[0] - 0.5 && cx <= activeRange[1] + 0.5
+            return (
+              <path
+                key={cx}
+                d={`M${cx.toFixed(1)} -12 V5`}
+                stroke={inActive ? (functional ? '#0b6e5b' : '#8a561a') : '#4e5863'}
+                strokeWidth="1"
+              />
+            )
+          })}
+          {/* 左右金属固定箍 */}
+          <rect x="-22" y="-12.5" width="3.5" height="18" rx="0.8" fill="#e5c158" stroke="#8c681c" />
+          <rect x="18.5" y="-12.5" width="3.5" height="18" rx="0.8" fill="#e5c158" stroke="#8c681c" />
+          {/* 顶部金属滑杆 */}
+          <rect
+            x="-31"
+            y="-38"
+            width="62"
+            height="4"
+            rx="1.5"
+            fill={barOnly && functional ? '#49cfb4' : '#e7c35c'}
+            stroke={barOnly && functional ? '#0b6e5b' : '#8c681c'}
+          />
+          {/* 下方接线柱 A / B 红色旋钮 */}
+          <rect x="-24.5" y="-3.5" width="5" height="7" rx="1.2" fill="#d9534f" stroke="#8c2d2a" />
+          <rect x="19.5" y="-3.5" width="5" height="7" rx="1.2" fill="#d9534f" stroke="#8c2d2a" />
+          {/* 上方接线柱 C / D 红色旋钮 */}
+          <rect x="-35" y="-39" width="5" height="6" rx="1.2" fill="#d9534f" stroke="#8c2d2a" />
+          <rect x="30" y="-39" width="5" height="6" rx="1.2" fill="#d9534f" stroke="#8c2d2a" />
+          {/* 可移动滑片 P：青绿色绝缘帽 + 金色弹性金属接触片 */}
+          <g transform={`translate(${physWiperX} 0)`}>
+            <path
+              d="M-5 -37 L-3.5 -24 L-1.5 -10 H1.5 L3.5 -24 L5 -37 Z"
+              fill="#e8bd4f"
+              stroke="#8c681c"
+            />
+            <path d="M-2.2 -10 V-2 H2.2 V-10 Z" fill="#f3cf68" stroke="#8c681c" />
+            <path
+              d="M-8 -44 Q0 -47.5 8 -44 L6.5 -38.5 H-6.5 Z"
+              fill="#62c4c3"
+              stroke="#276e6c"
+            />
+          </g>
+          {labelRot(-33, -24, 'C')}
+          {labelRot(33, -24, 'D')}
+          {labelRot(-17, 13, 'A')}
+          {labelRot(17, 13, 'B')}
+        </g>
+      )
     }
     const ports = portsFor(kind)
     return (
@@ -99,13 +206,12 @@ export function TeachingSymbol({
             <g transform={rotation && 'rotate(90 -29 -5)'}>{mark('+', -29, -5)}</g>
             <g transform={rotation && 'rotate(90 29 -5)'}>{mark('−', 29, -5)}</g>
           </>
-        ) : kind === 'rheostat' || kind === 'inductor' || kind === 'transformer' ? (
+        ) : kind === 'inductor' || kind === 'transformer' ? (
           <>
             <rect x="-17" y="-10" width="34" height="21" fill="#bd926a" />
             {[-12, -7, -2, 3, 8, 13].map((x) => (
               <path key={x} d={`M${x} -10 v21`} />
             ))}
-            {kind === 'rheostat' && <path d={`M-22 -17 H22 M${wiperX} -21 V-8`} strokeWidth="3" />}
           </>
         ) : kind === 'resistor' || kind === 'thermistor' || kind === 'photoresistor' ? (
           <>
@@ -233,14 +339,14 @@ export function TeachingSymbol({
       const leads = [
         'M-38 0 H-24',
         'M24 0 H38',
-        `M-38 ${RHEOSTAT_WIPER_Y} H0`,
-        `M0 ${RHEOSTAT_WIPER_Y} H38`,
+        `M-38 ${RHEOSTAT_WIPER_Y} H${wiperX}`,
+        `M${wiperX} ${RHEOSTAT_WIPER_Y} H38`,
       ]
       return (
         <>
           {leads.map((d, i) => (
             <path
-              key={d}
+              key={i}
               d={d}
               className={limiter && !connectedPins?.[i] ? ui.symbolEditDetail : undefined}
             />

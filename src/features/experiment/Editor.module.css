@@ -205,9 +205,32 @@
   stroke-width: 1.6;
   stroke-linecap: round;
 }
-.wire[data-changed='true'] .line,
+.wire[data-changed='true']:not([data-flow]) .line,
 .changeRing {
   stroke: var(--change-color);
+}
+.wireHalo {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 7.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.changeHalo {
+  fill: none;
+  stroke: color-mix(in srgb, var(--change-color) 42%, transparent);
+  stroke-width: 6.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.wire:hover .wireHalo,
+.wire:focus-visible .wireHalo {
+  stroke: color-mix(in srgb, var(--dsw-alias-brand-primary) 26%, transparent);
+}
+.wire[data-chosen='true'] .wireHalo {
+  stroke: color-mix(in srgb, var(--dsw-alias-brand-primary) 38%, transparent);
 }
 .changeRing {
   fill: none;
@@ -224,8 +247,7 @@
 .wire:hover .line,
 .wire[data-chosen='true'] .line,
 .wire:focus-visible .line {
-  stroke: var(--dsw-alias-brand-primary);
-  stroke-width: 3.5;
+  stroke-width: 3.1;
 }
 .pin {
   cursor: crosshair;
@@ -584,4 +606,95 @@
 }
 .valueBadge[data-overloaded='true'] {
   fill: var(--short-color);
+}
+.wireCard {
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+.wireCardHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.wireCardBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--wire);
+  background: color-mix(in srgb, var(--wire) 12%, transparent);
+}
+.wireCardBadge[data-category='live'] {
+  color: var(--live);
+  background: color-mix(in srgb, var(--live) 14%, transparent);
+}
+.wireCardBadge[data-category='short'],
+.wireCardBadge[data-category='bypass'] {
+  color: var(--short-color);
+  background: color-mix(in srgb, var(--short-color) 14%, transparent);
+}
+.wireCardBadge[data-category='blocked'] {
+  color: var(--blocked-color);
+  background: color-mix(in srgb, var(--blocked-color) 15%, transparent);
+}
+.wireCardChanged {
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--change-color);
+  background: color-mix(in srgb, var(--change-color) 13%, transparent);
+}
+.wireCardEndpoints {
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.wireCardActions {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.wireCardActions button {
+  font: inherit;
+  font-size: 12px;
+  color: var(--dsw-alias-label-primary);
+  background: transparent;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 7px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.wireCardActions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.wireCardMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+.wireCardMeta strong {
+  color: var(--dsw-alias-label-primary);
+}
+.wireCardBody {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--dsw-alias-label-primary);
+}
+.wireCardTip {
+  margin: 0;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
 }

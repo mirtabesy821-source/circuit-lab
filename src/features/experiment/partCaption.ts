@@ -89,7 +89,13 @@ export function planPartCaptions(parts: Piece[], width: number) {
             : p.name + ' ' + symbol
       const fontSize = physical ? 13 : 14
       const withState = physical && !isSupply(p) && p.kind !== 'earth'
-      const reserve = !withState ? '' : p.kind === 'capacitor' ? ' · 直流稳态隔断' : ' · 反向偏转'
+      const reserve = !withState
+        ? ''
+        : p.kind === 'capacitor'
+          ? ' · 直流稳态隔断'
+          : ['ammeter', 'voltmeter', 'galvanometer'].includes(p.kind)
+            ? ' · 反向偏转'
+            : ' · 已取下'
       const maxWidth = Math.min(textWidth(title + reserve, fontSize), 124, width - 6)
       const textbook = !physical && measurement && (p.kind === 'resistor' || p.kind === 'switch')
       let x = p.x
