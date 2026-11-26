@@ -1357,118 +1357,125 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
       }
       const va = volts.get(node(a)),
         vb = volts.get(node(b))
-      if (s.kind === 'cell') {
-        if (meter.kind !== 'voltmeter') {
+      const isDC = s.kind === 'cell'
+      const meterParams = resolvedParams(meter)
+      if (meter.kind === 'ammeter') {
+        const rA = meterParams.internalResistance ?? 0
+        const rawI = rA > 0 ? (pass1Currents.get(meter.id) ?? 0) : (pass2Currents.get(meter.id) ?? 0)
+        const signedI = isDC ? rawI : Math.abs(rawI)
+        const absI = Math.abs(signedI)
+        if (isDC) {
           const sign = currents.get(meter.id)
           meters.set(meter.id, sign === 1 ? '正向偏转' : sign === -1 ? '反向偏转' : '无电流')
-        } else if (node(a) === node(b)) {
-          meters.set(meter.id, '无电压')
-        } else if (va !== undefined && vb !== undefined) {
-          const difference = va - vb
-          meters.set(
-            meter.id,
-            Math.abs(difference) < 1e-7 ? '无电压' : difference > 0 ? '有电压' : '反向偏转'
+        } else {
+          meters.set(meter.id, absI > 1e-9 ? '正向偏转' : '无电流')
+        }
+        const range = meterParams.range ?? 'auto'
+        const overloaded = range !== 'auto' && absI > Number(range) + 1e-6
+        const denom = range === 'auto' ? (absI > 0.6 ? 3 : 0.6) : Number(range)
+        const fraction = overloaded
+          ? signedI >= 0
+            ? 1.15
+            : -1.15
+          : Math.max(-1.15, Math.min(1.15, signedI / denom))
+        const display = overloaded
+          ? `超量程 (${formatCurrent(signedI)})`
+          : signedI < -1e-6
+            ? `反向 ${formatCurrent(absI)}`
+            : formatCurrent(signedI)
+        metrics.set(meter.id, {
+          current: absI,
+          signedCurrent: signedI,
+          voltage: absI * rA,
+          resistance: rA,
+          overloaded,
+          ...(overloaded ? { overloadReason: `超出 0–${range} A 量程` } : {}),
+          meterDisplay: display,
+          meterFraction: fraction,
+        })
+        if (overloaded) {
+          hint(
+            'overrange:' + meter.id,
+            a,
+            '电流表超量程',
+            `${meter.name} 实测电流 ${formatCurrent(absI)}，超过当前所选 0–${range} A 量程。`,
+            '断开开关换用更大量程，或增大回路电阻后重新测量。'
           )
         }
-
-        const meterParams = resolvedParams(meter)
-        if (meter.kind === 'ammeter') {
-          const rA = meterParams.internalResistance ?? 0
-          const signedI =
-            rA > 0 ? (pass1Currents.get(meter.id) ?? 0) : (pass2Currents.get(meter.id) ?? 0)
-          const absI = Math.abs(signedI)
-          const range = meterParams.range ?? 'auto'
-          const overloaded = range !== 'auto' && absI > Number(range) + 1e-6
-          const denom = range === 'auto' ? (absI > 0.6 ? 3 : 0.6) : Number(range)
-          const fraction = overloaded
-            ? signedI >= 0
-              ? 1.15
-              : -1.15
-            : Math.max(-1.15, Math.min(1.15, signedI / denom))
-          const display = overloaded
-            ? `超量程 (${formatCurrent(signedI)})`
-            : signedI < -1e-6
-              ? `反向 ${formatCurrent(absI)}`
-              : formatCurrent(signedI)
-          metrics.set(meter.id, {
-            current: absI,
-            signedCurrent: signedI,
-            voltage: absI * rA,
-            resistance: rA,
-            overloaded,
-            ...(overloaded ? { overloadReason: `超出 0–${range} A 量程` } : {}),
-            meterDisplay: display,
-            meterFraction: fraction,
-          })
-          if (overloaded) {
-            hint(
-              'overrange:' + meter.id,
-              a,
-              '电流表超量程',
-              `${meter.name} 实测电流 ${formatCurrent(absI)}，超过当前所选 0–${range} A 量程。`,
-              '断开开关换用更大量程，或增大回路电阻后重新测量。'
-            )
-          }
-        } else if (meter.kind === 'voltmeter') {
-          const rawDiff = va !== undefined && vb !== undefined ? va - vb : 0
-          const signedV = Math.abs(rawDiff) < 1e-7 ? 0 : rawDiff
-          const absV = Math.abs(signedV)
-          const rV = meterParams.internalResistance
-          const range = meterParams.range ?? 'auto'
-          const overloaded = range !== 'auto' && absV > Number(range) + 1e-6
-          const denom = range === 'auto' ? (absV > 3 ? 15 : 3) : Number(range)
-          const fraction = overloaded
-            ? signedV >= 0
-              ? 1.15
-              : -1.15
-            : Math.max(-1.15, Math.min(1.15, signedV / denom))
-          const display = overloaded
-            ? `超量程 (${formatVoltage(signedV)})`
-            : signedV < -1e-6
-              ? `反向 ${formatVoltage(absV)}`
-              : formatVoltage(signedV)
-          metrics.set(meter.id, {
-            voltage: absV,
-            signedVoltage: signedV,
-            current: rV && rV > 0 ? absV / rV : 0,
-            ...(rV && rV > 0 ? { resistance: rV } : {}),
-            overloaded,
-            ...(overloaded ? { overloadReason: `超出 0–${range} V 量程` } : {}),
-            meterDisplay: display,
-            meterFraction: fraction,
-          })
-          if (overloaded) {
-            hint(
-              'overrange:' + meter.id,
-              a,
-              '电压表超量程',
-              `${meter.name} 实测电压 ${formatVoltage(absV)}，超过当前所选 0–${range} V 量程。`,
-              '断开开关换用 0–15 V 量程或降低电源电压。'
-            )
-          }
-        } else {
-          const rG = effectiveResistance(meter) ?? 10
-          const maxMa = meterParams.maxCurrent ?? 3
-          const signedI = pass1Currents.get(meter.id) ?? 0
-          const absI = Math.abs(signedI)
-          const ma = signedI * 1000
-          const overloaded = Math.abs(ma) > maxMa + 1e-6
-          const display =
-            (signedI < -1e-6 ? '反向 ' : '') +
-            (Math.abs(ma) > 0 && Math.abs(ma) < 0.1
-              ? `${formatNum(Math.abs(ma) * 1000, 1)} μA`
-              : `${formatNum(Math.abs(ma), 2)} mA`)
-          metrics.set(meter.id, {
-            current: absI,
-            signedCurrent: signedI,
-            voltage: absI * rG,
-            resistance: rG,
-            overloaded,
-            ...(overloaded ? { overloadReason: `超过满偏电流 ${formatNum(maxMa)} mA` } : {}),
-            meterDisplay: display,
-            meterFraction: Math.max(-1.15, Math.min(1.15, ma / maxMa)),
-          })
+      } else if (meter.kind === 'voltmeter') {
+        const rawDiff = va !== undefined && vb !== undefined ? va - vb : 0
+        const signedV = Math.abs(rawDiff) < 1e-7 ? 0 : isDC ? rawDiff : Math.abs(rawDiff)
+        const absV = Math.abs(signedV)
+        if (node(a) === node(b)) {
+          meters.set(meter.id, '无电压')
+        } else if (va !== undefined && vb !== undefined) {
+          meters.set(
+            meter.id,
+            absV === 0 ? '无电压' : !isDC || signedV > 0 ? '有电压' : '反向偏转'
+          )
         }
+        const rV = meterParams.internalResistance
+        const range = meterParams.range ?? 'auto'
+        const overloaded = range !== 'auto' && absV > Number(range) + 1e-6
+        const denom = range === 'auto' ? (absV > 3 ? 15 : 3) : Number(range)
+        const fraction = overloaded
+          ? signedV >= 0
+            ? 1.15
+            : -1.15
+          : Math.max(-1.15, Math.min(1.15, signedV / denom))
+        const display = overloaded
+          ? `超量程 (${formatVoltage(signedV)})`
+          : signedV < -1e-6
+            ? `反向 ${formatVoltage(absV)}`
+            : formatVoltage(signedV)
+        metrics.set(meter.id, {
+          voltage: absV,
+          signedVoltage: signedV,
+          current: rV && rV > 0 ? absV / rV : 0,
+          ...(rV && rV > 0 ? { resistance: rV } : {}),
+          overloaded,
+          ...(overloaded ? { overloadReason: `超出 0–${range} V 量程` } : {}),
+          meterDisplay: display,
+          meterFraction: fraction,
+        })
+        if (overloaded) {
+          hint(
+            'overrange:' + meter.id,
+            a,
+            '电压表超量程',
+            `${meter.name} 实测电压 ${formatVoltage(absV)}，超过当前所选 0–${range} V 量程。`,
+            '断开开关换用 0–15 V 量程或降低电源电压。'
+          )
+        }
+      } else {
+        const rG = effectiveResistance(meter) ?? 10
+        const maxMa = meterParams.maxCurrent ?? 3
+        const rawI = pass1Currents.get(meter.id) ?? 0
+        const signedI = isDC ? rawI : Math.abs(rawI)
+        const absI = Math.abs(signedI)
+        if (isDC) {
+          const sign = currents.get(meter.id)
+          meters.set(meter.id, sign === 1 ? '正向偏转' : sign === -1 ? '反向偏转' : '无电流')
+        } else {
+          meters.set(meter.id, absI > 1e-9 ? '正向偏转' : '无电流')
+        }
+        const ma = signedI * 1000
+        const overloaded = Math.abs(ma) > maxMa + 1e-6
+        const display =
+          (signedI < -1e-6 ? '反向 ' : '') +
+          (Math.abs(ma) > 0 && Math.abs(ma) < 0.1
+            ? `${formatNum(Math.abs(ma) * 1000, 1)} μA`
+            : `${formatNum(Math.abs(ma), 2)} mA`)
+        metrics.set(meter.id, {
+          current: absI,
+          signedCurrent: signedI,
+          voltage: absI * rG,
+          resistance: rG,
+          overloaded,
+          ...(overloaded ? { overloadReason: `超过满偏电流 ${formatNum(maxMa)} mA` } : {}),
+          meterDisplay: display,
+          meterFraction: Math.max(-1.15, Math.min(1.15, ma / maxMa)),
+        })
       }
       if (meters.get(meter.id) === '反向偏转' && meter.kind !== 'galvanometer') {
         hint(

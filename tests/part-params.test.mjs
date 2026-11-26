@@ -27,6 +27,8 @@ const { inspectCircuit } = await import('../src/features/experiment/inspectCircu
 const { composeCircuit, executeCircuitTool } =
   await import('../src/features/experiment/circuitTools.ts')
 const { partSummaryTag } = await import('../src/features/experiment/partParams.ts')
+const { routeCircuit } = await import('../src/features/experiment/wireRoute.ts')
+const { setApiKey } = await import('../src/services/settings.ts')
 resolver.deregister()
 delete globalThis.__API_ORIGIN__
 
@@ -364,4 +366,108 @@ test('circuit tools configure operation applies params and reports readings', ()
   const report2 = JSON.parse(edited.output)
   approx(report2.whenAllSwitchesClosed.readings.A.current, 0.2)
   approx(report2.whenAllSwitchesClosed.readings.R1.voltage, 6)
+})
+
+test('AC circuit computes ammeter/voltmeter RMS readings and overrange without polarity faults', () => {
+  const acMetered = composeCircuit({
+    title: '交流电表测量',
+    branches: [[
+      { kind: 'ammeter', id: 'A1', params: { range: '3' } },
+      { kind: 'microwave', id: 'D1', params: { ratedPower: 1100, ratedVoltage: 220 } },
+    ]],
+    trunk: [{ kind: 'ac', id: 'E', params: { voltage: 220 } }],
+    voltmeters: [{ id: 'V1', across: 'D1', params: { range: '15' } }],
+  })
+  const res = inspectCircuit(acMetered)
+  approx(res.metrics.get('D1')?.current, 5)
+  approx(res.metrics.get('A1')?.current, 5)
+  assert.equal(res.metrics.get('A1')?.overloaded, true)
+  assert.equal(res.meters.get('A1'), '正向偏转')
+  approx(res.metrics.get('V1')?.voltage, 220)
+  assert.equal(res.metrics.get('V1')?.overloaded, true)
+  assert.equal(res.meters.get('V1'), '有电压')
+  assert.ok(!res.findings.some((f) => f.id.startsWith('polarity:')))
+  assert.ok(res.findings.some((f) => f.id === 'overrange:A1'))
+  assert.ok(res.findings.some((f) => f.id === 'overrange:V1'))
+})
+
+test('composeCircuit validates setting bounds and adjustable kinds', () => {
+  assert.throws(() =>
+    composeCircuit({
+      title: '非法变阻器',
+      branches: [[{ kind: 'rheostat', id: 'Rp', setting: -50 }]],
+      trunk: [{ kind: 'cell', id: 'E' }],
+    })
+  )
+  assert.throws(() =>
+    composeCircuit({
+      title: '非法电阻箱',
+      branches: [[{ kind: 'resistanceBox', id: 'Rx', setting: -10 }]],
+      trunk: [{ kind: 'cell', id: 'E' }],
+    })
+  )
+  assert.throws(() =>
+    composeCircuit({
+      title: '非整数传感器档位',
+      branches: [[{ kind: 'thermistor', id: 'Rt', setting: 1.5 }]],
+      trunk: [{ kind: 'cell', id: 'E' }],
+    })
+  )
+  assert.throws(() =>
+    composeCircuit({
+      title: '不可调元件带 setting',
+      branches: [[{ kind: 'lamp', id: 'L1', setting: 50 }]],
+      trunk: [{ kind: 'cell', id: 'E' }],
+    })
+  )
+})
+
+test('routeCircuit fast mode handles 80-part/180-wire graph within interactive budget', () => {
+  let g = emptyGraph()
+  const edits = []
+  for (let i = 0; i < 80; i++) {
+    edits.push({
+      op: 'add',
+      kind: i === 0 ? 'cell' : 'resistor',
+      id: 'P' + i,
+      x: 60 + (i % 10) * 90,
+      y: 60 + Math.floor(i / 10) * 80,
+    })
+  }
+  let wires = 0
+  for (let stride = 1; stride < 80 && wires < 180; stride++) {
+    for (let i = 0; i + stride < 80 && wires < 180; i++) {
+      edits.push({ op: 'connect', from: `P${i}.b`, to: `P${i + stride}.a` })
+      wires++
+    }
+  }
+  g = applyEdits(g, edits)
+  const t0 = performance.now()
+  const fast = routeCircuit(g.parts, g.wires, 800, 1000, { fast: true })
+  const dt = performance.now() - t0
+  assert.equal(fast.routes.length, 180)
+  assert.ok(dt < 50, `fast routeCircuit took ${dt.toFixed(2)} ms`)
+})
+
+test('setApiKey safely ignores localStorage write failures', () => {
+  const prev = globalThis.localStorage
+  globalThis.localStorage = {
+    getItem: () => null,
+    setItem: () => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError')
+    },
+    removeItem: () => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError')
+    },
+  }
+  try {
+    assert.doesNotThrow(() => setApiKey('sk-test'))
+    assert.doesNotThrow(() => setApiKey(null))
+  } finally {
+    if (prev === undefined) {
+      delete globalThis.localStorage
+    } else {
+      globalThis.localStorage = prev
+    }
+  }
 })

@@ -3,6 +3,7 @@
   align-items: center;
   flex-shrink: 0;
   min-width: 0;
+  overflow: hidden;
   box-sizing: border-box;
   height: 56px;
   padding: 4px 0;

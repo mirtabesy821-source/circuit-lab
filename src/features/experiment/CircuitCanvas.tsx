@@ -205,9 +205,10 @@ function Circuit({
     ]
   }, [view, stacked, height, sheetWidth])
   const noteDrawing = view === 'compare' ? markerView : view
+  const dragging = Boolean(preview)
   const { pins, routes, crowded, labels, measurement } = useMemo(
-    () => routeCircuit(parts, graph.wires, height, sheetWidth),
-    [parts, graph.wires, height, sheetWidth]
+    () => routeCircuit(parts, graph.wires, height, sheetWidth, dragging ? { fast: true } : undefined),
+    [parts, graph.wires, height, sheetWidth, dragging]
   )
   const focus = findings.find((f) => f.id === graph.focus) ?? findings[0]
   const noteOpen = graph.checked && focus && hiddenFault !== focus.id

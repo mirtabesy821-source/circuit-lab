@@ -118,6 +118,7 @@
 }
 .modePicker select {
   height: 40px;
+  -webkit-appearance: none;
   appearance: none;
   border-radius: 10px;
   border: 1px solid var(--dsw-alias-border-l2);

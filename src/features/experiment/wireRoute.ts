@@ -321,7 +321,13 @@ function detour(
   return undefined
 }
 
-export function routeCircuit(parts: Piece[], wires: Wire[], height: number, width = VIEW_WIDTH) {
+export function routeCircuit(
+  parts: Piece[],
+  wires: Wire[],
+  height: number,
+  width = VIEW_WIDTH,
+  options?: { fast?: boolean }
+) {
   const { labels, measurement } = planPartCaptions(parts, width)
   const pins = new Map<string, Point>(),
     boxes: Box[] = []
@@ -334,7 +340,7 @@ export function routeCircuit(parts: Piece[], wires: Wire[], height: number, widt
       pins.set(pin, { x, y })
       boxes.push({ left: x - 3, right: x + 3, top: y - 3, bottom: y + 3, pin })
     }
-    if (p.kind !== 'junction') {
+    if (!options?.fast && p.kind !== 'junction') {
       const top = p.kind === 'rheostat' ? p.y + RHEOSTAT_WIPER_Y : p.y - 30
       boxes.push({ left: p.x - 34, right: p.x + 34, top, bottom: p.y + 24 })
       boxes.push(...Object.values(labels.get(p.id) ?? {}).map(captionBounds))
@@ -346,6 +352,31 @@ export function routeCircuit(parts: Piece[], wires: Wire[], height: number, widt
       throw new Error('导线端子缺失：' + pin)
     }
     return p
+  }
+  if (options?.fast) {
+    const routes = wires.map(([fromPin, toPin]) => {
+      const a = pinPoint(fromPin),
+        b = pinPoint(toPin)
+      const points = a.x === b.x || a.y === b.y ? [a, b] : [a, { x: a.x, y: b.y }, b]
+      const full = 'M' + points.map(pointAt).join(' L')
+      let arrow: ReturnType<typeof arrowOn> | undefined,
+        longest = 0
+      for (let i = 1; i < points.length; i++) {
+        const span = length(points[i - 1], points[i])
+        if (span >= 12 && span > longest) {
+          longest = span
+          arrow = arrowOn(points[i - 1], points[i])
+        }
+      }
+      return {
+        points,
+        full,
+        visible: full,
+        lead: physicalLead(points, height, width),
+        arrow,
+      }
+    })
+    return { pins, routes, crowded: false, labels, measurement }
   }
   const shared = (i: number, j: number) =>
     wires[i].filter((pin) => wires[j].includes(pin)).map(pinPoint)

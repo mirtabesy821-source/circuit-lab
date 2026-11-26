@@ -23,6 +23,7 @@ import {
 } from './editorGraph.js'
 import { inspectCircuit } from './inspectCircuit.js'
 import { sanitizePartParams, type PartParams } from './partParams.js'
+import { adjustmentFor } from './teachingParts.js'
 import { compactCircuitLayout, layoutTextbookCircuit } from './textbookLayout.js'
 import { routeCircuit } from './wireRoute.js'
 
@@ -291,8 +292,19 @@ function parseComposeItem(raw: unknown, allowSupplyProps: boolean): ComposeItem 
   if (raw.closed !== undefined && typeof raw.closed !== 'boolean') {
     throw new Error(`元件 ${raw.id} 的 closed 必须为布尔值`)
   }
-  if (raw.setting !== undefined && (typeof raw.setting !== 'number' || !Number.isFinite(raw.setting))) {
-    throw new Error(`元件 ${raw.id} 的 setting 必须为数字`)
+  if (raw.setting !== undefined) {
+    const control = adjustmentFor(kind)
+    if (!control) {
+      throw new Error(`元件 ${raw.id} 不支持 setting 调节`)
+    }
+    if (
+      typeof raw.setting !== 'number' ||
+      !Number.isInteger(raw.setting) ||
+      raw.setting < 0 ||
+      raw.setting > control.max
+    ) {
+      throw new Error(`元件 ${raw.id} 的 setting 必须为 0 至 ${control.max} 的整数`)
+    }
   }
   const rheostatMode = raw.rheostatMode
   if (

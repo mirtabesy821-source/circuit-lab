@@ -18,7 +18,16 @@ export function OperationGuide() {
       >
         {t('operationGuide')}
       </button>
-      <dialog className={styles.guide} ref={dialog} aria-labelledby={heading}>
+      <dialog
+        className={styles.guide}
+        ref={dialog}
+        aria-labelledby={heading}
+        onClick={(e) => {
+          if (e.target === dialog.current) {
+            dialog.current.close()
+          }
+        }}
+      >
         <header>
           <h2 id={heading}>{t('operationGuide')}</h2>
           <button type="button" onClick={() => dialog.current?.close()}>

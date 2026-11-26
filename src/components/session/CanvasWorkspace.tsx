@@ -56,7 +56,7 @@ export const CanvasWorkspace = ({
     <div ref={frame} className={styles.container} data-chat={chatOpen} data-compact={compact}>
       <header className={styles.canvasBar} data-collapsed={siderCollapsed} data-mobile={isMobile}>
         {isMobile ? (
-          <MobileHeader title={title} showNewChat={Boolean(session)} />
+          <MobileHeader title={title} showNewChat={false} />
         ) : (
           <span>{title}</span>
         )}

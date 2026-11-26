@@ -131,11 +131,7 @@ export const setTtsVoice = (ttsVoice: TtsVoice) => {
 export const getLocalApiKey = () => read(KEYS.apiKey)
 
 export const setApiKey = (apiKey: string | null) => {
-  if (apiKey === null) {
-    localStorage.removeItem(KEYS.apiKey)
-  } else {
-    localStorage.setItem(KEYS.apiKey, apiKey)
-  }
+  write(KEYS.apiKey, apiKey)
   useSettings.setState({ apiKey })
 }
 

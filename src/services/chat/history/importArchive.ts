@@ -46,10 +46,20 @@ const imageType = (bytes: Uint8Array): string => {
   return ''
 }
 
+const MAX_JSON_ENTRY_BYTES = 16 * 1024 * 1024
+
 const readJson = async (entry: ArchiveEntry): Promise<unknown> => {
+  if (entry.size > MAX_JSON_ENTRY_BYTES) {
+    return fail('backupIncomplete')
+  }
   const decoder = new TextDecoder('utf-8')
   let text = ''
+  let totalBytes = 0
   for await (const chunk of entry.stream) {
+    totalBytes += chunk.byteLength
+    if (totalBytes > MAX_JSON_ENTRY_BYTES) {
+      return fail('backupIncomplete')
+    }
     text += decoder.decode(chunk, { stream: true })
   }
   text += decoder.decode()
