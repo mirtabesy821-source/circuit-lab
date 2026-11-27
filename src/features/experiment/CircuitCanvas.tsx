@@ -841,11 +841,18 @@ function Circuit({
         </div>
         <span className={styles.legendHint}>点击任意导线可查看当前状态</span>
       </div>
-      <div className={styles.viewport} ref={viewportRef}>
+      <div
+        className={styles.viewport}
+        ref={viewportRef}
+        data-fits={fitsWidth && fitsHeight && !noteOpen ? 'true' : undefined}
+      >
         <div
           className={ui.surface}
           data-drop={drop}
-          style={{ width: fitsWidth ? '100%' : surfaceWidth }}
+          style={{
+            width: fitsWidth ? '100%' : surfaceWidth,
+            height: fitsHeight ? '100%' : undefined,
+          }}
         >
           {noteOpen && (
             <svg className={ui.noteLeader} aria-hidden="true">
@@ -856,7 +863,7 @@ function Circuit({
             ref={sceneRef}
             className={styles.scene}
             viewBox={`0 0 ${width} ${sceneHeight}`}
-            style={{ height: fitsHeight ? Math.max(1, frame.height - 1) : surfaceHeight }}
+            style={{ height: fitsHeight ? '100%' : surfaceHeight }}
             role="group"
             aria-label={viewNames[view] + '画布'}
             onClick={(e) => {

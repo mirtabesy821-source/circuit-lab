@@ -75,6 +75,7 @@ export const createConfig = ({
         type: 'javascript/auto',
       },
       { test: /\.(woff2?|ttf)$/, type: standalone ? 'asset/inline' : 'asset/resource' },
+      { test: /\.(png|jpe?g|webp)$/, type: standalone ? 'asset/inline' : 'asset/resource' },
     ],
   },
   plugins: [

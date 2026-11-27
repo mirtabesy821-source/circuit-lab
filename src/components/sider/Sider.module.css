@@ -38,29 +38,18 @@
 }
 
 .brandMark {
-  position: relative;
-  flex: 0 0 28px;
-  height: 28px;
-  border-radius: 9px;
-  background: #496aff;
-}
-.brandMark::before {
-  content: '';
-  position: absolute;
-  inset: 8px 7px;
-  border: solid #fff;
-  border-width: 0 0 2px 2px;
-  transform: skewY(-24deg);
-}
-.brandMark::after {
-  content: '';
-  position: absolute;
-  top: 6px;
-  right: 5px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #fff;
+  display: block;
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
+  border-radius: 7px;
+
+  [data-ds-dark-theme] & {
+    box-sizing: border-box;
+    padding: 2px;
+    background: rgba(255, 255, 255, 0.94);
+  }
 }
 
 .historyTools {

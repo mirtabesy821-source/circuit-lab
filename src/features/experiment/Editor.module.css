@@ -76,6 +76,10 @@
   font-size: 12px;
   line-height: 1.65;
 }
+.hint {
+  line-height: 24px;
+  min-height: 24px;
+}
 .toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -94,6 +98,9 @@
 }
 .hint button {
   margin-left: 8px;
+  padding: 2px 8px;
+  line-height: 1.4;
+  vertical-align: baseline;
 }
 .surface {
   position: relative;

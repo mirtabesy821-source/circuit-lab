@@ -1,5 +1,6 @@
 import clsx from 'clsx'
 import { useEffect, useMemo, useState } from 'react'
+import brandLogo from '../../assets/brand-logo.png'
 import { useTranslate } from '../../i18n/index.js'
 import {
   IconPanelLeftOutline16,
@@ -69,7 +70,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
     <div className={clsx(styles.sider, mobile && styles.mobile)}>
       <div className={styles.top}>
         <div className={styles.appName}>
-          <span className={styles.brandMark} aria-hidden="true" />
+          <img className={styles.brandMark} src={brandLogo} alt="" aria-hidden="true" />
           {t('appName')}
         </div>
         <IconButton

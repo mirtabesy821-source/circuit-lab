@@ -94,6 +94,9 @@ body[data-ds-dark-theme] .circuit {
   contain: size;
   overflow: auto;
 }
+.viewport[data-fits='true'] {
+  overflow: hidden;
+}
 .scene {
   display: block;
   width: 100%;
