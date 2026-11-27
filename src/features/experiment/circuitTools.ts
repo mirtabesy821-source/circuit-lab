@@ -279,6 +279,97 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
   },
 ]
 
+const INQUIRY_EXTRA_TOOLS: ClientToolDefinition[] = [
+  {
+    name: 'set_inquiry_prompt',
+    description:
+      '在探究模式下为当前电路图布置 POE 预测问题并锁定开关/灯泡操作，直到学生提交预测后再解锁验证。',
+    input_schema: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: '面向学生的预测提问（不超过 120 字）' },
+        options: {
+          type: 'array',
+          items: { type: 'string' },
+          minItems: 2,
+          maxItems: 4,
+          description: '2 到 4 个简短清晰的预测选项',
+        },
+        targetAction: { type: 'string', description: '预测后建议学生亲手执行的操作，如“点击闭合开关 S”' },
+        misconception: { type: 'string', description: '可选：本图针对的迷思概念标签' },
+        lockControls: { type: 'boolean', description: '是否锁定开关/灯泡直到预测提交，默认 true' },
+        clueIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选：高亮提示的元件 id 或导线端点对（如 ["L1", "S1"]）',
+        },
+        blindTest: { type: 'boolean', description: '是否隐藏电流与故障提示进入盲测，默认 false' },
+        hintLevel: { type: 'number', description: '当前提示阶梯 0–3' },
+        graphIndex: { type: 'number', description: '可选指定多图序号，默认当前选中图' },
+      },
+      required: ['question', 'options'],
+    },
+  },
+  {
+    name: 'highlight_clue',
+    description:
+      '在探究模式下只高亮 1～2 个相关元件或端子作为观察线索，不直接修改接线也不剧透答案。',
+    input_schema: {
+      type: 'object',
+      properties: {
+        clueIds: {
+          type: 'array',
+          items: { type: 'string' },
+          minItems: 1,
+          maxItems: 4,
+          description: '需要脉冲高亮提示观察的元件 id（如 ["L1", "A1"]）',
+        },
+        hintLevel: { type: 'number', description: '当前提示阶梯 1–3' },
+        graphIndex: { type: 'number', description: '可选指定多图序号，默认当前选中图' },
+      },
+      required: ['clueIds'],
+    },
+  },
+]
+
+const REAL_LAB_EXTRA_TOOLS: ClientToolDefinition[] = [
+  {
+    name: 'register_real_lab_twin',
+    description:
+      '在还原完实拍实验台的数字孪生电路后，登记识别摘要与存疑/遮挡接线点列表，供学生对照真实桌面核对。',
+    input_schema: {
+      type: 'object',
+      properties: {
+        recognizedSummary: {
+          type: 'string',
+          description: '一句话概述识别出的桌面器材与主要接法（不超过 120 字）',
+        },
+        uncertainNotes: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '照片中因交叉、遮挡或反光需要学生重点核对的导线或端子说明（可为空数组）',
+        },
+        graphIndex: { type: 'number', description: '可选指定多图序号，默认 0' },
+      },
+      required: ['recognizedSummary'],
+    },
+  },
+]
+
+export function getCircuitClientTools(options?: {
+  inquiryMode?: boolean
+  realLabMode?: boolean
+}): ClientToolDefinition[] {
+  const tools = [...CIRCUIT_CLIENT_TOOLS]
+  if (options?.inquiryMode) {
+    tools.push(...INQUIRY_EXTRA_TOOLS)
+  }
+  if (options?.realLabMode) {
+    tools.push(...REAL_LAB_EXTRA_TOOLS)
+  }
+  return tools
+}
+
 type ComposeItem = {
   kind: Kind
   id: string
@@ -926,7 +1017,8 @@ export type ToolExecutionOutcome = {
 export function executeCircuitTool(
   name: string,
   input: Record<string, unknown>,
-  workspace: Workspace
+  workspace: Workspace,
+  options?: { inquiryMode?: boolean; realLabMode?: boolean }
 ): ToolExecutionOutcome {
   try {
     if (name === 'open_experiment') {
@@ -1040,6 +1132,16 @@ export function executeCircuitTool(
         throw new Error('graphIndex 超出当前电路图数量范围')
       }
       const graph = workspace.graphs[targetIndex]
+      if (options?.inquiryMode && !options?.realLabMode && graph.parts.length > 0) {
+        return {
+          workspace,
+          output: JSON.stringify({
+            error:
+              '当前处于探究模式，禁止直接替学生改线修复电路。请改用 highlight_clue 高亮线索或 set_inquiry_prompt 布置探究引导，让学生亲手在画布修改；若要生成对照反例，请调用 open_experiment 或 compose_circuits。',
+          }),
+          isError: true,
+        }
+      }
       const changed = applyEdits(graph, input.edits as Edit[])
       if (input.title !== undefined) {
         if (typeof input.title !== 'string' || !input.title.trim() || input.title.length > 60) {
@@ -1104,6 +1206,152 @@ export function executeCircuitTool(
         output: JSON.stringify({ ok: true, focusedFault: finding.id }),
         isError: false,
         isExplanationOnly: true,
+      }
+    }
+
+    if (name === 'set_inquiry_prompt') {
+      const targetIndex =
+        typeof input.graphIndex === 'number' ? input.graphIndex : workspace.active
+      if (
+        !Number.isInteger(targetIndex) ||
+        targetIndex < 0 ||
+        targetIndex >= workspace.graphs.length
+      ) {
+        throw new Error('graphIndex 超出当前电路图数量范围')
+      }
+      if (typeof input.question !== 'string' || !input.question.trim() || input.question.length > 160) {
+        throw new Error('set_inquiry_prompt 需要 1–160 字的 question')
+      }
+      if (
+        !Array.isArray(input.options) ||
+        input.options.length < 2 ||
+        input.options.length > 4 ||
+        input.options.some((o) => typeof o !== 'string' || !o.trim())
+      ) {
+        throw new Error('set_inquiry_prompt 需要 2 至 4 个有效 options')
+      }
+      const graph = workspace.graphs[targetIndex]
+      const clueIds = Array.isArray(input.clueIds)
+        ? input.clueIds.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+        : undefined
+      const hintLevel =
+        typeof input.hintLevel === 'number' && Number.isInteger(input.hintLevel)
+          ? Math.max(0, Math.min(3, input.hintLevel))
+          : graph.inquiry?.hintLevel
+      const next = editGraph(workspace, targetIndex, {
+        ...graph,
+        inquiry: {
+          question: input.question.trim(),
+          options: input.options.map((o) => o.trim()),
+          ...(typeof input.targetAction === 'string' && input.targetAction.trim()
+            ? { targetAction: input.targetAction.trim() }
+            : {}),
+          ...(typeof input.misconception === 'string' && input.misconception.trim()
+            ? { misconception: input.misconception.trim() }
+            : {}),
+          lockControls: input.lockControls !== false,
+          ...(clueIds?.length ? { clueIds } : {}),
+          ...(typeof input.blindTest === 'boolean' ? { blindTest: input.blindTest } : {}),
+          ...(hintLevel !== undefined ? { hintLevel } : {}),
+        },
+      })
+      return {
+        workspace: next,
+        output: JSON.stringify({
+          ok: true,
+          question: input.question.trim(),
+          options: input.options.length,
+          lockControls: input.lockControls !== false,
+        }),
+        isError: false,
+        isExplanationOnly: true,
+      }
+    }
+
+    if (name === 'highlight_clue') {
+      const targetIndex =
+        typeof input.graphIndex === 'number' ? input.graphIndex : workspace.active
+      if (
+        !Number.isInteger(targetIndex) ||
+        targetIndex < 0 ||
+        targetIndex >= workspace.graphs.length
+      ) {
+        throw new Error('graphIndex 超出当前电路图数量范围')
+      }
+      if (!Array.isArray(input.clueIds) || input.clueIds.length === 0) {
+        throw new Error('highlight_clue 需要至少 1 个 clueIds')
+      }
+      const clueIds = input.clueIds.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+      if (!clueIds.length) {
+        throw new Error('clueIds 不能为空')
+      }
+      const graph = workspace.graphs[targetIndex]
+      const hintLevel =
+        typeof input.hintLevel === 'number' && Number.isInteger(input.hintLevel)
+          ? Math.max(1, Math.min(3, input.hintLevel))
+          : Math.min(3, (graph.inquiry?.hintLevel ?? 0) + 1)
+      const baseInquiry = graph.inquiry ?? {
+        question: '结合高亮线索观察当前电路，你认为问题或规律出在哪里？',
+        options: ['某处断路或未接通', '存在短路或局部短接', '正常通路'],
+        lockControls: false,
+      }
+      const next = editGraph(workspace, targetIndex, {
+        ...graph,
+        inquiry: {
+          ...baseInquiry,
+          clueIds,
+          hintLevel,
+        },
+      })
+      return {
+        workspace: next,
+        output: JSON.stringify({ ok: true, clueIds, hintLevel }),
+        isError: false,
+        isExplanationOnly: true,
+      }
+    }
+
+    if (name === 'register_real_lab_twin') {
+      const targetIndex =
+        typeof input.graphIndex === 'number' ? input.graphIndex : workspace.active
+      if (
+        !Number.isInteger(targetIndex) ||
+        targetIndex < 0 ||
+        targetIndex >= workspace.graphs.length
+      ) {
+        throw new Error('graphIndex 超出当前电路图数量范围')
+      }
+      if (typeof input.recognizedSummary !== 'string' || !input.recognizedSummary.trim()) {
+        throw new Error('register_real_lab_twin 需要 recognizedSummary')
+      }
+      const uncertainNotes = Array.isArray(input.uncertainNotes)
+        ? input.uncertainNotes
+            .filter((n): n is string => typeof n === 'string' && n.trim().length > 0)
+            .map((n) => n.trim())
+        : []
+      const graph = workspace.graphs[targetIndex]
+      const prevTwin = graph.realLab ?? {
+        photoFileId: '',
+        photoName: 'real-lab.jpg',
+        symptom: 'check_only' as const,
+        stage: 'verify' as const,
+      }
+      const next = editGraph(workspace, targetIndex, {
+        ...graph,
+        realLab: {
+          ...prevTwin,
+          recognizedSummary: input.recognizedSummary.trim(),
+          uncertainNotes,
+        },
+      })
+      return {
+        workspace: next,
+        output: JSON.stringify({
+          ok: true,
+          recognizedSummary: input.recognizedSummary.trim(),
+          uncertainCount: uncertainNotes.length,
+        }),
+        isError: false,
       }
     }
 

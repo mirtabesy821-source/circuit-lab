@@ -19,6 +19,8 @@ type Settings = {
   thinking: boolean
   search: boolean
   siderCollapsed: boolean
+  inquiryMode: boolean
+  inquiryEpoch: number
 }
 
 const KEYS = {
@@ -31,6 +33,7 @@ const KEYS = {
   thinking: 'chat-demo:thinking',
   search: 'chat-demo:search',
   siderCollapsed: 'chat-demo:sider-collapsed',
+  inquiryMode: 'chat-demo:inquiry-mode',
 } as const
 
 const read = (key: string) => {
@@ -100,6 +103,8 @@ export const useSettings = create<Settings>(() => ({
   thinking: read(KEYS.thinking) !== 'false',
   search: read(KEYS.search) === 'true',
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
+  inquiryMode: read(KEYS.inquiryMode) === 'true',
+  inquiryEpoch: 0,
 }))
 
 export const setLocale = (locale: Locale) => {
@@ -148,4 +153,12 @@ export const setSearch = (search: boolean) => {
 export const setSiderCollapsed = (siderCollapsed: boolean) => {
   write(KEYS.siderCollapsed, String(siderCollapsed))
   useSettings.setState({ siderCollapsed })
+}
+
+export const setInquiryMode = (inquiryMode: boolean) => {
+  write(KEYS.inquiryMode, String(inquiryMode))
+  useSettings.setState((state) => ({
+    inquiryMode,
+    inquiryEpoch: inquiryMode ? state.inquiryEpoch + 1 : state.inquiryEpoch,
+  }))
 }

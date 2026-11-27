@@ -144,7 +144,15 @@ export function PartPalette({
         aria-controls={trayId}
         onClick={() => setExpanded(!expanded)}
       >
-        添加元件
+        <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path
+            d="M8 3v10M3 8h10"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+          />
+        </svg>
+        <span>添加元件</span>
       </button>
       <div id={trayId} className={styles.tray} hidden={!expanded} data-dragging={dragging}>
         {group(['cell', 'switch', 'lamp', 'junction', 'ac'])}

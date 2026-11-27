@@ -39,12 +39,20 @@
   cursor: grabbing;
 }
 .paletteToggle {
-  height: 40px;
-  padding: 0 12px;
+  height: 34px;
+  padding: 0 10px;
   font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.paletteToggle:hover:not(:disabled) {
+  border-color: var(--dsw-alias-brand-primary);
 }
 .paletteToggle[aria-expanded='true'] {
   border-color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-brand-text);
 }
 .tray {
   position: absolute;
@@ -239,6 +247,27 @@
 .wire[data-chosen='true'] .wireHalo {
   stroke: color-mix(in srgb, var(--dsw-alias-brand-primary) 38%, transparent);
 }
+.wire[data-clue='true'] .wireHalo {
+  stroke: color-mix(in srgb, #f59e0b 45%, transparent);
+  animation: cluePulse 1.4s ease-in-out infinite;
+}
+.clueRing {
+  fill: none;
+  stroke: #d97706;
+  stroke-width: 2.2;
+  stroke-dasharray: 5 3;
+  pointer-events: none;
+  animation: cluePulse 1.4s ease-in-out infinite;
+}
+@keyframes cluePulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
 .changeRing {
   fill: none;
   stroke-width: 1.8;
@@ -269,11 +298,17 @@
   opacity: 1;
   pointer-events: none;
   text-anchor: middle;
-  font: 600 10.5px var(--dsw-font-family, sans-serif);
+  font: 600 10px var(--dsw-font-family, sans-serif);
   fill: var(--dsw-alias-label-primary);
   stroke: var(--dsw-alias-bg-base);
   stroke-width: 2.8px;
   paint-order: stroke;
+}
+.pinLabel[data-polarity='pos'] {
+  fill: #b9382c;
+}
+body[data-ds-dark-theme] .pinLabel[data-polarity='pos'] {
+  fill: #ff8787;
 }
 @media (pointer: coarse) {
   .component .pin[data-joined='true'] .socket {
@@ -309,6 +344,7 @@
 }
 .symbolEditDetail,
 .pin[data-spare='true'] .socket,
+.pin[data-spare='true'] .pinLabel,
 [data-measurement='true'] .pin[data-joined='true'][data-dot='false'] .socket {
   opacity: var(--show-terminal-details, 0);
 }
@@ -385,9 +421,9 @@
   overflow-wrap: anywhere;
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-base);
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-left: 3px solid #ba542d;
-  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, #ba542d 38%, var(--dsw-alias-border-l2));
+  border-radius: 8px;
+  box-shadow: 0 4px 14px rgb(15 23 42 / 8%);
   font-size: 13px;
   line-height: 1.6;
 }

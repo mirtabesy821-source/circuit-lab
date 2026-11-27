@@ -11,16 +11,30 @@
 }
 .canvasBar { grid-column: 1 / -1; }
 .chatToggle {
-  margin-inline-start: auto;
+  margin-inline-start: 0;
   flex-shrink: 0;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   border: 1px solid var(--dsw-alias-border-l1);
   background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-primary);
-  border-radius: 7px;
-  padding: 6px 10px;
+  border-radius: 8px;
+  padding: 0 10px;
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
   cursor: pointer;
 }
-.chatToggle[aria-expanded='true'] { color: var(--dsw-alias-brand-text); }
+.chatToggle:hover {
+  border-color: var(--dsw-alias-brand-primary);
+}
+.chatToggle[aria-expanded='true'] {
+  color: var(--dsw-alias-brand-text);
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 42%, var(--dsw-alias-border-l1));
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, var(--dsw-alias-bg-base));
+}
 .chatPanel {
   min-width: 0;
   min-height: 0;
@@ -35,21 +49,13 @@
   z-index: 2;
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 0 24px;
-  height: 62px;
+  gap: 8px;
+  padding: 0 20px;
+  height: 52px;
   flex-shrink: 0;
   border-bottom: 1px solid var(--dsw-alias-border-l1);
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-primary);
   font-size: 13px;
-}
-.canvasBar[data-mobile='false']::before {
-  content: '';
-  width: 11px;
-  height: 13px;
-  flex-shrink: 0;
-  border: 1.5px solid currentColor;
-  border-radius: 3px;
 }
 .canvasBar[data-collapsed='true'] {
   padding-left: 112px;
@@ -57,7 +63,7 @@
 .canvasBar[data-mobile='true'] {
   gap: 4px;
   padding: 0 8px;
-  height: 58px;
+  height: 50px;
 }
 .canvasBar[data-mobile='true'] > :first-child {
   flex: 1;
@@ -67,6 +73,9 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
 }
 .sheet {
   position: relative;
@@ -74,8 +83,11 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
+  overflow-anchor: none;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   justify-items: center;
   background-image: radial-gradient(
     circle,
@@ -330,10 +342,10 @@
 }
 .aiMarkdown :global(blockquote) {
   margin: 10px 0;
-  padding: 6px 12px;
-  border-radius: 0 8px 8px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
   background: color-mix(in srgb, var(--dsw-alias-brand-primary) 5%, transparent);
-  border-left: 3px solid var(--dsw-alias-brand-primary);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, var(--dsw-alias-border-l1));
 }
 .prompt {
   color: var(--dsw-alias-label-secondary);

@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
 import { CircuitCanvas } from '../../features/experiment/CircuitCanvas.js'
 import type { getSessionCanvas } from '../../features/experiment/sessionCanvas.js'
@@ -18,6 +18,8 @@ export const CanvasWorkspace = ({
   building,
   siderCollapsed,
   tools,
+  onOpenRealLab,
+  chatOpenSignal,
 }: {
   session?: Session
   canvas?: ReturnType<typeof getSessionCanvas>
@@ -25,6 +27,8 @@ export const CanvasWorkspace = ({
   building: boolean
   siderCollapsed: boolean
   tools: ReactNode
+  onOpenRealLab?: () => void
+  chatOpenSignal?: number
 }) => {
   const t = useTranslate()
   const isMobile = useIsMobile()
@@ -50,7 +54,17 @@ export const CanvasWorkspace = ({
     setShowChat(true)
     requestAnimationFrame(() => chatRef.current?.querySelector('textarea')?.focus())
   }
-  const title = session?.title || t('untitledCanvas')
+  useEffect(() => {
+    if (chatOpenSignal) {
+      setShowChat(true)
+    }
+  }, [chatOpenSignal])
+  const singleGraph =
+    canvas?.drawing?.workspace.graphs.length === 1 ? canvas.drawing.workspace.graphs[0] : undefined
+  const title =
+    (singleGraph?.title && singleGraph.title !== '自建电路'
+      ? singleGraph.title
+      : session?.title || singleGraph?.title) || t('untitledCanvas')
   const retryId = canvas?.retryId
   return (
     <div ref={frame} className={styles.container} data-chat={chatOpen} data-compact={compact}>
@@ -69,7 +83,15 @@ export const CanvasWorkspace = ({
           aria-controls={chatId}
           onClick={() => (chatOpen ? setShowChat(false) : openChat())}
         >
-          {t('circuitConversation')}
+          <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path
+              d="M3 3.5h10a1.5 1.5 0 0 1 1.5 1.5v5.8a1.5 1.5 0 0 1-1.5 1.5H7.2L4.2 14.4v-2.1H3A1.5 1.5 0 0 1 1.5 10.8V5A1.5 1.5 0 0 1 3 3.5Z"
+              stroke="currentColor"
+              strokeWidth="1.4"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <span>{t('circuitConversation')}</span>
         </button>
       </header>
       <section className={styles.sheet} aria-label={t('canvasName')}>
@@ -81,6 +103,7 @@ export const CanvasWorkspace = ({
             sessionId={session?.id ?? null}
             workspace={canvas?.drawing?.workspace}
             onAsk={openChat}
+            onOpenRealLab={onOpenRealLab}
           />
         </div>
         {!canvas?.drawing && (

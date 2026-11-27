@@ -44,6 +44,46 @@ export type Piece = Point & {
   params?: PartParams
 }
 export type Wire = [string, string]
+export type InquiryPrediction = {
+  choice: string
+  reason?: string
+  submittedAt: number
+  beforeLitLamps: string[]
+  beforeClosed: Record<string, boolean>
+}
+export type InquiryPrompt = {
+  question: string
+  options: string[]
+  targetAction?: string
+  misconception?: string
+  lockControls?: boolean
+  prediction?: InquiryPrediction
+  hintLevel?: number
+  clueIds?: string[]
+  blindTest?: boolean
+  explained?: boolean
+  explanationNote?: string
+}
+export type RealLabSymptom =
+  | 'all_off'
+  | 'one_lit'
+  | 'dim'
+  | 'meter_reverse'
+  | 'meter_zero'
+  | 'check_only'
+export type RealLabStage = 'verify' | 'simulate' | 'hardware_check' | 'remediate' | 'completed'
+export type RealLabTwin = {
+  photoFileId: string
+  photoName: string
+  symptom: RealLabSymptom
+  symptomNote?: string
+  recognizedSummary?: string
+  uncertainNotes?: string[]
+  stage: RealLabStage
+  baseline?: { parts: Piece[]; wires: Wire[] }
+  hardwareChecks?: string[]
+  completedAt?: number
+}
 export type CircuitGraph = {
   title: string
   parts: Piece[]
@@ -53,6 +93,8 @@ export type CircuitGraph = {
   changes?: { parts: string[]; wires: string[]; removedParts: string[]; removedWires: Wire[] }
   focus?: string
   explanation?: { fault: string; reason: string; correction: string }
+  inquiry?: InquiryPrompt
+  realLab?: RealLabTwin
 }
 export type Workspace = { graphs: CircuitGraph[]; active: number; version: number }
 export const emptyGraph = (): CircuitGraph => ({

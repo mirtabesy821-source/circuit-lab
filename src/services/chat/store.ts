@@ -1,5 +1,10 @@
 import { create } from 'zustand'
-import { CIRCUIT_CLIENT_TOOLS, executeCircuitTool } from '../../features/experiment/circuitTools.js'
+import { executeCircuitTool, getCircuitClientTools } from '../../features/experiment/circuitTools.js'
+import { buildInquirySystemAddendum } from '../../features/experiment/inquiryMode.js'
+import {
+  buildRealLabSystemAddendum,
+  buildRealLabUserMessage,
+} from '../../features/experiment/realLab.js'
 import { loadTeachingSkill } from '../../features/experiment/teachingSkill.js'
 import {
   applyToolWorkspace,
@@ -7,7 +12,13 @@ import {
   getSessionCanvas,
 } from '../../features/experiment/sessionCanvas.js'
 import { teachingNames } from '../../features/experiment/teachingParts.js'
-import { emptyGraph, emptyWorkspace, type Workspace } from '../../features/experiment/editorGraph.js'
+import {
+  emptyGraph,
+  emptyWorkspace,
+  templateWorkspace,
+  type RealLabSymptom,
+  type Workspace,
+} from '../../features/experiment/editorGraph.js'
 import { inspectCircuit } from '../../features/experiment/inspectCircuit.js'
 import { translate } from '../../i18n/index.js'
 import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
@@ -25,6 +36,7 @@ import {
   cancelUpload,
   checkImageFileIds,
   describeUploadError,
+  resolveMimeType,
   uploadAttachment,
   useUploads,
 } from '../attachments.js'
@@ -37,6 +49,7 @@ import {
   clearSentDraft,
   getDraft,
   prepareDraftMessage,
+  setDraftText,
   useDrafts,
 } from './drafts.js'
 import { createLatestReminder } from './latestReminder.js'
@@ -689,6 +702,172 @@ export const sendMessage = (targetSessionId: string | null) => {
   return true
 }
 
+/** 探究面板快捷发送：已有 API Key 时直接发出，无 Key 时填入草稿供查看。 */
+export const sendInquiryMessage = (targetSessionId: string | null, text: string): boolean => {
+  const trimmed = text.trim()
+  if (!trimmed || get().importingHistory || !get().ready) {
+    return false
+  }
+  const previousDraft = getDraft(targetSessionId).text
+  setDraftText(targetSessionId, trimmed)
+  const sent = sendMessage(targetSessionId)
+  if (!sent) {
+    setDraftText(targetSessionId, previousDraft ? `${previousDraft}\n${trimmed}` : trimmed)
+  }
+  return sent
+}
+
+/** 虚实融合实验台：提交桌面实拍照片并由 AI 还原数字孪生。 */
+export const sendRealLabPhoto = (
+  targetSessionId: string | null,
+  file: File,
+  symptom: RealLabSymptom,
+  symptomNote?: string
+): boolean => {
+  if (get().importingHistory || !get().ready) {
+    return false
+  }
+  const apiKey = useSettings.getState().apiKey ?? ''
+  if (!apiKey) {
+    return false
+  }
+  const now = Date.now()
+  let sessionId = targetSessionId
+  const existing = sessionId !== null ? getSession(sessionId) : undefined
+  if (
+    sessionId === null ||
+    !existing ||
+    existing.messages.length > 0 ||
+    existing.manualWorkspace
+  ) {
+    sessionId = createSession(now, '实物电路排障')
+  } else if (!existing.title) {
+    updateSession(sessionId, (s) => ({ ...s, title: '实物电路排障' }))
+  }
+  if (deletingSessions.has(sessionId) || getStreamController(sessionId) || !getSession(sessionId)) {
+    return false
+  }
+  const current = getSession(sessionId)
+  if (!current) {
+    return false
+  }
+  const photoId = createId()
+  const mimeType = resolveMimeType(file)
+  void uploadAttachment(apiKey, photoId, file, file.name, true).catch(() => {})
+  const history = getVisibleMessages(current)
+  const question: UserMessage = {
+    id: createId(),
+    role: 'user',
+    content: buildRealLabUserMessage(symptom, symptomNote),
+    files: [
+      {
+        id: photoId,
+        serverId: null,
+        imageSizeChecked: false,
+        name: file.name,
+        size: file.size,
+        isImage: true,
+        mimeType,
+      },
+    ],
+    realLab: {
+      symptom,
+      ...(symptomNote?.trim() ? { symptomNote: symptomNote.trim() } : {}),
+      photoFileId: photoId,
+      photoName: file.name,
+    },
+    createdAt: now,
+  }
+  const reply = createReply()
+  updateSession(sessionId, (session) => ({
+    ...appendBranch(session, history.at(-1)?.id ?? null, [question, reply]),
+    updatedAt: now,
+  }))
+  pendingFiles.set(sessionId, [
+    ...(pendingFiles.get(sessionId) ?? []),
+    { id: photoId, blob: file },
+  ])
+  persist(sessionId)
+  void streamReply(sessionId, reply, { history, question })
+  return true
+}
+
+/** 虚实融合实验台（离线对照模式）：无需 API Key，保存实拍照片并打开数字孪生画布。 */
+export const startOfflineRealLab = async (
+  targetSessionId: string | null,
+  file: File,
+  symptom: RealLabSymptom,
+  symptomNote: string | undefined,
+  starter: 'blank' | 'series' | 'parallel' | 'volt_ampere'
+): Promise<boolean> => {
+  if (get().importingHistory || !get().ready) {
+    return false
+  }
+  const now = Date.now()
+  const photoId = createId()
+  await db.saveStoredFile({ id: photoId, blob: file })
+
+  let workspace: Workspace
+  if (starter === 'series') {
+    workspace = templateWorkspace({
+      action: 'open_experiment',
+      circuit: 'two_lamps_series',
+      switchPosition: 'main',
+    })
+  } else if (starter === 'parallel') {
+    workspace = templateWorkspace({
+      action: 'open_experiment',
+      circuit: 'two_lamps_parallel',
+      switchPosition: 'main',
+    })
+  } else if (starter === 'volt_ampere') {
+    workspace = templateWorkspace({
+      action: 'open_experiment',
+      circuit: 'voltmeter_ammeter_resistance',
+      connection: 'external',
+    })
+  } else {
+    workspace = emptyWorkspace()
+  }
+
+  workspace = {
+    ...workspace,
+    graphs: workspace.graphs.map((g, idx) =>
+      idx === 0
+        ? {
+            ...g,
+            title: g.title === '自由搭建' ? '实物电路数字孪生' : `${g.title} · 数字孪生`,
+            realLab: {
+              photoFileId: photoId,
+              photoName: file.name,
+              symptom,
+              ...(symptomNote?.trim() ? { symptomNote: symptomNote.trim() } : {}),
+              recognizedSummary: '离线对照模式：请对照实拍照片微调元件和导线，确认与桌面一致后开始诊断。',
+              stage: 'verify',
+            },
+          }
+        : g
+    ),
+  }
+
+  const existing = targetSessionId !== null ? getSession(targetSessionId) : undefined
+  const sessionId =
+    targetSessionId === null ||
+    !existing ||
+    existing.messages.length > 0 ||
+    existing.manualWorkspace
+      ? createSession(now, '实物电路排障')
+      : targetSessionId
+  updateSession(sessionId, (s) => ({
+    ...s,
+    title: s.title || '实物电路排障',
+    updatedAt: now,
+    manualWorkspace: workspace,
+  }))
+  persist(sessionId)
+  return true
+}
+
 /** 重新生成当前路径上的回答：在原问题下新增版本，不覆盖旧回答和后续对话。 */
 export const regenerateReply = (sessionId: string, messageId?: string) => {
   if (get().importingHistory || deletingSessions.has(sessionId)) {
@@ -1050,10 +1229,25 @@ const waitForRetry = (attempt: number, signal: AbortSignal) =>
  * 服务端判定 file_id 失效时重新补传后重发，退避重试且次数有上限，超过则按原始报错收尾。
  */
 const streamReply = async (sessionId: string, initial: AssistantMessage, request: Request) => {
+  const inquiryMode = useSettings.getState().inquiryMode
+  const realLabMeta = request.question.realLab
+  const realLabMode = Boolean(realLabMeta)
   const base = drawingFor(sessionId)?.workspace
   const graph = base?.graphs[base.active] ?? emptyGraph()
   const inspection = inspectCircuit(graph)
   const snapshot = JSON.stringify({
+    inquiryMode,
+    ...(graph.inquiry ? { inquiry: graph.inquiry } : {}),
+    ...(graph.realLab
+      ? {
+          realLab: {
+            stage: graph.realLab.stage,
+            symptom: graph.realLab.symptom,
+            symptomNote: graph.realLab.symptomNote,
+            hasBaseline: Boolean(graph.realLab.baseline),
+          },
+        }
+      : {}),
     teachingParts: Object.keys(teachingNames),
     analysis: inspection.schematic.size === 0 ? 'continuity' :
       inspection.schematic.size === graph.parts.length ? 'schematic' : 'mixed',
@@ -1144,7 +1338,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             content:
               prepared.question.content +
               (prepared.question.files.length > 0
-                ? '\n\n请结合本轮附件中的题目作答。题意清楚时，同一轮先调用绘图工具画出与题图一致的电路图并核对自检结果，再给出对这道题的文字分析；如果题目包含多个电路图（如选择题 A/B/C/D 或判断题 4 幅图），请调用 compose_circuits 将题目中的全部电路图一次性画出（需要分析电流流向时将对应开关设为闭合），再逐图进行电路分析；缺少决定接法的条件时，请说明要补充哪处。'
+                ? realLabMeta
+                  ? '\n\n本轮附件为学生真实实验桌的实拍照片，请忠实按照片中的实际接线（含错接、反接或短路）调用 compose_circuit 或 edit_circuit 还原数字孪生电路，并调用 register_real_lab_twin 登记识别摘要与存疑接线点，最后结合桌面实测现象给出排查建议。'
+                  : '\n\n请结合本轮附件中的题目作答。题意清楚时，同一轮先调用绘图工具画出与题图一致的电路图并核对自检结果，再给出对这道题的文字分析；如果题目包含多个电路图（如选择题 A/B/C/D 或判断题 4 幅图），请调用 compose_circuits 将题目中的全部电路图一次性画出（需要分析电流流向时将对应开关设为闭合），再逐图进行电路分析；缺少决定接法的条件时，请说明要补充哪处。'
                 : '') +
               '\n\n画布协议 editable-v1。' +
               (graph.parts.length === 0
@@ -1157,7 +1353,16 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           initial.thinking ?? false,
           latestReminder
         )
-        const systemPrompt = await loadTeachingSkill(controller.signal)
+        const basePrompt = await loadTeachingSkill(controller.signal)
+        const systemPrompt = [
+          basePrompt,
+          realLabMeta
+            ? buildRealLabSystemAddendum(realLabMeta.symptom, realLabMeta.symptomNote, inquiryMode)
+            : '',
+          inquiryMode ? buildInquirySystemAddendum(graph) : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
 
         type RoundBlock =
           | { type: 'thinking'; thinking: string; signature: string }
@@ -1186,7 +1391,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           }
           const allowClientTools = round < MAX_TOOL_ROUNDS && !prepared.prefix
           const requestTools = allowClientTools
-            ? [...serverTools(initial.search ?? false), ...CIRCUIT_CLIENT_TOOLS]
+            ? [...serverTools(initial.search ?? false), ...getCircuitClientTools({ inquiryMode, realLabMode })]
             : serverTools(initial.search ?? false)
           const events = streamMessage(
             useSettings.getState().apiKey ?? '',
@@ -1332,7 +1537,10 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               })
               continue
             }
-            const outcome = executeCircuitTool(call.name, parsedInput, workingWorkspace)
+            const outcome = executeCircuitTool(call.name, parsedInput, workingWorkspace, {
+              inquiryMode,
+              realLabMode,
+            })
             if (!outcome.isError) {
               workingWorkspace = outcome.workspace
               usedCircuitTool = true
@@ -1356,6 +1564,27 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         }
         let settled = settleReply(reply, 'done', Date.now())
         if (usedCircuitTool) {
+          if (realLabMeta) {
+            const targetIdx = workingWorkspace.active
+            workingWorkspace = {
+              ...workingWorkspace,
+              graphs: workingWorkspace.graphs.map((g, idx) =>
+                idx === targetIdx
+                  ? {
+                      ...g,
+                      realLab: {
+                        ...g.realLab,
+                        photoFileId: realLabMeta.photoFileId,
+                        photoName: realLabMeta.photoName,
+                        symptom: realLabMeta.symptom,
+                        ...(realLabMeta.symptomNote ? { symptomNote: realLabMeta.symptomNote } : {}),
+                        stage: g.realLab?.stage ?? 'verify',
+                      },
+                    }
+                  : g
+              ),
+            }
+          }
           settled = applyToolWorkspace(settled, base, workingWorkspace, explanationOnly)
         }
         reply = completeCanvasReply(settled, base)

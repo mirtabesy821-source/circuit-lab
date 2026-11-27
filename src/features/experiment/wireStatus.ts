@@ -1,6 +1,7 @@
 import { isSupply, pairKey, type CircuitGraph, type Piece, type Wire } from './editorGraph.js'
 import type { inspectCircuit } from './inspectCircuit.js'
 import { formatCurrent, formatVoltage } from './partParams.js'
+import { formatPinFriendly } from './pinLabels.js'
 
 export type WireFlowCategory = 'live' | 'short' | 'bypass' | 'blocked' | 'idle' | 'schematic'
 
@@ -18,31 +19,6 @@ export type WireStatusInfo = {
   summary: string
   suggestion?: string
   changed: boolean
-}
-
-function pinDisplay(pin: string, partMap: Map<string, Piece>) {
-  const dot = pin.indexOf('.')
-  if (dot < 0) {
-    return pin
-  }
-  const id = pin.slice(0, dot)
-  const port = pin.slice(dot + 1)
-  const part = partMap.get(id)
-  if (!part) {
-    return pin
-  }
-  if (part.kind === 'junction') {
-    return `接线点 ${id}`
-  }
-  const baseName = part.name.includes(id) ? part.name : `${part.name} ${id}`
-  if (part.kind === 'cell') {
-    return `${baseName} (${port === 'a' ? '+' : '−'}极)`
-  }
-  if (part.kind === 'rheostat') {
-    const label = ({ a: 'A', b: 'B', c: 'C', d: 'D' } as Record<string, string>)[port] ?? port
-    return `${baseName} (${label} 端)`
-  }
-  return `${baseName} (${port.toUpperCase()} 端)`
 }
 
 function blockedReason(
@@ -109,7 +85,7 @@ export function describeWireStatus(
   const [from, to] = wire
   const key = pairKey(from, to)
   const partMap = new Map(graph.parts.map((p) => [p.id, p]))
-  const endpointsText = `${pinDisplay(from, partMap)} ↔ ${pinDisplay(to, partMap)}`
+  const endpointsText = `${formatPinFriendly(from, graph.parts)} ↔ ${formatPinFriendly(to, graph.parts)}`
   const changed = Boolean(graph.changes?.wires.includes(key))
 
   const liveDir = inspection.directions.get(key)
@@ -130,7 +106,7 @@ export function describeWireStatus(
       return undefined
     }
     const [src, dst] = dir === 1 ? [from, to] : [to, from]
-    return `${pinDisplay(src, partMap)} → ${pinDisplay(dst, partMap)}`
+    return `${formatPinFriendly(src, graph.parts)} → ${formatPinFriendly(dst, graph.parts)}`
   }
 
   const fromId = from.split('.')[0]

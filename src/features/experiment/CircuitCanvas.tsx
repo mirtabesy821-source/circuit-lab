@@ -1,7 +1,9 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
-import { saveCanvasEdit } from '../../services/chat/store.js'
+import { saveCanvasEdit, sendInquiryMessage } from '../../services/chat/store.js'
 import { getDraft, setDraftText } from '../../services/chat/drafts.js'
+import { setInquiryMode, useSettings } from '../../services/settings.js'
 import { showToast } from '../../components/base/toastState.js'
+import { useDismiss } from '../../components/base/anchored.js'
 import { CircuitSymbol } from './CircuitSymbols.js'
 import { VIEW_WIDTH, VIEW_GAP, type Point } from './board.js'
 import { PartInspector } from './PartInspector.js'
@@ -28,6 +30,10 @@ import { compactCircuitLayout, layoutTextbookCircuit } from './textbookLayout.js
 import { addToCanvas, paletteType, readDropped } from './PartPalette.js'
 import { generateSchematicVariants } from './schematicVariants.js'
 import { describeWireStatus } from './wireStatus.js'
+import { formatPinShort, pinBadge } from './pinLabels.js'
+import { buildDefaultInquiryPrompt, buildHintDraftText } from './inquiryMode.js'
+import { InquiryPanel } from './InquiryPanel.js'
+import { RealLabPanel } from './RealLabPanel.js'
 import styles from './CircuitCanvas.module.css'
 import ui from './Editor.module.css'
 
@@ -42,6 +48,7 @@ type CircuitProps = {
   initialDrawing: boolean
   index: number
   onAsk: () => void
+  onOpenRealLab?: () => void
 }
 type Selection =
   | { type: 'part'; id: string }
@@ -119,25 +126,35 @@ function Circuit({
   presentation,
   updatePresentation,
   onAsk,
+  onOpenRealLab,
   initialDrawing,
 }: CircuitProps & {
   presentation: Presentation
   updatePresentation: (changes: Partial<Presentation>) => void
 }) {
   const graph = workspace.graphs[index]
+  const inquiryMode = useSettings((state) => state.inquiryMode)
+  const inquiryEpoch = useSettings((state) => state.inquiryEpoch)
   const disconnectedPins = useMemo(
     () => new Set(graph.changes?.removedWires.flat()),
     [graph.changes]
   )
   const removedItems = graph.changes && [
     ...graph.changes.removedParts,
-    ...graph.changes.removedWires.map((wire) => wire.join(' ↔ ')),
+    ...graph.changes.removedWires.map((wire) =>
+      wire.map((pin) => formatPinShort(pin, graph.parts)).join(' ↔ ')
+    ),
   ]
   const inspection = useMemo(() => inspectCircuit(graph), [graph])
+  const effectiveInquiry =
+    graph.inquiry ?? (inquiryMode ? buildDefaultInquiryPrompt(graph, inspection) : undefined)
+  const clueSet = useMemo(() => new Set(effectiveInquiry?.clueIds ?? []), [effectiveInquiry?.clueIds])
+  const [pulseLocked, setPulseLocked] = useState(false)
+  const [dismissedInquiryKey, setDismissedInquiryKey] = useState<string>()
   const schematicStudy = inspection.schematic.size > 0
   const { zoom, markerView } = presentation
   const view = presentation.view ?? (schematicStudy ? 'schematic' : 'physical')
-  const [frame, setFrame] = useState({ width: VIEW_WIDTH, height: 320 })
+  const [stageWidth, setStageWidth] = useState(VIEW_WIDTH)
   const stacked = view === 'compare'
   const initial = useRef(graph)
   const [selected, select] = useState<Selection>()
@@ -148,6 +165,10 @@ function Circuit({
   const [drop, setDrop] = useState(false)
   const [hiddenFault, setHiddenFault] = useState<string>()
   const [inspectorOpen, setInspectorOpen] = useState(false)
+  const [legendOpen, setLegendOpen] = useState(false)
+  const [toolsOpen, setToolsOpen] = useState(false)
+  const toolsRef = useRef<HTMLDivElement>(null)
+  useDismiss(toolsOpen, [toolsRef], () => setToolsOpen(false))
   const topologyKey = useMemo(
     () =>
       graph.parts
@@ -165,6 +186,13 @@ function Circuit({
     key: topologyKey,
     index: 0,
   })
+  const inquiryCardKey = `${inquiryEpoch}:${topologyKey}:${graph.inquiry?.question ?? ''}`
+  const showInquiry =
+    inquiryMode && dismissedInquiryKey !== inquiryCardKey && Boolean(effectiveInquiry)
+  const predictionLocked = Boolean(
+    showInquiry && effectiveInquiry?.lockControls && !effectiveInquiry.prediction
+  )
+  const blindTest = Boolean(inquiryMode && graph.inquiry?.blindTest)
   const variantIndex = variantState.key === topologyKey ? variantState.index : 0
   const variants = useMemo(() => generateSchematicVariants(graph), [graph])
   const activeVariant = variants[variantIndex] ?? variants[0]
@@ -180,6 +208,7 @@ function Circuit({
   const noteRef = useRef<HTMLElement>(null)
   const leaderRef = useRef<SVGLineElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
+  const stageMetaRef = useRef<HTMLDivElement>(null)
   const pendingCenter = useRef<{ point: Point; drawing: Drawing }>()
   const drag = useRef<{
     id: string
@@ -204,9 +233,12 @@ function Circuit({
     : graph.parts
   const schematicParts = isVariantActive ? schematicGraph.parts : physicalParts
   // Keep the coordinate system still while a part is under the pointer.
-  const scale = Math.min(1.4, frame.width / VIEW_WIDTH)
+  const BASE_SINGLE_HEIGHT = 280
+  const BASE_STACKED_HEIGHT = 235
+  const scale = Math.min(1.4, stageWidth / VIEW_WIDTH)
+  const targetWidth = Math.round(stageWidth / scale)
   const sheetWidth = Math.max(
-    frame.width / scale,
+    targetWidth,
     ...graph.parts.map((p) => p.x + partInsets(p.kind, p.rotation).right),
     ...schematicParts.map((p) => p.x + partInsets(p.kind, p.rotation).right)
   )
@@ -218,19 +250,22 @@ function Circuit({
     215,
     ...schematicParts.map((p) => p.y + partInsets(p.kind, p.rotation).bottom)
   )
-  const physicalHeight = stacked
-    ? Math.max(physicalContentHeight + 12, Math.min(280, (frame.height / scale - VIEW_GAP) / 2))
-    : Math.max(physicalContentHeight, frame.height / scale)
-  const schematicHeight = stacked
-    ? Math.max(schematicContentHeight + 12, Math.min(280, (frame.height / scale - VIEW_GAP) / 2))
-    : Math.max(schematicContentHeight, frame.height / scale)
+  const physicalHeight = Math.max(
+    stacked ? BASE_STACKED_HEIGHT : BASE_SINGLE_HEIGHT,
+    physicalContentHeight + 16
+  )
+  const schematicHeight = Math.max(
+    stacked ? BASE_STACKED_HEIGHT : BASE_SINGLE_HEIGHT,
+    schematicContentHeight + 16
+  )
   const height = view === 'schematic' ? schematicHeight : physicalHeight
   const width = sheetWidth
   const sceneHeight = stacked ? physicalHeight + VIEW_GAP + schematicHeight : height
-  const surfaceWidth = Math.floor(width * scale * zoom + 1e-4)
-  const surfaceHeight = Math.floor(sceneHeight * scale * zoom + 1e-4)
-  const fitsWidth = zoom === 1 && surfaceWidth <= frame.width
-  const fitsHeight = zoom === 1 && surfaceHeight <= frame.height
+  const surfaceWidth = Math.round(width * scale * zoom)
+  const surfaceHeight = Math.round(sceneHeight * scale * zoom)
+  const zoomed = zoom > 1
+  const fitsWidth = !zoomed && width <= targetWidth + 1
+  const viewportMode = zoomed ? 'zoomed' : fitsWidth ? 'natural' : 'scroll-x'
   const drawings = useMemo<{ name: Drawing; x: number; y: number }[]>(() => {
     if (view !== 'compare') {
       return [{ name: view, x: 0, y: 0 }]
@@ -278,26 +313,22 @@ function Circuit({
   const noteRoutes = noteDrawing === 'schematic' ? schematicRouted.routes : physicalRouted.routes
   const pins = physicalRouted.pins
   const focus = findings.find((f) => f.id === graph.focus) ?? findings[0]
-  const noteOpen = graph.checked && focus && hiddenFault !== focus.id
+  const noteOpen = !blindTest && graph.checked && focus && hiddenFault !== focus.id
   const explanation = graph.explanation?.fault === focus?.id ? graph.explanation : undefined
   useLayoutEffect(() => {
-    const viewport = viewportRef.current
-    if (!viewport) {
+    const probe = stageMetaRef.current
+    if (!probe) {
       return
     }
     const measure = (rect?: DOMRectReadOnly) => {
-      const box = rect ?? viewport.getBoundingClientRect()
-      const width = Math.min(viewport.clientWidth, Math.floor(box.width))
-      const height = Math.min(viewport.clientHeight, Math.floor(box.height))
-      if (width > 0 && height > 0) {
-        setFrame((previous) =>
-          previous.width === width && previous.height === height ? previous : { width, height }
-        )
+      const w = Math.floor((rect ?? probe.getBoundingClientRect()).width)
+      if (w > 0) {
+        setStageWidth((previous) => (previous === w ? previous : w))
       }
     }
     measure()
     const observer = new ResizeObserver(([entry]) => measure(entry?.contentRect))
-    observer.observe(viewport)
+    observer.observe(probe)
     return () => observer.disconnect()
   }, [])
   function drawingAt(point: Point) {
@@ -494,6 +525,12 @@ function Circuit({
     const realPart = graph.parts.find((item) => item.id === p.id) ?? p
     select({ type: 'part', id: realPart.id })
     if (['switch', 'lamp', 'changeover', 'fuse'].includes(realPart.kind)) {
+      if (predictionLocked) {
+        setFeedback('探究模式：请先在上方预测卡选择你的预测，再操作开关或灯泡验证！')
+        setPulseLocked(false)
+        requestAnimationFrame(() => setPulseLocked(true))
+        return
+      }
       change([{ op: 'set', id: realPart.id, closed: !realPart.closed }])
     } else if (realPart.kind !== 'junction') {
       setInspectorOpen(true)
@@ -543,6 +580,42 @@ function Circuit({
     commit({ ...graph, checked: true, focus: id }, false)
     setStartPin(undefined)
   }
+  const dispatchInquiryText = (text: string) => {
+    const sent = sendInquiryMessage(sessionId, text)
+    if (!sent) {
+      setDraftText(sessionId, text)
+      showToast('请先填写 DeepSeek API Key，问题已填入右侧输入框')
+    }
+    onAsk()
+  }
+  const toggleBlindTest = (enable: boolean) => {
+    if (enable && variants.length > 1 && !isVariantActive) {
+      setVariantState({ key: topologyKey, index: 1 })
+      select(undefined)
+      setStartPin(undefined)
+      if (view === 'physical') {
+        rememberCenter('schematic')
+        updatePresentation({ view: 'schematic', markerView: 'schematic' })
+      }
+    }
+    const baseInquiry = effectiveInquiry ?? {
+      question: '在盲测状态下独立判断电路通断与控制关系。',
+      options: ['正常形成工作通路', '存在断路受阻', '存在短路或反接故障'],
+      lockControls: false,
+    }
+    commit(
+      {
+        ...graph,
+        inquiry: { ...baseInquiry, blindTest: enable },
+      },
+      false
+    )
+    setFeedback(
+      enable
+        ? '已进入盲测模式：已隐藏电流流向、故障标注与电表示数，请独立识图判断。'
+        : '已退出盲测，恢复电流方向与实时状态显示。'
+    )
+  }
   return (
     <section
       className={styles.circuit}
@@ -568,134 +641,17 @@ function Circuit({
         }
       }}
     >
-      <header className={styles.heading}>
-        <h3>{graph.title}</h3>
-        <div className={ui.toolbar}>
-          {workspace.graphs.length > 1 && (
+      {workspace.graphs.length > 1 && (
+        <header className={styles.heading}>
+          <h3>{graph.title}</h3>
+          <div className={ui.toolbar}>
             <button aria-pressed={workspace.active === index} onClick={() => commit(graph, false)}>
               {workspace.active === index ? '当前编辑' : '编辑此图'}
             </button>
-          )}
-          <button
-            disabled={!configurableParts.length}
-            aria-pressed={inspectorOpen && Boolean(selectedPart && selectedPart.kind !== 'junction')}
-            onClick={() => {
-              if (inspectorOpen && selectedPart && selectedPart.kind !== 'junction') {
-                setInspectorOpen(false)
-                return
-              }
-              if (!selectedPart || selectedPart.kind === 'junction') {
-                const first = configurableParts[0]
-                if (first) {
-                  select({ type: 'part', id: first.id })
-                }
-              }
-              setInspectorOpen(true)
-            }}
-          >
-            参数设置
-          </button>
-          <button disabled={!selected} onClick={remove}>
-            删除所选
-          </button>
-          <button
-            disabled={!graph.parts.length}
-            onClick={() => {
-              const current = graph.changes ? { ...graph, changes: undefined } : graph
-              let arranged = layoutTextbookCircuit(current)
-              if (arranged === current) {
-                arranged = compactCircuitLayout(current)
-              }
-              if (arranged === current) {
-                const issue = inspection.findings.find((f) => f.id.startsWith('switch-short:') || f.id.startsWith('short:'))
-                if (issue) {
-                  setHiddenFault(undefined)
-                  commit({ ...graph, checked: true, focus: issue.id }, false)
-                  setFeedback('请先核对标出的接线，再整理布局。')
-                } else {
-                  setFeedback('当前布局已较为规范，无需再次整理。')
-                }
-                return
-              }
-              commit(arranged)
-              select(undefined)
-              setStartPin(undefined)
-              setFeedback('已整理元件与导线的位置。可点“撤销”恢复原布局。')
-            }}
-          >
-            整理布局
-          </button>
-          <button
-            disabled={!undo.length}
-            onClick={() => {
-              const old = undo.at(-1)
-              if (old) {
-                commit(old, false)
-                setUndo(undo.slice(0, -1))
-                select(undefined)
-                setStartPin(undefined)
-              }
-            }}
-          >
-            撤销
-          </button>
-          <button
-            disabled={!graph.parts.length}
-            onClick={() => {
-              commit(
-                markChanges(graph, {
-                  ...graph,
-                  parts: graph.parts.map((p) => {
-                    const orig = initial.current.parts.find((o) => o.id === p.id)
-                    const next: Piece = {
-                      ...p,
-                      name: orig?.name ?? p.name,
-                      x: orig?.x ?? p.x,
-                      y: orig?.y ?? p.y,
-                      rotation: orig ? orig.rotation : p.rotation,
-                      flipped: orig ? orig.flipped : p.flipped,
-                      closed: orig?.closed ?? p.kind !== 'switch',
-                      setting: orig?.setting,
-                    }
-                    if (orig?.params) {
-                      next.params = orig.params
-                    } else {
-                      delete next.params
-                    }
-                    return next
-                  }),
-                  checked: false,
-                  focus: undefined,
-                  explanation: undefined,
-                })
-              )
-              select(undefined)
-              setStartPin(undefined)
-            }}
-          >
-            复位
-          </button>
-          <button
-            disabled={!graph.parts.length}
-            onClick={() => {
-              setHiddenFault(undefined)
-              commit({ ...graph, checked: true }, false)
-              if (!inspection.findings.length) {
-                setFeedback(
-                  schematicStudy
-                    ? '已核对接线端。此图用于分析接法，数值和动态过程需按题设判断。'
-                    : live.size
-                      ? '当前接线可形成工作通路。'
-                      : '接线检查完成，当前没有工作电流。'
-                )
-              }
-            }}
-          >
-            检查接线
-          </button>
-        </div>
-      </header>
-      <div className={styles.viewBar}>
+          </div>
+        </header>
+      )}
+      <div className={styles.viewBar} ref={stageMetaRef}>
         <div className={styles.viewControls}>
           <div className={styles.viewSwitch} role="group" aria-label="画布视图">
             {viewModes.map((mode) => (
@@ -718,141 +674,491 @@ function Circuit({
               </button>
             ))}
           </div>
-          <div className={styles.variantGroup}>
-            <button
-              type="button"
-              className={styles.variantButton}
-              disabled={variants.length <= 1}
-              aria-pressed={isVariantActive}
-              title={
-                variants.length <= 1
-                  ? '搭建完整回路后可切换电路图不同等效画法'
-                  : activeVariant.description
-              }
-              onClick={() => {
-                if (variants.length <= 1) {
-                  return
-                }
-                const nextIndex = (variantIndex + 1) % variants.length
-                setVariantState({ key: topologyKey, index: nextIndex })
-                select(undefined)
-                setStartPin(undefined)
-                if (view === 'physical' && nextIndex > 0) {
-                  rememberCenter('schematic')
-                  updatePresentation({ view: 'schematic', markerView: 'schematic' })
-                }
-                const nextVariant = variants[nextIndex]
-                setFeedback(
-                  nextIndex === 0
-                    ? '已恢复标准电路图画法。'
-                    : `已切换为「${nextVariant.label}」：${nextVariant.description}`
-                )
-              }}
-            >
-              {isVariantActive
-                ? `换种画法 (${variantIndex + 1}/${variants.length})`
-                : '电路图不同画法'}
-            </button>
-            {isVariantActive && (
-              <>
-                <span className={styles.variantBadge} title={activeVariant.description}>
-                  {activeVariant.label}
-                </span>
-                <button
-                  type="button"
-                  className={styles.variantReset}
-                  onClick={() => {
-                    setVariantState({ key: topologyKey, index: 0 })
-                    select(undefined)
-                    setFeedback('已恢复标准电路图画法。')
-                  }}
-                >
-                  恢复原画法
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-        <div className={styles.zoom} role="group" aria-label={`画布缩放，当前 ${zoom * 100}%`}>
-          <button
-            type="button"
-            aria-label="缩小画布"
-            disabled={zoom <= 1}
-            onClick={() => changeZoom(-0.5)}
-          >
-            −
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              updatePresentation({ zoom: 1 })
-              viewportRef.current?.scrollTo(0, 0)
-            }}
-          >
-            适合窗口
-          </button>
-          <button
-            type="button"
-            aria-label="放大画布"
-            disabled={zoom >= 3}
-            onClick={() => changeZoom(0.5)}
-          >
-            +
-          </button>
-        </div>
-      </div>
-      <div className={styles.legendBar} role="note" aria-label="电流状态颜色图例">
-        <div className={styles.legendItems}>
-          <span className={styles.legendItem}>
-            <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
-              <line x1="1" y1="5" x2="21" y2="5" stroke="var(--live)" strokeWidth="2.4" strokeLinecap="round" />
-              <path d="M16 2 L22 5 L16 8" fill="none" stroke="var(--live)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            正常电流
-          </span>
-          <span className={styles.legendItem}>
-            <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
-              <line x1="1" y1="5" x2="21" y2="5" stroke="var(--short-color)" strokeWidth="2.6" strokeLinecap="round" />
-              <path d="M16 2 L22 5 L16 8" fill="none" stroke="var(--short-color)" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            短路 / 短接
-          </span>
-          <span className={styles.legendItem}>
-            <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
-              <line x1="1" y1="5" x2="17" y2="5" stroke="var(--blocked-color)" strokeWidth="2.2" strokeDasharray="4 3" strokeLinecap="round" />
-              <path d="M19 2.5 L24 7.5 M24 2.5 L19 7.5" fill="none" stroke="var(--blocked-color)" strokeWidth="1.6" strokeLinecap="round" />
-            </svg>
-            断路受阻
-          </span>
-          <span className={styles.legendItem}>
-            <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
-              <line x1="1" y1="5" x2="24" y2="5" stroke="var(--wire)" strokeWidth="2.2" strokeLinecap="round" />
-            </svg>
-            未通电
-          </span>
-          {graph.changes && (
-            <span className={styles.legendItem}>
-              <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
-                <line x1="1" y1="5" x2="24" y2="5" stroke="var(--change-color)" strokeWidth="2.4" strokeLinecap="round" />
-              </svg>
-              本次修改
-            </span>
+          {variants.length > 1 && (
+            <div className={styles.variantGroup}>
+              <button
+                type="button"
+                className={styles.variantButton}
+                aria-pressed={isVariantActive}
+                title={activeVariant.description}
+                onClick={() => {
+                  const nextIndex = (variantIndex + 1) % variants.length
+                  setVariantState({ key: topologyKey, index: nextIndex })
+                  select(undefined)
+                  setStartPin(undefined)
+                  if (view === 'physical' && nextIndex > 0) {
+                    rememberCenter('schematic')
+                    updatePresentation({ view: 'schematic', markerView: 'schematic' })
+                  }
+                  const nextVariant = variants[nextIndex]
+                  setFeedback(
+                    nextIndex === 0
+                      ? '已恢复标准电路图画法。'
+                      : `已切换为「${nextVariant.label}」：${nextVariant.description}`
+                  )
+                }}
+              >
+                {isVariantActive ? `换画法 (${variantIndex + 1}/${variants.length})` : '换种画法'}
+              </button>
+              {isVariantActive && (
+                <>
+                  <span className={styles.variantBadge} title={activeVariant.description}>
+                    {activeVariant.label}
+                  </span>
+                  <button
+                    type="button"
+                    className={styles.variantReset}
+                    onClick={() => {
+                      setVariantState({ key: topologyKey, index: 0 })
+                      select(undefined)
+                      setFeedback('已恢复标准电路图画法。')
+                    }}
+                  >
+                    恢复
+                  </button>
+                </>
+              )}
+            </div>
           )}
         </div>
-        <span className={styles.legendHint}>点击任意导线可查看当前状态</span>
+        <div className={styles.canvasTools}>
+          <button
+            type="button"
+            className={styles.toolIconButton}
+            aria-label="撤销上一步"
+            title="撤销上一步"
+            disabled={!undo.length}
+            onClick={() => {
+              const old = undo.at(-1)
+              if (old) {
+                commit(old, false)
+                setUndo(undo.slice(0, -1))
+                select(undefined)
+                setStartPin(undefined)
+              }
+            }}
+          >
+            <svg width={15} height={15} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M6.2 4.2 3 7.2l3.2 3M3.4 7.2h5.9a3.4 3.4 0 1 1 0 6.8H7.5"
+                stroke="currentColor"
+                strokeWidth="1.45"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className={styles.toolPrimaryButton}
+            disabled={!graph.parts.length}
+            onClick={() => {
+              setHiddenFault(undefined)
+              commit({ ...graph, checked: true }, false)
+              if (!inspection.findings.length) {
+                setFeedback(
+                  schematicStudy
+                    ? '已核对接线端。此图用于分析接法，数值和动态过程需按题设判断。'
+                    : live.size
+                      ? '当前接线可形成工作通路。'
+                      : '接线检查完成，当前没有工作电流。'
+                )
+              }
+            }}
+          >
+            <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.4" />
+              <path
+                d="m5.5 8.1 1.7 1.7 3.4-3.6"
+                stroke="currentColor"
+                strokeWidth="1.45"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span>检查接线</span>
+          </button>
+          <div className={styles.toolsMenuWrap} ref={toolsRef}>
+            <button
+              type="button"
+              className={styles.toolMenuButton}
+              aria-expanded={toolsOpen}
+              aria-haspopup="menu"
+              onClick={() => setToolsOpen((value) => !value)}
+            >
+              <span>工具</span>
+              <svg width={12} height={12} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                <path
+                  d="m3 4.5 3 3 3-3"
+                  stroke="currentColor"
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+            {toolsOpen && (
+              <div className={styles.toolsPopover} role="menu" aria-label="画布工具">
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!configurableParts.length}
+                  onClick={() => {
+                    setToolsOpen(false)
+                    if (inspectorOpen && selectedPart && selectedPart.kind !== 'junction') {
+                      setInspectorOpen(false)
+                      return
+                    }
+                    if (!selectedPart || selectedPart.kind === 'junction') {
+                      const first = configurableParts[0]
+                      if (first) {
+                        select({ type: 'part', id: first.id })
+                      }
+                    }
+                    setInspectorOpen(true)
+                  }}
+                >
+                  参数设置
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!graph.parts.length}
+                  onClick={() => {
+                    setToolsOpen(false)
+                    const current = graph.changes ? { ...graph, changes: undefined } : graph
+                    let arranged = layoutTextbookCircuit(current)
+                    if (arranged === current) {
+                      arranged = compactCircuitLayout(current)
+                    }
+                    if (arranged === current) {
+                      const issue = inspection.findings.find(
+                        (f) => f.id.startsWith('switch-short:') || f.id.startsWith('short:')
+                      )
+                      if (issue) {
+                        setHiddenFault(undefined)
+                        commit({ ...graph, checked: true, focus: issue.id }, false)
+                        setFeedback('请先核对标出的接线，再整理布局。')
+                      } else {
+                        setFeedback('当前布局已较为规范，无需再次整理。')
+                      }
+                      return
+                    }
+                    commit(arranged)
+                    select(undefined)
+                    setStartPin(undefined)
+                    setFeedback('已整理元件与导线的位置。可点撤销恢复原布局。')
+                  }}
+                >
+                  整理布局
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!graph.parts.length}
+                  onClick={() => {
+                    setToolsOpen(false)
+                    const resetInquiry = graph.inquiry
+                      ? {
+                          ...graph.inquiry,
+                          prediction: undefined,
+                          blindTest: false,
+                          explained: false,
+                          explanationNote: undefined,
+                        }
+                      : undefined
+                    if (graph.realLab?.baseline) {
+                      commit(
+                        markChanges(graph, {
+                          ...graph,
+                          parts: graph.realLab.baseline.parts.map((p) => ({
+                            ...p,
+                            ...(p.params ? { params: { ...p.params } } : {}),
+                          })),
+                          wires: graph.realLab.baseline.wires.map(([a, b]) => [a, b]),
+                          checked: false,
+                          focus: undefined,
+                          explanation: undefined,
+                          ...(resetInquiry ? { inquiry: resetInquiry } : {}),
+                        })
+                      )
+                    } else {
+                      commit(
+                        markChanges(graph, {
+                          ...graph,
+                          parts: graph.parts.map((p) => {
+                            const orig = initial.current.parts.find((o) => o.id === p.id)
+                            const next: Piece = {
+                              ...p,
+                              name: orig?.name ?? p.name,
+                              x: orig?.x ?? p.x,
+                              y: orig?.y ?? p.y,
+                              rotation: orig ? orig.rotation : p.rotation,
+                              flipped: orig ? orig.flipped : p.flipped,
+                              closed: orig?.closed ?? p.kind !== 'switch',
+                              setting: orig?.setting,
+                            }
+                            if (orig?.params) {
+                              next.params = orig.params
+                            } else {
+                              delete next.params
+                            }
+                            return next
+                          }),
+                          checked: false,
+                          focus: undefined,
+                          explanation: undefined,
+                          ...(resetInquiry ? { inquiry: resetInquiry } : {}),
+                        })
+                      )
+                    }
+                    select(undefined)
+                    setStartPin(undefined)
+                  }}
+                >
+                  复位电路
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!selected}
+                  data-danger={Boolean(selected) || undefined}
+                  onClick={() => {
+                    setToolsOpen(false)
+                    remove()
+                  }}
+                >
+                  删除所选
+                </button>
+                {inquiryMode && !showInquiry && Boolean(effectiveInquiry) && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setToolsOpen(false)
+                      setDismissedInquiryKey(undefined)
+                    }}
+                  >
+                    展开探究引导
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            className={styles.legendToggle}
+            aria-expanded={legendOpen}
+            title="显示/收起电流颜色图例"
+            onClick={() => setLegendOpen((value) => !value)}
+          >
+            <span className={styles.legendDots} aria-hidden="true">
+              <i style={{ background: 'var(--live)' }} />
+              <i style={{ background: 'var(--short-color)' }} />
+              <i style={{ background: 'var(--blocked-color)' }} />
+            </span>
+            <span>图例</span>
+          </button>
+          <div className={styles.zoom} role="group" aria-label={`画布缩放，当前 ${zoom * 100}%`}>
+            <button
+              type="button"
+              aria-label="缩小画布"
+              disabled={zoom <= 1}
+              onClick={() => changeZoom(-0.5)}
+            >
+              −
+            </button>
+            {zoom > 1 && (
+              <button
+                type="button"
+                className={styles.zoomReset}
+                title="恢复适合窗口"
+                onClick={() => {
+                  updatePresentation({ zoom: 1 })
+                  viewportRef.current?.scrollTo(0, 0)
+                }}
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="放大画布"
+              disabled={zoom >= 3}
+              onClick={() => changeZoom(0.5)}
+            >
+              +
+            </button>
+          </div>
+        </div>
       </div>
+      {(legendOpen || Boolean(graph.realLab) || showInquiry) && (
+        <div className={styles.stageMeta}>
+          {legendOpen && (
+            <div className={styles.legendBar} role="note" aria-label="电流状态颜色图例">
+              <div className={styles.legendItems}>
+                <span className={styles.legendItem}>
+                  <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
+                    <line
+                      x1="1"
+                      y1="5"
+                      x2="21"
+                      y2="5"
+                      stroke="var(--live)"
+                      strokeWidth="2.4"
+                      strokeLinecap="round"
+                    />
+                    <path
+                      d="M16 2 L22 5 L16 8"
+                      fill="none"
+                      stroke="var(--live)"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                  正常电流
+                </span>
+                <span className={styles.legendItem}>
+                  <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
+                    <line
+                      x1="1"
+                      y1="5"
+                      x2="21"
+                      y2="5"
+                      stroke="var(--short-color)"
+                      strokeWidth="2.6"
+                      strokeLinecap="round"
+                    />
+                    <path
+                      d="M16 2 L22 5 L16 8"
+                      fill="none"
+                      stroke="var(--short-color)"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                  短路 / 短接
+                </span>
+                <span className={styles.legendItem}>
+                  <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
+                    <line
+                      x1="1"
+                      y1="5"
+                      x2="17"
+                      y2="5"
+                      stroke="var(--blocked-color)"
+                      strokeWidth="2.2"
+                      strokeDasharray="4 3"
+                      strokeLinecap="round"
+                    />
+                    <path
+                      d="M19 2.5 L24 7.5 M24 2.5 L19 7.5"
+                      fill="none"
+                      stroke="var(--blocked-color)"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  断路受阻
+                </span>
+                <span className={styles.legendItem}>
+                  <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
+                    <line
+                      x1="1"
+                      y1="5"
+                      x2="24"
+                      y2="5"
+                      stroke="var(--wire)"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  未通电
+                </span>
+                {graph.changes && (
+                  <span className={styles.legendItem}>
+                    <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
+                      <line
+                        x1="1"
+                        y1="5"
+                        x2="24"
+                        y2="5"
+                        stroke="var(--change-color)"
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                    本次修改
+                  </span>
+                )}
+              </div>
+              <span className={styles.legendHint}>
+                {blindTest ? '盲测中：已隐藏电流流向与诊断提示' : '点击任意导线可查看当前状态'}
+              </span>
+              <button
+                type="button"
+                className={styles.legendClose}
+                aria-label="收起图例"
+                onClick={() => setLegendOpen(false)}
+              >
+                ×
+              </button>
+            </div>
+          )}
+          {graph.realLab && (
+            <RealLabPanel
+              graph={graph}
+              inspection={inspection}
+              inquiryMode={inquiryMode}
+              onCommitGraph={commit}
+              onAskAi={dispatchInquiryText}
+              onOpenCapture={() => onOpenRealLab?.()}
+              onStartBlindCheck={() => {
+                setInquiryMode(true)
+                setDismissedInquiryKey(undefined)
+                toggleBlindTest(true)
+              }}
+              onClose={() => commit({ ...graph, realLab: undefined }, false)}
+            />
+          )}
+          {showInquiry && (
+            <InquiryPanel
+              graph={graph}
+              inspection={inspection}
+              inquiryMode={inquiryMode}
+              selectedWireText={
+                selectedWireContext
+                  ? `${selectedWireContext.status.endpointsText}（${selectedWireContext.status.badgeText}）`
+                  : undefined
+              }
+              hasVariants={variants.length > 1}
+              isBlindTest={blindTest}
+              pulseLocked={pulseLocked}
+              onCommitGraph={commit}
+              onRequestHint={(level) => dispatchInquiryText(buildHintDraftText(graph, level))}
+              onSubmitExplanation={dispatchInquiryText}
+              onToggleBlindTest={toggleBlindTest}
+              onClose={() => {
+                setDismissedInquiryKey(inquiryCardKey)
+                if (graph.inquiry?.blindTest) {
+                  commit({ ...graph, inquiry: { ...graph.inquiry, blindTest: false } }, false)
+                }
+              }}
+            />
+          )}
+        </div>
+      )}
       <div
         className={styles.viewport}
         ref={viewportRef}
-        data-fits={fitsWidth && fitsHeight && !noteOpen ? 'true' : undefined}
+        data-mode={viewportMode}
       >
         <div
           className={ui.surface}
           data-drop={drop}
-          style={{
-            width: fitsWidth ? '100%' : surfaceWidth,
-            height: fitsHeight ? '100%' : undefined,
-          }}
+          style={{ width: fitsWidth ? '100%' : surfaceWidth }}
         >
           {noteOpen && (
             <svg className={ui.noteLeader} aria-hidden="true">
@@ -863,7 +1169,12 @@ function Circuit({
             ref={sceneRef}
             className={styles.scene}
             viewBox={`0 0 ${width} ${sceneHeight}`}
-            style={{ height: fitsHeight ? '100%' : surfaceHeight }}
+            preserveAspectRatio="xMinYMin meet"
+            style={
+              fitsWidth
+                ? { width: '100%', height: 'auto' }
+                : { width: surfaceWidth, height: surfaceHeight }
+            }
             role="group"
             aria-label={viewNames[view] + '画布'}
             onClick={(e) => {
@@ -964,12 +1275,13 @@ function Circuit({
                   const route = activeRoutes[i]
                   const path = physical ? route.lead.d : route.full
                   const arrow = physical ? route.lead.arrow : route.arrow
-                  const liveDir = activeDirections.get(key)
-                  const shortDir = activeShortDirections.get(key)
-                  const blockedDir = activeBlockedDirections.get(key)
+                  const liveDir = blindTest ? undefined : activeDirections.get(key)
+                  const shortDir = blindTest ? undefined : activeShortDirections.get(key)
+                  const blockedDir = blindTest ? undefined : activeBlockedDirections.get(key)
                   const direction = liveDir ?? shortDir ?? blockedDir
-                  const flowKind =
-                    shortDir || (liveDir && activeBypassWires.has(key))
+                  const flowKind = blindTest
+                    ? undefined
+                    : shortDir || (liveDir && activeBypassWires.has(key))
                       ? 'short'
                       : liveDir
                         ? 'live'
@@ -1008,8 +1320,9 @@ function Circuit({
                       }
                       aria-pressed={chosen}
                       className={ui.wire}
-                      data-live={activeLive.has(key)}
+                      data-live={!blindTest && activeLive.has(key)}
                       data-flow={flowKind}
+                      data-clue={clueSet.has(key) || undefined}
                       data-changed={changedWire || undefined}
                       data-chosen={chosen}
                       onClick={() => {
@@ -1069,11 +1382,12 @@ function Circuit({
                 {activeParts.map((p) => {
                   const junction = p.kind === 'junction',
                     active = activeLive.has(p.id),
-                    state = partState(p, activeInspection),
+                    state = blindTest ? '' : partState(p, activeInspection),
                     partMetric = !activeInspection.schematic.has(p.id)
                       ? activeInspection.metrics.get(p.id)
                       : undefined,
                     visualActive =
+                      !blindTest &&
                       active &&
                       partMetric?.operatingState !== 'undervoltage' &&
                       partMetric?.operatingState !== 'burned' &&
@@ -1098,13 +1412,15 @@ function Circuit({
                   const badgeText =
                     p.kind === 'junction'
                       ? undefined
-                      : physical && isMeter && partMetric?.meterDisplay
+                      : blindTest && isMeter
                         ? undefined
-                        : !physical && partMetric?.meterDisplay
-                          ? partMetric.meterDisplay
-                          : p.kind !== 'resistanceBox' && (hasCustomParams(p) || inspectorOpen)
-                            ? partSummaryTag(p)
-                            : undefined
+                        : physical && isMeter && partMetric?.meterDisplay
+                          ? undefined
+                          : !physical && partMetric?.meterDisplay
+                            ? partMetric.meterDisplay
+                            : p.kind !== 'resistanceBox' && (hasCustomParams(p) || inspectorOpen)
+                              ? partSummaryTag(p)
+                              : undefined
                   const badgeOffset = (() => {
                     if (p.rotation === 270) {
                       return { x: p.x < 100 ? 30 : -30, y: -22 }
@@ -1137,6 +1453,18 @@ function Circuit({
                       data-chosen={chosen}
                       data-joining={Boolean(startPin)}
                     >
+                      {clueSet.has(p.id) && (
+                        <rect
+                          className={ui.clueRing}
+                          x={junction ? -9 : -37}
+                          y={junction ? -9 : Math.min(-28, hitTop) - 2}
+                          width={junction ? 18 : 74}
+                          height={junction ? 18 : hitBottom - Math.min(-28, hitTop) + 4}
+                          rx={junction ? 9 : 10}
+                        >
+                          <title>探究线索 · {p.id}</title>
+                        </rect>
+                      )}
                       {graph.changes?.parts.includes(p.id) && (
                         <rect
                           className={ui.changeRing}
@@ -1277,13 +1605,14 @@ function Circuit({
                         }
                         const x = point.x - p.x,
                           y = point.y - p.y
+                        const badge = pinBadge(pin, p, { x, y })
                         return (
                           <g
                             key={pin}
                             transform={`translate(0 ${y})`}
                             role="button"
                             tabIndex={0}
-                            aria-label={'接线端 ' + pin}
+                            aria-label={'接线柱 ' + (badge.text || pin)}
                             aria-pressed={startPin === pin}
                             className={ui.pin}
                             data-joining={Boolean(startPin)}
@@ -1299,7 +1628,7 @@ function Circuit({
                               }
                             }}
                           >
-                            <title>{pin} · 点选接线</title>
+                            <title>{(badge.text || pin) + ' · 点选接线'}</title>
                             <circle
                               className={styles.pinTarget}
                               cx={x}
@@ -1310,10 +1639,12 @@ function Circuit({
                             {!variantView && disconnectedPins.has(pin) && (
                               <circle className={ui.changeRing} cx={x} r="6" />
                             )}
-                            {!junction && !(physical && p.kind === 'rheostat') && (
+                            {!junction && Boolean(badge.text) && (
                               <text
                                 className={ui.pinLabel}
-                                x={p.rotation === 270 ? x + 11 : x}
+                                data-polarity={badge.polarity}
+                                textAnchor={p.rotation === 270 ? 'start' : 'middle'}
+                                x={p.rotation === 270 ? x + 6 : x}
                                 y={
                                   p.rotation === 270
                                     ? 4
@@ -1322,7 +1653,7 @@ function Circuit({
                                       : -9
                                 }
                               >
-                                {pin.slice(-1).toUpperCase()}
+                                {badge.text}
                               </text>
                             )}
                           </g>
@@ -1355,7 +1686,8 @@ function Circuit({
                     </g>
                   )
                 })}
-                {[...activeBlockedPins].map((pin) => {
+                {!blindTest &&
+                  [...activeBlockedPins].map((pin) => {
                   const pt = activePins.get(pin)
                   if (!pt) {
                     return null
@@ -1372,7 +1704,8 @@ function Circuit({
                     </g>
                   )
                 })}
-                {!variantView &&
+                {!blindTest &&
+                  !variantView &&
                   findings.map((f, i) => {
                     const p = activePins.get(f.pin)
                     if (!p) {
@@ -1426,7 +1759,7 @@ function Circuit({
               <div className={ui.noteHeader}>
                 <span className={ui.noteNumber}>{findings.indexOf(focus) + 1}</span>
                 <strong>{focus.title}</strong>
-                <small>端子 {focus.pin}</small>
+                <small>接线柱 {formatPinShort(focus.pin, graph.parts)}</small>
                 <button
                   className={ui.closeNote}
                   aria-label="收起解释"
@@ -1449,7 +1782,7 @@ function Circuit({
                     if (sessionId && !getDraft(sessionId).text.trim()) {
                       setDraftText(
                         sessionId,
-                        `标注 ${findings.indexOf(focus) + 1}（${focus.pin}）为什么会出现“${focus.title}”？应该怎么接？`
+                        `标注 ${findings.indexOf(focus) + 1}（${formatPinShort(focus.pin, graph.parts)}）为什么会出现“${focus.title}”？应该怎么接？`
                       )
                     }
                     onAsk()
@@ -1529,6 +1862,7 @@ function Circuit({
             inspection={inspection}
             onSelect={(id) => select({ type: 'part', id })}
             onChange={change}
+            onRemove={remove}
             onClose={() => setInspectorOpen(false)}
           />
         )}
@@ -1556,12 +1890,17 @@ function Circuit({
           {crowded && <span>此处接线空间不足，请拉开元件或接线点以看清走线。 </span>}
           {feedback ||
             (startPin
-              ? '已选 ' + startPin + '，请点另一个端子完成连线。'
+              ? '已选 ' + formatPinShort(startPin, graph.parts) + '，请点另一个接线柱完成连线。'
               : '点两个端子连线，点击元件可切换开关或设置参数，点击导线可查看状态或删除。')}
           {startPin && <button onClick={() => setStartPin(undefined)}>取消接线</button>}
           {!inspectorOpen && selectedPart && selectedPart.kind !== 'junction' && (
             <button type="button" onClick={() => setInspectorOpen(true)}>
               设置 {selectedPart.id} 参数
+            </button>
+          )}
+          {!inspectorOpen && selectedPart && (
+            <button type="button" onClick={remove}>
+              删除 {selectedPart.id}
             </button>
           )}
         </div>
@@ -1597,12 +1936,14 @@ export function CircuitCanvas({
   replyId,
   schematic = false,
   onAsk,
+  onOpenRealLab,
 }: {
   sessionId: string | null
   workspace?: Workspace
   replyId: string
   schematic?: boolean
   onAsk: () => void
+  onOpenRealLab?: () => void
 }) {
   const blank = useMemo(emptyWorkspace, [])
   const displayed = workspace ?? blank
@@ -1646,6 +1987,7 @@ export function CircuitCanvas({
           replyId={replyId}
           schematic={schematic}
           onAsk={onAsk}
+          onOpenRealLab={onOpenRealLab}
           sessionId={sessionId}
           workspace={displayed}
           initialDrawing={!workspace}

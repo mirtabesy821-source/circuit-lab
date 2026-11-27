@@ -59,5 +59,6 @@ export async function loadTeachingSkill(signal: AbortSignal): Promise<string> {
     '以本轮 lamps、currentCarryingParts 与 readings 为观察依据。电流表默认理想导通（可设内阻和 0.6A/3A 量程），电压表默认理想开路（可设内阻和 3V/15V 量程）。compose_circuit 与 edit_circuit（add / configure）支持通过 params 设置真实参数：电源 voltage / internalResistance、电阻与灯泡 resistance / ratedVoltage、滑动变阻器 maxResistance、熔断器 maxCurrent、电容 capacitance、变压器 primaryTurns / secondaryTurns、家电 ratedPower / ratedVoltage；画布会自动按欧姆定律与节点电势计算实时电压、电流、功率和电表示数。电阻箱可用 adjust 的 value 设置 0–9999 Ω，滑动变阻器可设 0–100（从 a 端起的百分比）。',
     'meterObservations 记录电表的定性偏转。单个二极管的直流回路按单向导电判断，忽略导通阈值；直流稳态电容开路、理想线圈导通。熔断器可用 set 演示完好或熔断，电流超过额定值时会触发过流告警。需要动态瞬态或发光二极管导通阈值时，结合题目给定条件说明。',
     '热敏电阻按负温度系数、光敏电阻按光照增强阻值减小建模。二者 setting 的 0、1、2 对应低、中、高三档环境刺激，省略时为中档，只用于比较变化趋势。',
+    '画布上的接线柱按元件特性直观标注（如电源 E+/E−、电流表 A+/A−、电压表 V+/V−、滑动变阻器 RpA/RpB/RpC/RpD、灯泡 L1左/L1右、开关 S左/S右 等）；面向学生的正文讲解请使用这些清晰的课堂接线柱名称，而调用工具（edit_circuit、compose_circuit）的 JSON 参数仍沿用内部端口 .a/.b/.c/.d。',
   ].join('\n')
 }

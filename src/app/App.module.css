@@ -21,10 +21,43 @@
   flex: 0 0 auto;
   margin-inline-start: auto;
 }
-.modePicker {
-  position: relative;
+.modeSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 34px;
+  box-sizing: border-box;
+  padding: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, var(--dsw-alias-bg-base));
+}
+.modeOption {
+  height: 100%;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 0 10px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.modeOption:hover:not([aria-pressed='true']) {
+  color: var(--dsw-alias-label-primary);
+}
+.modeOption[aria-pressed='true'] {
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 8%);
+}
+.modeOption[data-tone='inquiry'][aria-pressed='true'] {
+  color: var(--dsw-alias-brand-text);
 }
 .guideButton,
+.realLabButton,
 .guide button {
   border: 1px solid var(--dsw-alias-border-l1);
   border-radius: 8px;
@@ -34,7 +67,32 @@
   font-size: 13px;
   cursor: pointer;
   padding: 0 10px;
-  height: 40px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.guideButton {
+  width: 34px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+.realLabButton {
+  font-weight: 500;
+}
+.realLabIcon {
+  color: #087a66;
+  flex-shrink: 0;
+}
+body[data-ds-dark-theme] .realLabIcon {
+  color: #4cd4b8;
+}
+.realLabButton:hover:not(:disabled),
+.guideButton:hover:not(:disabled) {
+  border-color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-label-primary);
 }
 .guide {
   box-sizing: border-box;
@@ -89,45 +147,18 @@
 }
 @media (max-width: 440px) {
   .modeRail {
-    gap: 3px;
+    gap: 4px;
   }
-  .guideButton {
-    padding: 0 5px;
+  .modeOption {
+    padding: 0 7px;
   }
-}
-.modeGlyph {
-  position: absolute;
-  inset-inline-start: 8px;
-  top: 50%;
-  transform: translateY(-50%);
-  pointer-events: none;
-  color: var(--dsw-alias-brand-primary);
-  font-size: 18px;
-}
-.modePicker::after {
-  content: '';
-  position: absolute;
-  right: 9px;
-  top: calc(50% - 4px);
-  width: 6px;
-  height: 6px;
-  border: solid var(--dsw-alias-label-secondary);
-  border-width: 0 1.5px 1.5px 0;
-  transform: rotate(45deg);
-  pointer-events: none;
-}
-.modePicker select {
-  height: 40px;
-  -webkit-appearance: none;
-  appearance: none;
-  border-radius: 10px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  font: inherit;
-  font-size: 13px;
-  color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-bg-base);
-  padding: 0 24px;
-  cursor: pointer;
+  .realLabButton span {
+    display: none;
+  }
+  .realLabButton {
+    width: 34px;
+    padding: 0;
+  }
 }
 .loadingView > .modeRail {
   position: absolute;

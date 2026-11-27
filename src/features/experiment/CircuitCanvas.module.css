@@ -7,8 +7,8 @@
   --blocked-color: #d97706;
   --blocked-pulse: #fde68a;
   --change-color: #7541ae;
-  --stage-height: max(240px, calc(100cqh - 150px));
   display: grid;
+  align-content: start;
   gap: 10px;
   min-width: 0;
   color: var(--dsw-alias-label-primary);
@@ -17,7 +17,6 @@
   margin-block-start: 20px;
 }
 .circuit[data-multi='true'] {
-  --stage-height: clamp(260px, 44cqh, 420px);
   padding: 12px 14px;
   background: var(--dsw-alias-bg-base);
   border: 1px solid var(--dsw-alias-border-l1);
@@ -53,12 +52,8 @@
   background: var(--dsw-alias-label-primary);
   font-weight: 600;
 }
-.circuit:only-child {
-  flex: 1;
-  grid-template-rows: auto auto auto minmax(215px, 1fr) auto;
-}
-.circuit:only-child .viewport {
-  height: auto;
+.circuit[data-empty='true'] {
+  min-height: 320px;
 }
 .circuit[data-empty='true'] > :not(.viewport) {
   visibility: hidden;
@@ -89,13 +84,17 @@ body[data-ds-dark-theme] .circuit {
 }
 .viewport {
   min-width: 0;
-  height: var(--stage-height);
-  min-height: 0;
-  contain: size;
-  overflow: auto;
+  height: auto;
+  overflow: visible;
 }
-.viewport[data-fits='true'] {
-  overflow: hidden;
+.viewport[data-mode='scroll-x'] {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.viewport[data-mode='zoomed'] {
+  max-height: min(72dvh, 580px);
+  overflow: auto;
+  scrollbar-gutter: stable;
 }
 .scene {
   display: block;
@@ -105,11 +104,15 @@ body[data-ds-dark-theme] .circuit {
   font-family: inherit;
 }
 .viewBar {
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 12px;
+  gap: 8px 12px;
 }
 .viewSwitch,
 .zoom {
@@ -118,8 +121,10 @@ body[data-ds-dark-theme] .circuit {
   gap: 2px;
 }
 .viewSwitch {
-  padding: 3px;
-  background: var(--dsw-alias-bg-base);
+  height: 32px;
+  box-sizing: border-box;
+  padding: 2px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, var(--dsw-alias-bg-base));
   border: 1px solid var(--dsw-alias-border-l1);
   border-radius: 9px;
 }
@@ -127,19 +132,128 @@ body[data-ds-dark-theme] .circuit {
   border: 0;
   color: var(--dsw-alias-label-secondary);
   background: transparent;
-  border-radius: 6px;
+  border-radius: 7px;
   font: inherit;
-  font-size: 13px;
-  padding: 6px 10px;
+  font-size: 12.5px;
+  padding: 0 10px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
   cursor: pointer;
 }
+.viewSwitch button {
+  height: 100%;
+}
 .viewSwitch button[aria-pressed='true'] {
-  color: var(--dsw-alias-bg-base);
-  background: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
   font-weight: 600;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 8%);
+}
+.canvasTools {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.toolIconButton,
+.toolPrimaryButton,
+.toolMenuButton,
+.legendToggle {
+  height: 32px !important;
+  border: 1px solid var(--dsw-alias-border-l1) !important;
+  background: var(--dsw-alias-bg-base) !important;
+  color: var(--dsw-alias-label-primary) !important;
+  border-radius: 8px !important;
+}
+.toolIconButton {
+  width: 32px;
+  padding: 0 !important;
+}
+.toolPrimaryButton {
+  padding: 0 10px !important;
+  font-weight: 500;
+}
+.toolMenuButton,
+.legendToggle {
+  padding: 0 9px !important;
+}
+.toolIconButton:disabled,
+.toolPrimaryButton:disabled {
+  opacity: 0.42;
+  cursor: default !important;
+}
+.toolIconButton:hover:not(:disabled),
+.toolPrimaryButton:hover:not(:disabled),
+.toolMenuButton:hover,
+.legendToggle:hover,
+.legendToggle[aria-expanded='true'],
+.toolMenuButton[aria-expanded='true'] {
+  border-color: var(--dsw-alias-brand-primary) !important;
+  color: var(--dsw-alias-brand-text) !important;
+}
+.toolsMenuWrap {
+  position: relative;
+  display: inline-flex;
+}
+.toolsPopover {
+  position: absolute;
+  inset-block-start: calc(100% + 5px);
+  inset-inline-end: 0;
+  z-index: 20;
+  min-width: 132px;
+  padding: 4px;
+  display: grid;
+  gap: 2px;
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgb(15 23 42 / 14%);
+}
+.toolsPopover button {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  justify-content: flex-start;
+  border-radius: 7px;
+  color: var(--dsw-alias-label-primary);
+}
+.toolsPopover button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent);
+  color: var(--dsw-alias-brand-text);
+}
+.toolsPopover button[data-danger='true']:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--short-color) 10%, transparent);
+  color: var(--short-color);
+}
+.toolsPopover button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+.legendDots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.legendDots i {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.zoom {
+  padding-inline-start: 2px;
 }
 .zoom button {
   padding-inline: 7px;
+  min-width: 26px;
+}
+.zoomReset {
+  font-size: 12px !important;
+  color: var(--dsw-alias-label-primary) !important;
 }
 .zoom button:disabled {
   opacity: 0.4;
@@ -150,8 +264,20 @@ body[data-ds-dark-theme] .circuit {
   background: var(--dsw-alias-bg-base);
 }
 @media (pointer: coarse) {
+  .viewSwitch {
+    height: auto;
+  }
   .viewBar button {
-    min-height: 40px;
+    min-height: 38px;
+  }
+  .toolIconButton {
+    width: 38px;
+    height: 38px !important;
+  }
+  .toolPrimaryButton,
+  .toolMenuButton,
+  .legendToggle {
+    height: 38px !important;
   }
   .pinTarget {
     r: 13px;
@@ -207,6 +333,11 @@ body[data-ds-dark-theme] .circuit {
   padding: 4px 8px !important;
   border: 1px solid var(--dsw-alias-border-l1) !important;
 }
+.stageMeta {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
 .legendBar {
   display: flex;
   flex-wrap: wrap;
@@ -240,6 +371,21 @@ body[data-ds-dark-theme] .circuit {
 .legendHint {
   font-size: 11.5px;
   color: var(--dsw-alias-label-secondary);
+}
+.legendClose {
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.legendClose:hover {
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
 }
 .wiring,
 .part {

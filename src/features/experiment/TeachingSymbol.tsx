@@ -203,8 +203,6 @@ export function TeachingSymbol({
               )}
               {mark(meterLetters[kind as keyof typeof meterLetters], 0, 16)}
             </g>
-            <g transform={rotation && 'rotate(90 -29 -5)'}>{mark('+', -29, -5)}</g>
-            <g transform={rotation && 'rotate(90 29 -5)'}>{mark('−', 29, -5)}</g>
           </>
         ) : kind === 'inductor' || kind === 'transformer' ? (
           <>
@@ -294,12 +292,6 @@ export function TeachingSymbol({
               mark(meterLetters[kind])
             )}
           </g>
-          {kind !== 'motor' && (
-            <g className={kind === 'galvanometer' ? undefined : ui.meterPolarity}>
-              <g transform={rotation && 'rotate(90 -26 -5)'}>{mark('+', -26, -5)}</g>
-              <g transform={rotation && 'rotate(90 26 -5)'}>{mark('−', 26, -5)}</g>
-            </g>
-          )}
         </>
       )
     case 'resistor':

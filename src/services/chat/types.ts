@@ -40,6 +40,12 @@ export type UserMessage = MessageBranch & {
   content: string
   files: FileAttachment[]
   createdAt: number
+  realLab?: {
+    symptom: import('../../features/experiment/editorGraph.js').RealLabSymptom
+    symptomNote?: string
+    photoFileId: string
+    photoName: string
+  }
 }
 
 /** 思考块：thinking_delta 累积，签名随 signature_delta 到达；历史轮次的思考服务端会丢弃，不回传 */

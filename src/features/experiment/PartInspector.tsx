@@ -23,6 +23,7 @@ type PartInspectorProps = {
   inspection: ReturnType<typeof inspectCircuit>
   onSelect: (id: string) => void
   onChange: (edits: Edit[], record?: boolean) => void
+  onRemove?: () => void
   onClose: () => void
 }
 
@@ -47,6 +48,7 @@ export function PartInspector({
   inspection,
   onSelect,
   onChange,
+  onRemove,
   onClose,
 }: PartInspectorProps) {
   const configurable = parts.filter((p) => p.kind !== 'junction')
@@ -152,6 +154,11 @@ export function PartInspector({
           >
             恢复默认
           </button>
+          {onRemove && (
+            <button type="button" onClick={onRemove}>
+              删除元件
+            </button>
+          )}
           <button
             type="button"
             className={ui.inspectorClose}
