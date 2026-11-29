@@ -2,13 +2,13 @@ import { useState } from 'react'
 import type { CircuitGraph, InquiryPrompt } from './editorGraph.js'
 import type { inspectCircuit } from './inspectCircuit.js'
 import {
-  buildDefaultInquiryPrompt,
   capturePredictionSnapshot,
   evaluatePredictionObservation,
 } from './inquiryMode.js'
 import ui from './TeachingPanels.module.css'
 
 type InquiryPanelProps = {
+  activePrompt: InquiryPrompt
   graph: CircuitGraph
   inspection: ReturnType<typeof inspectCircuit>
   inquiryMode: boolean
@@ -24,6 +24,7 @@ type InquiryPanelProps = {
 }
 
 export function InquiryPanel({
+  activePrompt,
   graph,
   inspection,
   inquiryMode,
@@ -37,22 +38,9 @@ export function InquiryPanel({
   onToggleBlindTest,
   onClose,
 }: InquiryPanelProps) {
-  const prompt: InquiryPrompt | undefined =
-    graph.inquiry ?? (inquiryMode ? buildDefaultInquiryPrompt(graph, inspection) : undefined)
-
   const [selectedChoice, setSelectedChoice] = useState('')
   const [reason, setReason] = useState('')
   const [explanationInput, setExplanationInput] = useState('')
-
-  if (!prompt && !isBlindTest) {
-    return null
-  }
-
-  const activePrompt: InquiryPrompt = prompt ?? {
-    question: '在盲测状态下独立判断电路通断与控制关系。',
-    options: ['正常形成工作通路', '存在断路受阻', '存在短路或反接故障'],
-    lockControls: false,
-  }
 
   const prediction = activePrompt.prediction
   const locked = Boolean(inquiryMode && activePrompt.lockControls && !prediction)

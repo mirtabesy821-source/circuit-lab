@@ -1,4 +1,4 @@
-import type { Node as MdAstNode, Nodes, Parent, RootContent, Root, Text } from 'mdast'
+import type { Node as MdAstNode, Nodes, Paragraph, Parent, PhrasingContent, RootContent, Root, Text } from 'mdast'
 import { findAndReplace } from 'mdast-util-find-and-replace'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFromMarkdown } from 'mdast-util-gfm'
@@ -25,6 +25,44 @@ declare module 'mdast' {
 }
 
 const text = (value: string): Text => ({ type: 'text', value })
+
+function formatOptionParagraph(node: Paragraph): Paragraph[] {
+  let current: Paragraph = { type: 'paragraph', children: [] }
+  const groups = [current]
+  for (const child of node.children) {
+    if (child.type !== 'text') {
+      current.children.push(child)
+      continue
+    }
+    child.value.split(/\n(?=[①-⑳](?![①-⑳]))/u).forEach((line, i) => {
+      if (i) {
+        current = { type: 'paragraph', children: [] }
+        groups.push(current)
+      }
+      current.children.push(text(line))
+    })
+  }
+  const bold = (s: string): PhrasingContent => ({ type: 'strong', children: [text(s)] })
+  for (const group of groups) {
+    const first = group.children[0]
+    if (first?.type !== 'text' || !/^[①-⑳](?![①-⑳])/u.test(first.value)) {
+      continue
+    }
+    group.children.splice(0, 1, bold(first.value[0]), text(first.value.slice(1)))
+    group.children = group.children.flatMap((child): PhrasingContent[] => {
+      if (child.type !== 'text') {
+        return [child]
+      }
+      const match = /[—–]{1,2}\s*(正确|错误)(?=[，。；！\s]|$)/u.exec(child.value)
+      if (!match) {
+        return [child]
+      }
+      const end = match.index + match[0].length
+      return [text(child.value.slice(0, end - match[1].length)), bold(match[1]), text(child.value.slice(end))]
+    })
+  }
+  return groups
+}
 
 /**
  * 解析正文，并把渲染器不单独处理的节点提前换掉，渲染时无需再读原文：
@@ -93,6 +131,9 @@ export function toMdAst(
       ;(node as Parent).children = node.children.flatMap(simplify) as RootContent[]
     }
     switch (node.type) {
+      case 'paragraph':
+        return node.children.some((c) => c.type === 'text' && /(?:^|\n)[①-⑳]/u.test(c.value))
+          ? formatOptionParagraph(node) : [node]
       case 'text':
         return repairBoldText(node.value)
       case 'link':

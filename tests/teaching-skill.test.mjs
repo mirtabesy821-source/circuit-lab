@@ -50,6 +50,18 @@ test('a missing skill or unknown protocol stops preparation', async (t) => {
   assert.equal((await service.main({ httpMethod: 'POST' })).statusCode, 405)
 })
 
+test('answers and inquiry questions follow the selected school stage on every request', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    id: 'middle-school-circuits', protocol: 1, instructions: '课堂绘图规则',
+  }))
+  const signal = new AbortController().signal
+  for (const [stage, label] of [['primary', '小学'], ['middle', '初中'], ['high', '高中']]) {
+    const instructions = await loadTeachingSkill(signal, stage)
+    assert.ok(instructions.includes('当前学生学段为' + label))
+    assert.match(instructions, /set_inquiry_prompt/)
+  }
+})
+
 test('each accepted control scheme places switches in the requested electrical paths', () => {
   const lamps = [
     { kind: 'lamp', name: 'L1' },

@@ -1,3 +1,4 @@
+import type { SchoolStage } from '../../services/settings.js'
 import type { ExperimentCommand } from './contract.js'
 
 const endpoint =
@@ -15,7 +16,13 @@ const parallelCurrentExample = {
   meterPosition: 'branch1',
 } satisfies ExperimentCommand
 
-export async function loadTeachingSkill(signal: AbortSignal): Promise<string> {
+const stageGuidance: Record<SchoolStage, string> = {
+  primary: '当前学生学段为小学。用灯亮不亮、开关开合等可见现象解释术语。每次让学生预测或观察一个变化，优先用生活用语和简单比较。',
+  middle: '当前学生学段为初中。结合串并联、通断、电流路径和题设量说明依据。提问让学生先预测，再用开关操作或电表读数验证。',
+  high: '当前学生学段为高中。按题设讨论模型假设、定量关系和适用条件。提问可要求推导、比较预测或用测量值检验结论。',
+}
+
+export async function loadTeachingSkill(signal: AbortSignal, stage: SchoolStage = 'middle'): Promise<string> {
   const response = await fetch(endpoint, { signal, cache: 'no-store', credentials: 'omit' })
   if (!response.ok) {
     throw new Error(`中学物理绘图规则读取失败（HTTP ${response.status}），请重试。`)
@@ -53,7 +60,10 @@ export async function loadTeachingSkill(signal: AbortSignal): Promise<string> {
     '收到工具返回的自检结果后，先核对 whenAllSwitchesClosed.findings、meters 与 layoutQuality：若发现非题设故意的电表反接、断路、短路或 crowded=true，立即再调一次工具修正；确认 reviewHint 提示自检通过后，再向学生输出完整的中文解析正文，且已通过工具成功画图时正文中不要再输出 circuit 代码块。',
     '学生上传题图或题目文件时，即使没有附加文字，也要阅读题设和附图。条件足够时先通过工具在同一轮画出题中的实际接线并自检通过（多电路题必须全部画出），再在正文结合图中元件编号与端子 A/B/C/D，说明电流路径、开关作用和所问结论。涉及计算时列出题给量、公式、单位和结果。题图无法辨认或接点有歧义时，在对话中指出具体疑点，用 clarify 请学生补充。',
     '看图追问时结合原题、前文和当前画布快照。询问原理、现象或计算，只返回自然语言分析；需要解释已有故障时可附 explain_fault。学生明确要求改图时才编辑当前接线。',
-    '面向中学生，首句直接回答所问。多小问或四选一多图题按题目顺序分项，每项先给结论，再给一到两句依据。排版保持清晰简洁，不要输出多余的原始 Markdown 符号（如粘连在汉字前的 ** 或无空格的 ###）。总结、记忆口诀、注意事项/易错点请单独成段，分别以“总结：”“口诀：”“注意：”或“易错点：”开头（前端会自动以不同彩色卡片高亮呈现）。',
+    stageGuidance[stage],
+    '回答、追问、提示和 set_inquiry_prompt 的问题及选项均按上述学段调整。普通答疑首句给出结论；探究模式按预测流程提问。多小问按原题顺序用 Markdown 有序列表，每项加粗结论或判断，另用一两句说明依据。较长解析可用简短小标题分组，短答直接作答。',
+    '涉及家电或高于 12 V 的用电要求时，用电源供电。家庭市电用 ac；题目明确直流时用 cell 指定电压，画布以直流电源呈现。遵循题设电压和极性。',
+    '需要总结、口诀或易错提醒时单独成段，以“总结：”“口诀：”或“易错点：”开头。',
     '解释通断时沿实际接线写一条可核对的路径，用图上编号，例如“电源正极 → S1 → L1 → 电源负极”。并联题分别追踪受影响的支路；说明当前状态与操作后的预测。找故障时指出具体端子和一次可验证的改接。',
     '计算题先辨认待求量，再写关系式、代入题给量，最后写带单位的结果。数量关系用数学式。缺数据就保留符号并点明缺哪一个量。正文用“正接线柱”等课堂语言，内部字段和绘图指令只出现在协议代码块。',
     '以本轮 lamps、currentCarryingParts 与 readings 为观察依据。电流表默认理想导通（可设内阻和 0.6A/3A 量程），电压表默认理想开路（可设内阻和 3V/15V 量程）。compose_circuit 与 edit_circuit（add / configure）支持通过 params 设置真实参数：电源 voltage / internalResistance、电阻与灯泡 resistance / ratedVoltage、滑动变阻器 maxResistance、熔断器 maxCurrent、电容 capacitance、变压器 primaryTurns / secondaryTurns、家电 ratedPower / ratedVoltage；画布会自动按欧姆定律与节点电势计算实时电压、电流、功率和电表示数。电阻箱可用 adjust 的 value 设置 0–9999 Ω，滑动变阻器可设 0–100（从 a 端起的百分比）。',

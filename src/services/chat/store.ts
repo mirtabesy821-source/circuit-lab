@@ -5,6 +5,7 @@ import {
   buildRealLabSystemAddendum,
   buildRealLabUserMessage,
 } from '../../features/experiment/realLab.js'
+import { displayPartName } from '../../features/experiment/partParams.js'
 import { loadTeachingSkill } from '../../features/experiment/teachingSkill.js'
 import {
   applyToolWorkspace,
@@ -1229,7 +1230,7 @@ const waitForRetry = (attempt: number, signal: AbortSignal) =>
  * 服务端判定 file_id 失效时重新补传后重发，退避重试且次数有上限，超过则按原始报错收尾。
  */
 const streamReply = async (sessionId: string, initial: AssistantMessage, request: Request) => {
-  const inquiryMode = useSettings.getState().inquiryMode
+  const { inquiryMode, schoolStage } = useSettings.getState()
   const realLabMeta = request.question.realLab
   const realLabMode = Boolean(realLabMeta)
   const base = drawingFor(sessionId)?.workspace
@@ -1293,7 +1294,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     activeIndex: base?.active ?? 0,
     graphTitles: base ? base.graphs.map((g, idx) => `${idx}: ${g.title}`) : [],
     title: graph.title,
-    parts: graph.parts,
+    parts: graph.parts.map((p) => ({ ...p, name: displayPartName(p, graph.parts) })),
     wires: graph.wires,
     currentLabels: graph.currentLabels,
     findings: inspection.findings,
@@ -1353,7 +1354,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           initial.thinking ?? false,
           latestReminder
         )
-        const basePrompt = await loadTeachingSkill(controller.signal)
+        const basePrompt = await loadTeachingSkill(controller.signal, schoolStage)
         const systemPrompt = [
           basePrompt,
           realLabMeta

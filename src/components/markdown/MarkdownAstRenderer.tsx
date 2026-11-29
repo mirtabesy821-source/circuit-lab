@@ -130,12 +130,15 @@ const MarkdownPhrasingContentItem = memo(function MarkdownPhrasingContentItem({
           <MarkdownPhrasingContent nodes={node.children} />
         </Link>
       )
-    case 'strong':
+    case 'strong': {
+      const label = node.children.length === 1 && node.children[0].type === 'text'
+        ? node.children[0].value : ''
       return (
-        <strong>
+        <strong data-verdict={label === '正确' || label === '错误' ? label : undefined}>
           <MarkdownPhrasingContent nodes={node.children} />
         </strong>
       )
+    }
     case 'delete':
       return (
         <del>
@@ -236,8 +239,10 @@ const MarkdownBlockContentOrDefinitionContent = memo(
               </div>
             )
           }
+          const first = node.children[0]
+          const numbered = first?.type === 'strong' && /^[①-⑳]$/u.test(extractLeadingText(first.children))
           return (
-            <p key={index} className="ds-markdown-paragraph">
+            <p key={index} className="ds-markdown-paragraph" data-option={numbered || undefined}>
               <MarkdownPhrasingContent nodes={node.children} />
             </p>
           )

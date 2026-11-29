@@ -26,7 +26,7 @@ const { applyEdits, emptyGraph, emptyWorkspace, templateWorkspace } =
 const { inspectCircuit } = await import('../src/features/experiment/inspectCircuit.ts')
 const { composeCircuit, executeCircuitTool } =
   await import('../src/features/experiment/circuitTools.ts')
-const { partSummaryTag } = await import('../src/features/experiment/partParams.ts')
+const { partSummaryTag, usesBenchSupply } = await import('../src/features/experiment/partParams.ts')
 const { routeCircuit } = await import('../src/features/experiment/wireRoute.ts')
 const { setApiKey } = await import('../src/services/settings.ts')
 resolver.deregister()
@@ -38,6 +38,18 @@ const approx = (actual, expected, tol = 1e-4) => {
     `expected ${expected} ± ${tol}, got ${actual}`
   )
 }
+
+test('bench supply follows the voltage and appliance in the current diagram', () => {
+  const source = { kind: 'cell', params: { voltage: 12 } }
+  assert.equal(usesBenchSupply(source, [source, { kind: 'lamp' }]), false)
+  assert.equal(usesBenchSupply(source, [source, { kind: 'microwave', params: { ratedVoltage: 12 } }]), true)
+  assert.equal(usesBenchSupply(source, [source, { kind: 'motor', params: { ratedVoltage: 24 } }]), true)
+  const high = { ...source, params: { voltage: 12.5, internalResistance: 1 } }
+  assert.equal(usesBenchSupply(high, [high]), true)
+  const graph = applyEdits(emptyGraph(), [{ op: 'add', id: 'E', kind: 'cell', x: 100, y: 80, params: { voltage: 48 } }])
+  assert.equal(graph.parts[0].params.voltage, 48)
+  assert.equal(usesBenchSupply(graph.parts[0], graph.parts), true)
+})
 
 test('configure edit updates params/name, resets to default and marks changes accurately', () => {
   const base = templateWorkspace({
@@ -65,7 +77,7 @@ test('configure edit updates params/name, resets to default and marks changes ac
   assert.equal('params' in reset.parts.find((p) => p.id === 'E'), false)
   assert.equal(reset.parts.find((p) => p.id === 'L1')?.name, '灯泡 L1')
 
-  assert.throws(() => applyEdits(base, [{ op: 'configure', id: 'E', params: { voltage: 100 } }]))
+  assert.throws(() => applyEdits(base, [{ op: 'configure', id: 'E', params: { voltage: 381 } }]))
   assert.throws(() =>
     applyEdits(base, [{ op: 'configure', id: 'Jleft0', params: { resistance: 10 } }])
   )

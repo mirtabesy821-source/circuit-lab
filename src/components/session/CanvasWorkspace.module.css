@@ -318,15 +318,24 @@
   min-width: 0;
 }
 .aiMarkdown {
+  --verdict-correct: #047857;
+  --verdict-incorrect: #a33825;
   font-size: 14px;
   line-height: 1.7;
 }
+:global(body[data-ds-dark-theme]) .aiMarkdown {
+  --verdict-correct: #75d6b8;
+  --verdict-incorrect: #ffad98;
+}
+.aiMarkdown :global(strong[data-verdict='正确']) { color: var(--verdict-correct); }
+.aiMarkdown :global(strong[data-verdict='错误']) { color: var(--verdict-incorrect); }
 .aiMarkdown :global(h1),
 .aiMarkdown :global(h2),
 .aiMarkdown :global(h3),
 .aiMarkdown :global(h4) {
-  margin: 14px 0 6px;
+  margin: 1.15em 0 0.4em;
   color: var(--dsw-alias-label-primary);
+  font-weight: 700;
 }
 .aiMarkdown :global(h1) { font-size: 16px; line-height: 1.45; }
 .aiMarkdown :global(h2) { font-size: 15px; line-height: 1.45; }
@@ -335,13 +344,28 @@
 .aiMarkdown :global(.ds-markdown-paragraph) {
   margin: 8px 0;
 }
+.aiMarkdown :global(strong),
+.aiMarkdown :global(li::marker) {
+  color: var(--dsw-alias-brand-text);
+  font-weight: 700;
+}
+.aiMarkdown :global(.ds-markdown-paragraph[data-option]) {
+  padding-inline-start: 1.55em;
+  text-indent: -1.55em;
+  margin-block: 0.85em;
+}
+.aiMarkdown :global([data-option] > strong:first-child) {
+  display: inline-block;
+  width: 1.55em;
+  text-indent: 0;
+}
 .aiMarkdown :global(ul),
 .aiMarkdown :global(ol) {
   margin: 8px 0;
   padding-left: 18px;
 }
 .aiMarkdown :global(li:not(:first-child)) {
-  margin-top: 5px;
+  margin-top: 0.65em;
 }
 .aiMarkdown :global(hr) {
   margin: 14px 0;

@@ -21,6 +21,47 @@ const { routeCircuit } = await import('../src/features/experiment/wireRoute.ts')
 const { describeWireStatus } = await import('../src/features/experiment/wireStatus.ts')
 resolver.deregister()
 
+test('drag preview bends a wire around a component moved into its path', () => {
+  const ends = [newPiece('junction', 'J1', { x: 40, y: 100 }), newPiece('junction', 'J2', { x: 360, y: 100 })]
+  const wire = [['J1.a', 'J2.a']]
+  const preview = (y) => routeCircuit([...ends, newPiece('lamp', 'L', { x: 200, y })], wire, 300, 460, { fast: true }).routes[0]
+  assert.equal(preview(210).points.length, 2)
+  const detour = preview(100)
+  assert.deepEqual(detour.points[0], { x: 40, y: 100 })
+  assert.deepEqual(detour.points.at(-1), { x: 360, y: 100 })
+  assert.ok(detour.points.some((p) => p.y < 70 || p.y > 124))
+})
+
+test('moving a part carries the adjoining elbow along its rail without moving the branch tap', () => {
+  const parts = [
+    newPiece('switch', 'S', { x: 180, y: 90 }),
+    newPiece('junction', 'J1', { x: 40, y: 90 }),
+    newPiece('junction', 'J2', { x: 40, y: 220 }),
+  ]
+  const graph = { ...emptyGraph(), parts, wires: [['S.a', 'J1.a'], ['J1.a', 'J2.a']] }
+  const moved = applyEdits(graph, [{ op: 'move', id: 'S', x: 200, y: 145 }])
+  assert.equal(moved.parts[1].y, 145)
+  assert.equal(moved.parts[1].x, 40)
+  assert.deepEqual(moved.parts[2], parts[2])
+  assert.deepEqual(moved.wires, graph.wires)
+  const atTap = applyEdits(graph, [{ op: 'move', id: 'S', x: 200, y: 220 }])
+  assert.ok(Math.abs(atTap.parts[1].y - atTap.parts[2].y) >= 10)
+  const away = applyEdits(atTap, [{ op: 'move', id: 'S', x: 200, y: 145 }])
+  assert.deepEqual(away.parts, moved.parts)
+})
+
+test('an unrelated move preserves settled wire detours in the preview', () => {
+  const parts = [[40, 150], [400, 150], [220, 48], [220, 275]].map(([x, y], i) =>
+    newPiece('junction', 'J' + i, { x, y }))
+  const wires = [['J0.a', 'J1.a'], ['J2.a', 'J3.a']]
+  const lamp = newPiece('lamp', 'L', { x: 85, y: 255 })
+  const settled = routeCircuit([...parts, lamp], wires, 340, 460)
+  const preview = routeCircuit([...parts, { ...lamp, x: 95 }], wires, 340, 460, {
+    fast: true, settled: settled.routes,
+  })
+  assert.deepEqual(preview.routes.map((r) => r.visible), settled.routes.map((r) => r.visible))
+})
+
 test('photo-2 rheostat tap to L2.a routes cleanly in <= 3 orthogonal segments with zero crossings', () => {
   const parts = [
     newPiece('junction', 'Jleft0', { x: 30, y: 85 }),

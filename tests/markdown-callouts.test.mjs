@@ -77,6 +77,15 @@ test('toMdAst removes raw bold asterisks adjacent to Chinese text, fixes spacele
   assert.ok(normalizeMarkdownInput('$$\nx=1\n$$').includes('$$'))
 })
 
+test('old option explanations keep their numbers, emphasize verdicts and preserve inline formulas', () => {
+  const ast = toMdAst('答案是 A（只有①③正确）。\n① 电流与水流相似 —— 正确。见 $I$。\n② 开关类似水轮机 —— 错误。\n\n`① —— 正确`', { disableLink: false })
+  assert.equal(ast.children.length, 4)
+  assert.deepEqual(collectStrongNodes(ast.children[1]), ['①', '正确'])
+  assert.deepEqual(collectStrongNodes(ast.children[2]), ['②', '错误'])
+  assert.ok(ast.children[1].children.some((node) => node.type === 'inlineMath'))
+  assert.equal(ast.children[3].children[0].value, '① —— 正确')
+})
+
 test('classifyCalloutText identifies mnemonic, warning and summary callouts accurately', () => {
   assert.deepEqual(classifyCalloutText('口诀：串联分压、并联分流。'), {
     kind: 'mnemonic',

@@ -11,6 +11,8 @@ import {
   LAMP_SPEC_PRESETS,
   paramFieldsFor,
   resolvedParams,
+  displayPartName,
+  usesBenchSupply,
   type ParamFieldSpec,
   type PartParams,
 } from './partParams.js'
@@ -58,6 +60,7 @@ export function PartInspector({
     return null
   }
   const fields = paramFieldsFor(part.kind)
+  const displayName = displayPartName(part, parts)
   const resolved = resolvedParams(part)
   const isSchematic = inspection.schematic.has(part.id)
   const metric = !isSchematic ? inspection.metrics.get(part.id) : undefined
@@ -107,7 +110,7 @@ export function PartInspector({
               onClick={() => onSelect(item.id)}
             >
               <span>{item.id}</span>
-              <small>{item.name}</small>
+              <small>{displayPartName(item, parts)}</small>
             </button>
           ))}
         </div>
@@ -174,15 +177,15 @@ export function PartInspector({
         <div className={ui.paramGrid}>
           <div className={ui.paramField}>
             <span className={ui.paramLabel}>
-              <strong>{part.id}</strong> · {partNames[part.kind]}
+              <strong>{part.id}</strong> · {usesBenchSupply(part, parts) ? '直流电源' : partNames[part.kind]}
             </span>
             <div className={ui.paramInputRow}>
               <input
-                key={part.id + ':name:' + part.name}
+                key={part.id + ':name:' + displayName}
                 type="text"
                 aria-label="元件名称"
                 maxLength={24}
-                defaultValue={part.name}
+                defaultValue={displayName}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.currentTarget.blur()
@@ -191,10 +194,10 @@ export function PartInspector({
                 onBlur={(e) => {
                   const trimmed = e.currentTarget.value.trim()
                   if (!trimmed) {
-                    e.currentTarget.value = part.name
+                    e.currentTarget.value = displayName
                     return
                   }
-                  if (trimmed !== part.name) {
+                  if (trimmed !== displayName) {
                     onChange([{ op: 'configure', id: part.id, name: trimmed }])
                   }
                 }}

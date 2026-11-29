@@ -7,7 +7,7 @@ import { useDismiss } from '../../components/base/anchored.js'
 import { CircuitSymbol } from './CircuitSymbols.js'
 import { VIEW_WIDTH, VIEW_GAP, type Point } from './board.js'
 import { PartInspector } from './PartInspector.js'
-import { hasCustomParams, partSummaryTag, resolvedParams } from './partParams.js'
+import { displayPartName, hasCustomParams, partSummaryTag, resolvedParams, usesBenchSupply } from './partParams.js'
 import {
   applyEdits,
   editGraph,
@@ -15,6 +15,7 @@ import {
   editablePosition,
   partInsets,
   markChanges,
+  moveWiredPart,
   terminals,
   pairKey,
   type CircuitGraph,
@@ -134,6 +135,7 @@ function Circuit({
 }) {
   const graph = workspace.graphs[index]
   const inquiryMode = useSettings((state) => state.inquiryMode)
+  const schoolStage = useSettings((state) => state.schoolStage)
   const inquiryEpoch = useSettings((state) => state.inquiryEpoch)
   const disconnectedPins = useMemo(
     () => new Set(graph.changes?.removedWires.flat()),
@@ -147,7 +149,7 @@ function Circuit({
   ]
   const inspection = useMemo(() => inspectCircuit(graph), [graph])
   const effectiveInquiry =
-    graph.inquiry ?? (inquiryMode ? buildDefaultInquiryPrompt(graph, inspection) : undefined)
+    graph.inquiry ?? (inquiryMode ? buildDefaultInquiryPrompt(graph, inspection, schoolStage) : undefined)
   const clueSet = useMemo(() => new Set(effectiveInquiry?.clueIds ?? []), [effectiveInquiry?.clueIds])
   const [pulseLocked, setPulseLocked] = useState(false)
   const [dismissedInquiryKey, setDismissedInquiryKey] = useState<string>()
@@ -186,7 +188,7 @@ function Circuit({
     key: topologyKey,
     index: 0,
   })
-  const inquiryCardKey = `${inquiryEpoch}:${topologyKey}:${graph.inquiry?.question ?? ''}`
+  const inquiryCardKey = `${inquiryEpoch}:${schoolStage}:${topologyKey}:${graph.inquiry?.question ?? ''}`
   const showInquiry =
     inquiryMode && dismissedInquiryKey !== inquiryCardKey && Boolean(effectiveInquiry)
   const predictionLocked = Boolean(
@@ -228,9 +230,13 @@ function Circuit({
           ),
     [inspection, graph.checked]
   )
-  const physicalParts = preview
-    ? graph.parts.map((p) => (p.id === preview.id ? { ...p, ...preview.point } : p))
-    : graph.parts
+  const physicalParts = useMemo(() => {
+    if (!preview) {
+      return graph.parts
+    }
+    const part = graph.parts.find((p) => p.id === preview.id)
+    return part ? moveWiredPart(graph.parts, graph.wires, { ...part, ...preview.point }) : graph.parts
+  }, [graph.parts, graph.wires, preview])
   const schematicParts = isVariantActive ? schematicGraph.parts : physicalParts
   // Keep the coordinate system still while a part is under the pointer.
   const BASE_SINGLE_HEIGHT = 280
@@ -240,7 +246,7 @@ function Circuit({
   const sheetWidth = Math.max(
     targetWidth,
     ...graph.parts.map((p) => p.x + partInsets(p.kind, p.rotation).right),
-    ...schematicParts.map((p) => p.x + partInsets(p.kind, p.rotation).right)
+    ...schematicGraph.parts.map((p) => p.x + partInsets(p.kind, p.rotation).right)
   )
   const physicalContentHeight = Math.max(
     215,
@@ -248,7 +254,7 @@ function Circuit({
   )
   const schematicContentHeight = Math.max(
     215,
-    ...schematicParts.map((p) => p.y + partInsets(p.kind, p.rotation).bottom)
+    ...schematicGraph.parts.map((p) => p.y + partInsets(p.kind, p.rotation).bottom)
   )
   const physicalHeight = Math.max(
     stacked ? BASE_STACKED_HEIGHT : BASE_SINGLE_HEIGHT,
@@ -276,39 +282,22 @@ function Circuit({
     ]
   }, [view, physicalHeight])
   const noteDrawing = view === 'compare' ? markerView : view
-  const dragging = Boolean(preview)
+  const settledRoutes = useMemo(
+    () => routeCircuit(graph.parts, graph.wires, physicalHeight, sheetWidth),
+    [graph.parts, graph.wires, physicalHeight, sheetWidth]
+  )
   const physicalRouted = useMemo(
-    () =>
-      routeCircuit(
-        physicalParts,
-        graph.wires,
-        physicalHeight,
-        sheetWidth,
-        dragging ? { fast: true } : undefined
-      ),
-    [physicalParts, graph.wires, physicalHeight, sheetWidth, dragging]
+    () => physicalParts === graph.parts ? settledRoutes
+      : routeCircuit(physicalParts, graph.wires, physicalHeight, sheetWidth, {
+          fast: true, settled: settledRoutes.routes,
+        }),
+    [physicalParts, graph.parts, graph.wires, physicalHeight, sheetWidth, settledRoutes]
   )
   const schematicRouted = useMemo(
-    () =>
-      !isVariantActive && schematicHeight === physicalHeight
-        ? physicalRouted
-        : routeCircuit(
-            schematicParts,
-            schematicGraph.wires,
-            schematicHeight,
-            sheetWidth,
-            dragging ? { fast: true } : undefined
-          ),
-    [
-      isVariantActive,
-      schematicHeight,
-      physicalHeight,
-      physicalRouted,
-      schematicParts,
-      schematicGraph.wires,
-      sheetWidth,
-      dragging,
-    ]
+    () => isVariantActive
+      ? routeCircuit(schematicGraph.parts, schematicGraph.wires, schematicHeight, sheetWidth)
+      : physicalRouted,
+    [isVariantActive, schematicGraph.parts, schematicGraph.wires, schematicHeight, sheetWidth, physicalRouted]
   )
   const noteRoutes = noteDrawing === 'schematic' ? schematicRouted.routes : physicalRouted.routes
   const pins = physicalRouted.pins
@@ -1123,8 +1112,10 @@ function Circuit({
               onClose={() => commit({ ...graph, realLab: undefined }, false)}
             />
           )}
-          {showInquiry && (
+          {showInquiry && effectiveInquiry && (
             <InquiryPanel
+              key={effectiveInquiry.question}
+              activePrompt={effectiveInquiry}
               graph={graph}
               inspection={inspection}
               inquiryMode={inquiryMode}
@@ -1393,7 +1384,8 @@ function Circuit({
                       partMetric?.operatingState !== 'burned' &&
                       partMetric?.operatingState !== 'blown'
                   const chosen = selected?.type === 'part' && selected.id === p.id
-                  const name = [p.name.includes(p.id) ? p.name : p.name + ' ' + p.id, state]
+                  const partName = displayPartName(p, activeParts)
+                  const name = [partName.includes(p.id) ? partName : partName + ' ' + p.id, state]
                     .filter(Boolean)
                     .join(' · ')
                   const caption = activeLabels.get(p.id)?.[drawing]
@@ -1559,6 +1551,7 @@ function Circuit({
                           >
                             <CircuitSymbol
                               part={{ ...p, kind: p.kind, index: 0 }}
+                              benchSupply={usesBenchSupply(p, activeParts)}
                               physical={physical}
                               closed={p.closed}
                               active={visualActive}

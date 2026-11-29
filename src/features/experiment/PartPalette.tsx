@@ -14,6 +14,7 @@ import { showToast } from '../../components/base/toastState.js'
 import { useDismiss } from '../../components/base/anchored.js'
 import type { Point } from './board.js'
 import { teachingNames, type TeachingKind } from './teachingParts.js'
+import { usesBenchSupply } from './partParams.js'
 import styles from './Editor.module.css'
 
 export const paletteType = 'application/x-circuit-lab-part'
@@ -73,6 +74,8 @@ export function PartPalette({
     setExpanded(false)
   }
   useDismiss(expanded, [paletteRef], close)
+  const benchSupply = usesBenchSupply({ kind: 'cell' }, workspace?.graphs[workspace.active].parts ?? [])
+  const label = (kind: Kind) => kind === 'cell' && benchSupply ? '直流电源' : partNames[kind]
   const group = (kinds: Kind[]) => (
     <div className={styles.tiles}>
       {kinds.map((kind) => (
@@ -81,7 +84,7 @@ export function PartPalette({
           key={kind}
           draggable={!disabled}
           disabled={disabled}
-          aria-label={'添加' + partNames[kind]}
+          aria-label={'添加' + label(kind)}
           onDragStart={(e) => {
             e.dataTransfer.setData(paletteType, kind)
             e.dataTransfer.effectAllowed = 'copy'
@@ -114,13 +117,14 @@ export function PartPalette({
             ) : (
               <CircuitSymbol
                 part={{ id: 'preview', kind, name: partNames[kind], index: 0 }}
+                benchSupply={benchSupply}
                 physical={kind in { microwave: 1, fridge: 1, tv: 1, washer: 1, fan: 1 }}
                 closed={false}
                 active={false}
               />
             )}
           </svg>
-          <span>{partNames[kind]}</span>
+          <span>{label(kind)}</span>
         </button>
       ))}
     </div>

@@ -182,6 +182,52 @@ export function editGraph(workspace: Workspace, index: number, graph: CircuitGra
     graphs: workspace.graphs.map((g, i) => (i === index ? graph : g)),
   }
 }
+
+export function moveWiredPart(parts: Piece[], wires: Wire[], moved: Piece): Piece[] {
+  const changes = new Map([[moved.id, moved]])
+  if (moved.kind !== 'junction') {
+    const pins: Record<string, Point & { part: Piece; neighbors: string[] }> = Object.create(null)
+    for (const part of parts) {
+      const ports = portsFor(part.kind, part.rotation, part.flipped)
+      terminals(part).forEach((pin, i) => {
+        pins[pin] = { part, x: part.x + ports[i].x, y: part.y + ports[i].y, neighbors: [] }
+      })
+    }
+    for (const [a, b] of wires) {
+      pins[a].neighbors.push(b)
+      pins[b].neighbors.push(a)
+    }
+    const ports = portsFor(moved.kind, moved.rotation, moved.flipped)
+    terminals(moved).forEach((pin, i) => {
+      const before = pins[pin]
+      for (const adjacent of before.neighbors) {
+        const { part: corner, neighbors: links } = pins[adjacent]
+        if (corner.kind !== 'junction' || links.length !== 2) {
+          continue
+        }
+        // A degree-two elbow can slide along the other leg. Branch taps stay anchored.
+        const far = pins[links[0] === pin ? links[1] : links[0]]
+        for (const axis of ['x', 'y'] as const) {
+          const rail = axis === 'x' ? 'y' : 'x'
+          if (corner[rail] !== far[rail] || before[rail] === corner[rail]) {
+            continue
+          }
+          // Keep a selectable stub when the moving row/column meets its neighboring tap.
+          const gap = corner[axis] - far[axis]
+          const compressed = Math.abs(gap) === 10 && Math.abs(before[axis] - far[axis]) < 10
+          if (before[axis] !== corner[axis] && !compressed) {
+            continue
+          }
+          const target = moved[axis] + ports[i][axis]
+          const next = Math.abs(target - far[axis]) >= 10
+            ? target : far[axis] + 10 * (Math.sign(gap) || 1)
+          changes.set(corner.id, { ...corner, [axis]: next })
+        }
+      }
+    })
+  }
+  return parts.map((p) => changes.get(p.id) ?? p)
+}
 export type Edit =
   | {
       op: 'add'
@@ -329,16 +375,10 @@ export function applyEdits(original: CircuitGraph, edits: Edit[]): CircuitGraph 
           const nextRotation = edit.rotation === null ? undefined : (edit.rotation ?? part.rotation)
           const nextFlipped =
             edit.flipped === undefined ? part.flipped : edit.flipped || undefined
-          parts = parts.map((p) =>
-            p === part
-              ? {
-                  ...p,
-                  ...editablePosition(edit, p.kind, nextRotation),
-                  rotation: nextRotation,
-                  flipped: nextFlipped,
-                }
-              : p
-          )
+          parts = moveWiredPart(parts, wires, {
+            ...part, ...editablePosition(edit, part.kind, nextRotation),
+            rotation: nextRotation, flipped: nextFlipped,
+          })
         } else if (edit.op === 'adjust') {
           const control = adjustmentFor(part.kind)
           if (

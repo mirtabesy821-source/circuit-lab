@@ -40,7 +40,8 @@ function physicalLead(points: Point[], height: number, width: number) {
       b = inset(q, p, radius(i))
     const span = length(a, b),
       center = arrowOn(a, b)
-    const slack = Math.min(12, span * 0.15)
+    // Short leads bunch up as the ends approach, longer runs pull straighter.
+    const slack = Math.min(span * 0.24, 16, 1300 / Math.max(span, 1))
     const dx = p.x === q.x ? (p.x > width / 2 ? -slack : slack) : 0
     const dy = p.y === q.y ? (p.y > height - 20 ? -slack : slack) : 0
     if (i > 1) {
@@ -87,6 +88,81 @@ function inBox({ a, b }: Segment, box: Box) {
     Math.max(a.y, b.y) > box.top
   )
 }
+
+// Compare a few orthogonal corridors per pointer event. The full router can refine crossings on release.
+function previewPath(
+  a: Point, b: Point, wire: Wire, boxesAlong: (s: Segment) => Box[], height: number, width: number
+): Path {
+  const blockers = new Set<Box>()
+  function score(raw: Point[], collect = false): Path {
+    const points = raw.filter((p, i) => !i || !same(p, raw[i - 1]))
+    const segments = points.slice(1).map((end, i) => ({ a: points[i], b: end }))
+    let cost = 20 * segments.length
+    let blocked = false
+    for (const s of segments) {
+      cost += length(s.a, s.b)
+      for (const box of boxesAlong(s)) {
+        if ((box.pin && wire.includes(box.pin)) || !inBox(s, box)) {
+          continue
+        }
+        cost += 1e6
+        blocked = true
+        if (collect) {
+          blockers.add(box)
+        }
+      }
+    }
+    return { points, segments, cost, blocked }
+  }
+  let best = score([a, { x: a.x, y: b.y }, b], true)
+  function consider(points: Point[], collect = false) {
+    const candidate = score(points, collect)
+    if (candidate.cost < best.cost) {
+      best = candidate
+    }
+  }
+  if (best.blocked && a.x !== b.x && a.y !== b.y) {
+    consider([a, { x: b.x, y: a.y }, b], true)
+  }
+  if (best.blocked) {
+    const obstacles = [...blockers]
+    const xs = [Math.min(...obstacles.map((box) => box.left)) - 8, Math.max(...obstacles.map((box) => box.right)) + 8]
+    const ys = [Math.min(...obstacles.map((box) => box.top)) - 8, Math.max(...obstacles.map((box) => box.bottom)) + 8]
+    for (const x of xs) {
+      if (x >= 3 && x <= width - 3 && a.y !== b.y) {
+        consider([a, { x, y: a.y }, { x, y: b.y }, b])
+      }
+    }
+    for (const y of ys) {
+      if (y >= 3 && y <= height - 3 && a.x !== b.x) {
+        consider([a, { x: a.x, y }, { x: b.x, y }, b])
+      }
+    }
+  }
+  return best
+}
+
+function indexObstacles(boxes: Box[]) {
+  const rows = new Map<number, Box[]>(), columns = new Map<number, Box[]>()
+  const bucket = (value: number) => Math.floor(value / 48)
+  const insert = (index: Map<number, Box[]>, from: number, to: number, box: Box) => {
+    for (let i = bucket(from); i <= bucket(to); i++) {
+      const group = index.get(i)
+      if (group) {
+        group.push(box)
+      } else {
+        index.set(i, [box])
+      }
+    }
+  }
+  for (const box of boxes) {
+    insert(rows, box.top, box.bottom, box)
+    insert(columns, box.left, box.right, box)
+  }
+  return ({ a, b }: Segment) =>
+    (a.y === b.y ? rows.get(bucket(a.y)) : columns.get(bucket(a.x))) ?? []
+}
+
 function optionsFor(start: Point, end: Point, wire: Wire, boxes: Box[], height: number, width: number): Path[] {
   const options: Path[] = []
   const seen = new Set<string>()
@@ -399,7 +475,7 @@ export function routeCircuit(
   wires: Wire[],
   height: number,
   width = VIEW_WIDTH,
-  options?: { fast?: boolean }
+  options?: { fast?: boolean; settled?: readonly { points: Point[] }[] }
 ) {
   const { labels, measurement } = planPartCaptions(parts, width)
   const pins = new Map<string, Point>(),
@@ -413,7 +489,7 @@ export function routeCircuit(
       pins.set(pin, { x, y })
       boxes.push({ left: x - 3, right: x + 3, top: y - 3, bottom: y + 3, pin })
     }
-    if (!options?.fast && p.kind !== 'junction') {
+    if (p.kind !== 'junction') {
       const top = p.kind === 'rheostat' ? p.y + RHEOSTAT_WIPER_Y : p.y - 30
       boxes.push({ left: p.x - 34, right: p.x + 34, top, bottom: p.y + 24 })
       boxes.push(...Object.values(labels.get(p.id) ?? {}).map(captionBounds))
@@ -426,33 +502,25 @@ export function routeCircuit(
     }
     return p
   }
-  if (options?.fast) {
-    const routes = wires.map(([fromPin, toPin]) => {
-      const a = pinPoint(fromPin),
-        b = pinPoint(toPin)
-      const points = a.x === b.x || a.y === b.y ? [a, b] : [a, { x: a.x, y: b.y }, b]
-      const full = 'M' + points.map(pointAt).join(' L')
-      let arrow: ReturnType<typeof arrowOn> | undefined,
-        longest = 0
-      for (let i = 1; i < points.length; i++) {
-        const span = length(points[i - 1], points[i])
-        if (span >= 12 && span > longest) {
-          longest = span
-          arrow = arrowOn(points[i - 1], points[i])
-        }
-      }
-      return {
-        points,
-        full,
-        visible: full,
-        lead: physicalLead(points, height, width),
-        arrow,
-      }
-    })
-    return { pins, routes, crowded: false, labels, measurement }
-  }
   const shared = (i: number, j: number) =>
     wires[i].filter((pin) => wires[j].includes(pin)).map(pinPoint)
+  if (options?.fast) {
+    const boxesAlong = indexObstacles(boxes)
+    const paths = wires.map((wire, i) => {
+      const [from, to] = wire
+      const a = pinPoint(from), b = pinPoint(to)
+      const points = options.settled?.[i]?.points
+      if (points && same(points[0], a) && same(points[points.length - 1], b)) {
+        const segments = points.slice(1).map((end, j) => ({ a: points[j], b: end }))
+        if (!segments.some((s) => boxesAlong(s).some((box) =>
+          (!box.pin || !wire.includes(box.pin)) && inBox(s, box)))) {
+          return { points, segments, cost: 0, blocked: false }
+        }
+      }
+      return previewPath(a, b, wire, boxesAlong, height, width)
+    })
+    return { pins, labels, measurement, ...renderRoutes(paths, shared, height, width) }
+  }
   // Textbook bus layouts already have aligned stubs. Test the entire layout before searching detours.
   const straight: Path[] = []
   for (const [i, wire] of wires.entries()) {
@@ -684,11 +752,24 @@ export function routeCircuit(
       }
     }
   }
-  const chosen = best.chosen
+  return { pins, labels, measurement, ...renderRoutes(best.chosen, shared, height, width) }
+}
+
+function renderRoutes(
+  chosen: Path[], shared: (i: number, j: number) => Point[], height: number, width: number
+) {
   const gaps = chosen.map((p) => p.segments.map(() => [] as Point[]))
+  const bounds = chosen.map(({ points }) => ({
+    left: Math.min(...points.map((p) => p.x)), right: Math.max(...points.map((p) => p.x)),
+    top: Math.min(...points.map((p) => p.y)), bottom: Math.max(...points.map((p) => p.y)),
+  }))
   let crowded = chosen.some((p) => p.blocked)
   for (let i = 0; i < chosen.length; i++) {
     for (let j = 0; j < i; j++) {
+      const a = bounds[i], b = bounds[j]
+      if (a.right < b.left || b.right < a.left || a.bottom < b.top || b.bottom < a.top) {
+        continue
+      }
       const common = shared(i, j)
       for (const [k, s] of chosen[i].segments.entries()) {
         for (const [l, t] of chosen[j].segments.entries()) {
@@ -747,5 +828,5 @@ export function routeCircuit(
     })
     return { full, visible, points: path.points, lead: physicalLead(path.points, height, width), arrow }
   })
-  return { pins, routes, crowded, labels, measurement }
+  return { routes, crowded }
 }

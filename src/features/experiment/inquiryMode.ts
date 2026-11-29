@@ -6,6 +6,7 @@ import {
   type Wire,
 } from './editorGraph.js'
 import { inspectCircuit } from './inspectCircuit.js'
+import type { SchoolStage } from '../../services/settings.js'
 
 export { formatPinFriendly } from './pinLabels.js'
 
@@ -44,7 +45,8 @@ export const MISCONCEPTION_PATTERNS = [
 
 export function buildDefaultInquiryPrompt(
   graph: CircuitGraph,
-  inspection: ReturnType<typeof inspectCircuit>
+  inspection: ReturnType<typeof inspectCircuit>,
+  stage: SchoolStage = 'middle'
 ): InquiryPrompt | undefined {
   if (graph.parts.filter((p) => p.kind !== 'junction').length < 2) {
     return undefined
@@ -56,7 +58,11 @@ export function buildDefaultInquiryPrompt(
   if (openSwitches.length > 0 && lamps.length >= 2) {
     const sw = openSwitches[0]
     return {
-      question: `如果闭合开关 ${sw.id}，你预测电路中的灯泡和通路会出现什么现象？`,
+      question: {
+        primary: `合上开关 ${sw.id}，哪几盏灯会亮？`,
+        middle: `如果闭合开关 ${sw.id}，你预测电路中的灯泡和通路会出现什么现象？`,
+        high: `闭合开关 ${sw.id} 后，哪些灯有电流通过？结合两端电压预测亮灭。`,
+      }[stage],
       options: ['全部正常发光', '只有部分发光', '全部不亮', '出现短路或异常'],
       targetAction: `点击闭合开关 ${sw.id}`,
       lockControls: true,
@@ -66,7 +72,11 @@ export function buildDefaultInquiryPrompt(
   if (openSwitches.length > 0) {
     const sw = openSwitches[0]
     return {
-      question: `准备闭合开关 ${sw.id} 前，先预测一下接通后的电路状态：`,
+      question: {
+        primary: `合上开关 ${sw.id} 后，图中的用电器会正常工作吗？`,
+        middle: `准备闭合开关 ${sw.id} 前，先预测一下接通后的电路状态：`,
+        high: `闭合开关 ${sw.id} 后，沿图中的电流路径判断电源与负载的工作状态。`,
+      }[stage],
       options: ['正常通电工作', '断路无电流', '电源短路或电表异常'],
       targetAction: `点击闭合开关 ${sw.id}`,
       lockControls: true,
@@ -76,7 +86,11 @@ export function buildDefaultInquiryPrompt(
   if (closedLamps.length >= 2 && inspection.live.size > 0) {
     const target = closedLamps[0]
     return {
-      question: `保持现有开关闭合，如果点击取下灯泡 ${target.id}，另一盏灯会怎样？`,
+      question: {
+        primary: `取下灯泡 ${target.id}，另一盏灯还会亮吗？`,
+        middle: `保持现有开关闭合，如果点击取下灯泡 ${target.id}，另一盏灯会怎样？`,
+        high: `取下灯泡 ${target.id} 后，另一盏灯的电流和亮度如何变化？给出判断依据。`,
+      }[stage],
       options: ['另一盏继续亮（互不影响）', '两盏一起熄灭（串联断路）', '亮度明显改变'],
       targetAction: `点击取下灯泡 ${target.id}`,
       lockControls: true,
@@ -84,7 +98,11 @@ export function buildDefaultInquiryPrompt(
   }
 
   return {
-    question: '在当前接线状态下，你预测电路是否能正常形成工作通路？',
+    question: {
+      primary: '顺着导线看一圈，图中的用电器能工作吗？',
+      middle: '在当前接线状态下，你预测电路是否能正常形成工作通路？',
+      high: '按当前接线分析各支路的电流路径，预测电路能否正常工作。',
+    }[stage],
     options: ['正常形成工作通路', '存在断路受阻', '存在短路或反接故障'],
     targetAction: '点击开关或“检查接线”验证',
     lockControls: true,

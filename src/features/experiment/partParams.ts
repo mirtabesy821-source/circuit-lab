@@ -89,7 +89,7 @@ const FIELD_SPECS: Partial<Record<Kind, ParamFieldSpec[]>> = {
       label: '电源电动势 / 电压',
       unit: 'V',
       min: 0.5,
-      max: 36,
+      max: 380,
       step: 0.5,
       sliderMin: 0.5,
       sliderMax: 24,
@@ -101,6 +101,7 @@ const FIELD_SPECS: Partial<Record<Kind, ParamFieldSpec[]>> = {
         { label: '6V', value: 6 },
         { label: '9V', value: 9 },
         { label: '12V', value: 12 },
+        { label: '24V', value: 24 },
       ],
     },
     {
@@ -579,6 +580,18 @@ const APPLIANCE_SPECS: ParamFieldSpec[] = [
 
 const APPLIANCE_KINDS = new Set<Kind>(['microwave', 'fridge', 'tv', 'fan', 'washer'])
 
+/** A bench DC supply and a battery share the same two-terminal electrical model. */
+export function usesBenchSupply(source: Pick<Piece, 'kind' | 'params'>, parts: readonly Piece[]): boolean {
+  return source.kind === 'cell' && (
+    (resolvedParams(source).voltage ?? 0) > 12 ||
+    parts.some((p) => APPLIANCE_KINDS.has(p.kind) || (p.params?.ratedVoltage ?? 0) > 12)
+  )
+}
+
+export function displayPartName(part: Piece, parts: readonly Piece[]): string {
+  return part.name === '电池' && usesBenchSupply(part, parts) ? '直流电源' : part.name
+}
+
 export const LAMP_SPEC_PRESETS: readonly {
   label: string
   ratedVoltage: number
@@ -606,7 +619,7 @@ const VALIDATORS: Record<
   (kind: Kind, value: unknown) => { clear?: true; value?: number | MeterRange }
 > = {
   voltage: (kind, value) => {
-    const [min, max] = kind === 'ac' ? [1, 380] : [0.5, 36]
+    const [min, max] = kind === 'ac' ? [1, 380] : [0.5, 380]
     if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
       throw new Error(`电压参数必须在 ${min} 至 ${max} V 之间`)
     }

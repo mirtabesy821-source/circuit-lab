@@ -28,14 +28,14 @@ function Switch({ physical, closed }: { physical: boolean; closed: boolean }) {
   )
 }
 
-function Supply({ physical, ac }: { physical: boolean; ac: boolean }) {
+function Supply({ physical, ac, bench }: { physical: boolean; ac: boolean; bench: boolean }) {
   if (!physical) {
-    if (ac) {
+    if (ac || bench) {
       return (
         <>
           <path d="M-38 0 H-16 M16 0 H38" />
           <circle r="16" className={styles.contacts} />
-          <path d="M-10 0 Q-5 -13 0 0 T10 0" />
+          {ac ? <path d="M-10 0 Q-5 -13 0 0 T10 0" /> : <path d="M-12 0 H-4 M-8 -4 V4 M4 0 H12" />}
         </>
       )
     }
@@ -56,12 +56,12 @@ function Supply({ physical, ac }: { physical: boolean; ac: boolean }) {
   }
   return (
     <>
-      {!ac && <path d="M-38 0 H-26 M26 0 H38" />}
-      {ac ? (
+      {!ac && !bench && <path d="M-38 0 H-26 M26 0 H38" />}
+      {ac || bench ? (
         <g stroke="#536173" strokeWidth="1.6">
           <rect x="-26" y="-18" width="52" height="36" rx="5" fill="#e6e9ee" />
           <rect x="-18" y="-12" width="36" height="15" rx="2" fill="#384a5a" />
-          <path d="M-11 -4 Q-6 -13 0 -5 T11 -5" stroke="#a8e3d7" />
+          <path d={ac ? 'M-11 -4 Q-6 -13 0 -5 T11 -5' : 'M-11 -7 H11 M-11 -3 H-6 M-2 -3 H3 M7 -3 H11'} stroke="#a8e3d7" />
           <path d="M-38 0 H-30 V10 H-14 M14 10 H30 V0 H38" stroke="currentColor" fill="none" />
           <circle cx="-14" cy="10" r="2.7" fill="#c66150" />
           <circle cx="14" cy="10" r="2.7" fill="#465161" />
@@ -241,6 +241,7 @@ function Appliance({ kind, active }: { kind: ApplianceId; active: boolean }) {
 
 export function CircuitSymbol({
   part,
+  benchSupply = false,
   physical,
   closed,
   active,
@@ -256,6 +257,7 @@ export function CircuitSymbol({
   physical: boolean
   closed: boolean
   active: boolean
+  benchSupply?: boolean
   brightness?: number
   overloaded?: boolean
   operatingState?: OperatingState
@@ -287,7 +289,7 @@ export function CircuitSymbol({
     return <Switch physical={physical} closed={closed} />
   }
   if (kind === 'ac' || kind === 'cell') {
-    return <Supply ac={kind === 'ac'} physical={physical} />
+    return <Supply ac={kind === 'ac'} physical={physical} bench={benchSupply} />
   }
   if (kind === 'lamp') {
     return (

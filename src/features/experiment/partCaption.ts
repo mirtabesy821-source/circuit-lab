@@ -1,5 +1,6 @@
 import { isSupply, type Piece } from './editorGraph.js'
 import { applianceNames } from './contract.js'
+import { displayPartName } from './partParams.js'
 
 export type Caption = {
   title: string
@@ -80,9 +81,9 @@ export function planPartCaptions(parts: Piece[], width: number) {
       }
       const symbol = p.id.replace(/\d/g, (n) => '₀₁₂₃₄₅₆₇₈₉'[Number(n)])
       const title =
-        isSupply(p) || (physical && Object.hasOwn(applianceNames, p.kind)) ? p.name : symbol
+        isSupply(p) || (physical && Object.hasOwn(applianceNames, p.kind)) ? displayPartName(p, parts) : symbol
       const description =
-        !physical || title === p.name
+        !physical || isSupply(p) || title === p.name
           ? title
           : p.name.includes(p.id)
             ? p.name.replace(p.id, symbol)

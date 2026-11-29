@@ -40,6 +40,11 @@ test('buildDefaultInquiryPrompt generates switch-closing and lamp-removal prompt
   assert.equal(openPrompt.lockControls, true)
   assert.match(openPrompt.question, /开关 S/)
   assert.ok(openPrompt.options.includes('全部正常发光'))
+  const primary = buildDefaultInquiryPrompt(parallel, inspectCircuit(parallel), 'primary')
+  const high = buildDefaultInquiryPrompt(parallel, inspectCircuit(parallel), 'high')
+  assert.match(primary.question, /哪几盏灯会亮/)
+  assert.match(high.question, /电流/)
+  assert.notEqual(primary.question, high.question)
 
   const closed = applyEdits(parallel, [{ op: 'set', id: 'S', closed: true }])
   const removePrompt = buildDefaultInquiryPrompt(closed, inspectCircuit(closed))
