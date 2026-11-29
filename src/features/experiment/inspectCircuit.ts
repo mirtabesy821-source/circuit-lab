@@ -69,6 +69,19 @@ function walk(start: string, neighbors: Map<string, string[]>, stopAt?: Set<stri
   return parents
 }
 
+export function wireNodeGroups(graph: CircuitGraph) {
+  const neighbors = adjacency(graph.wires.map(([a, b]) => ({ a, b })))
+  const groups = new Map<string, string>()
+  for (const pin of graph.parts.flatMap(terminals)) {
+    if (!groups.has(pin)) {
+      for (const member of walk(pin, neighbors).keys()) {
+        groups.set(member, pin)
+      }
+    }
+  }
+  return groups
+}
+
 // 解稳态节点电势与支路电流。使用部分主元高斯消元，兼容从毫欧到兆欧的参数跨度。
 function solveNetwork(
   edges: Edge[],

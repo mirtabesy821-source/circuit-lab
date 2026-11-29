@@ -27,8 +27,15 @@ import { sanitizePartParams, type PartParams } from './partParams.js'
 import { adjustmentFor } from './teachingParts.js'
 import { compactCircuitLayout, layoutTextbookCircuit } from './textbookLayout.js'
 import { routeCircuit } from './wireRoute.js'
+import { composeTerminals, terminalFields } from './terminalCircuit.js'
+import { questionCases, verifyQuestion } from './questionChecks.js'
 
 export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
+  {
+    name: 'verify_circuit',
+    description: '按题设逐项检查当前图的端子连通、开关或滑片状态下的物理读数与伏安法 U/I。返回实际值及 pass/fail/unverified；画布初态保持。',
+    input_schema: { type: 'object', properties: { graphIndex: { type: 'integer', minimum: 0 }, cases: questionCases }, required: ['cases'] },
+  },
   {
     name: 'open_experiment',
     description:
@@ -76,11 +83,13 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
   {
     name: 'compose_circuit',
     description:
-      '按串并联拓扑声明并自动生成标准教材布局电路（无需手算坐标和接线点）。适合单电源串并联、带电表/滑动变阻器/电阻/二极管/传感器等新图；支持传入 mode="append" 追加到多图或 graphIndex 替换指定序号的图。',
+      '常规串并联传 branches 和 trunk，多端分压、双掷开关和特殊接法传 components 和 nets。平台生成可编辑教材图。支持 mode="append" 或 graphIndex。',
     input_schema: {
       type: 'object',
       properties: {
         title: { type: 'string', description: '电路名称，如“测量小灯泡的电功率”' },
+        ...terminalFields,
+        cases: questionCases,
         mode: {
           type: 'string',
           enum: ['replace', 'append'],
@@ -185,13 +194,13 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
           },
         },
       },
-      required: ['title', 'branches', 'trunk'],
+      required: ['title'],
     },
   },
   {
     name: 'compose_circuits',
     description:
-      '一次性生成同一道题中的多个电路图（2 至 6 幅，如选择题四个选项 A/B/C/D 或判断题四幅图）。每幅图既可用 branches+trunk 声明拓扑，也可用 edits 自由搭线以还原题设中的短路、断路、电表反接等错误选项。分析各图电流时可将对应开关设为 closed: true。',
+      '一次性生成同一道题中的多个电路图（2 至 6 幅，如选择题四个选项 A/B/C/D 或判断题四幅图）。每图可用 branches+trunk 或 components+nets 声明拓扑，也可用 edits 还原指定接线。保留原题故障及初态，在各自 cases 的 states 中设置读数时的开关。',
     input_schema: {
       type: 'object',
       properties: {
@@ -204,6 +213,8 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
             type: 'object',
             properties: {
               title: { type: 'string', description: '电路标题，如“选项 A · 串联电路”' },
+              ...terminalFields,
+              cases: questionCases,
               branches: { type: 'array', description: '同 compose_circuit.branches' },
               trunk: { type: 'array', description: '同 compose_circuit.trunk' },
               railMeter: { type: 'object', description: '同 compose_circuit.railMeter' },
@@ -475,6 +486,9 @@ function parseComposeItem(raw: unknown, allowSupplyProps: boolean): ComposeItem 
 export function composeCircuit(raw: unknown): CircuitGraph {
   if (!isRecord(raw) || typeof raw.title !== 'string' || !raw.title.trim() || raw.title.length > 60) {
     throw new Error('compose_circuit 需要 1–60 字的 title')
+  }
+  if (raw.components !== undefined || raw.nets !== undefined) {
+    return composeTerminals(raw, raw.title.trim())
   }
   if (!Array.isArray(raw.branches) || raw.branches.length < 1 || raw.branches.length > 6) {
     throw new Error('compose_circuit 需要 1 至 6 条支路（branches）')
@@ -922,6 +936,9 @@ export function composeCircuit(raw: unknown): CircuitGraph {
 }
 
 function buildGraphFromSpec(raw: unknown): CircuitGraph {
+  if (isRecord(raw) && (raw.components !== undefined || raw.nets !== undefined)) {
+    return composeCircuit(raw)
+  }
   if (isRecord(raw) && Array.isArray(raw.edits)) {
     if (typeof raw.title !== 'string' || !raw.title.trim() || raw.title.length > 60) {
       throw new Error('每个电路需要 1–60 字的 title')
@@ -941,7 +958,7 @@ function buildGraphFromSpec(raw: unknown): CircuitGraph {
   return composeCircuit(raw)
 }
 
-function inspectSingleGraphForTool(graph: CircuitGraph, index?: number) {
+function inspectSingleGraphForTool(graph: CircuitGraph, index?: number, cases?: unknown) {
   const initial = inspectCircuit(graph)
   const closedGraph: CircuitGraph = {
     ...graph,
@@ -963,11 +980,13 @@ function inspectSingleGraphForTool(graph: CircuitGraph, index?: number) {
       f.id.startsWith('meter-short:') ||
       f.id.startsWith('meter-series:')
   )
-  const needsReview = activeFindings.length > 0 || routed.crowded
+  const verification = cases === undefined ? undefined : verifyQuestion(graph, cases)
+  const needsReview = activeFindings.length > 0 || routed.crowded || (verification !== undefined && verification.status !== 'pass')
   return {
     summary: {
       ...(index !== undefined ? { index } : {}),
       title: graph.title,
+      ...(verification && { verification }),
       partIds: graph.parts.filter((p) => p.kind !== 'junction').map((p) => p.id),
       wires: graph.wires,
       wireCount: graph.wires.length,
@@ -1006,23 +1025,27 @@ function inspectSingleGraphForTool(graph: CircuitGraph, index?: number) {
   }
 }
 
-export function inspectWorkspaceForTool(workspace: Workspace) {
+export function inspectWorkspaceForTool(workspace: Workspace, casesByGraph?: Map<number, unknown>) {
   if (workspace.graphs.length === 1) {
-    const { summary, needsReview } = inspectSingleGraphForTool(workspace.graphs[0])
+    const { summary, needsReview } = inspectSingleGraphForTool(workspace.graphs[0], undefined, casesByGraph?.get(0))
     return {
       ...summary,
-      reviewHint: needsReview
+      reviewHint: summary.verification && summary.verification.status !== 'pass'
+        ? '按题意验图尚未全部通过，请逐项核对 verification 的期望、实际值或未验证原因。'
+        : needsReview
         ? '自检发现接线/极性异常或布线拥堵：若非题设故意演示的故障，请再调用一次工具修正后再输出解答。'
         : '自检通过（电路拓扑与布线正常），请直接向学生输出中文解析正文，不要在正文中再输出 circuit 代码块。',
     }
   }
-  const results = workspace.graphs.map((g, i) => inspectSingleGraphForTool(g, i))
+  const results = workspace.graphs.map((g, i) => inspectSingleGraphForTool(g, i, casesByGraph?.get(i)))
   const anyCrowded = results.some((r) => r.summary.layoutQuality.crowded)
   return {
     graphCount: workspace.graphs.length,
     activeIndex: workspace.active,
     graphs: results.map((r) => r.summary),
-    reviewHint: anyCrowded
+    reviewHint: results.some(r => r.summary.verification && r.summary.verification.status !== 'pass')
+      ? '请逐图核对 verification 中失败或未验证的项目。'
+      : anyCrowded
       ? '部分电路图布局较拥挤，可用 edit_circuit 配合 graphIndex 调整元件位置后输出逐图解析。'
       : '多图已全部生成：请核对每幅图是否忠实还原了题设（包括错误选项中的故意故障），确认无误后逐图向学生输出分析正文。',
   }
@@ -1033,6 +1056,7 @@ export type ToolExecutionOutcome = {
   output: string
   isError: boolean
   isExplanationOnly?: boolean
+  readOnly?: boolean
 }
 
 export function executeCircuitTool(
@@ -1042,6 +1066,14 @@ export function executeCircuitTool(
   options?: { inquiryMode?: boolean; realLabMode?: boolean }
 ): ToolExecutionOutcome {
   try {
+    if (name === 'verify_circuit') {
+      const index = input.graphIndex === undefined ? workspace.active : input.graphIndex
+      if (typeof index !== 'number' || !Number.isInteger(index) || !workspace.graphs[index]) {
+        throw new Error('graphIndex 超出当前电路图数量范围')
+      }
+      const verification = verifyQuestion(workspace.graphs[index], input.cases)
+      return { workspace, output: JSON.stringify({ graphIndex: index, verification }), isError: false, readOnly: true }
+    }
     if (name === 'open_experiment') {
       let command: ExperimentCommand
       const circuit = input.circuit
@@ -1117,7 +1149,7 @@ export function executeCircuitTool(
       }
       return {
         workspace: next,
-        output: JSON.stringify(inspectWorkspaceForTool(next)),
+        output: JSON.stringify(inspectWorkspaceForTool(next, new Map([[next.active, input.cases]]))),
         isError: false,
       }
     }
@@ -1127,6 +1159,7 @@ export function executeCircuitTool(
         throw new Error('compose_circuits 需要 2 至 6 幅电路图（circuits）')
       }
       const graphs = input.circuits.map((spec) => buildGraphFromSpec(spec))
+      const cases = new Map(input.circuits.map((spec, i) => [i, spec.cases] as const))
       const next: Workspace = {
         active: 0,
         version: workspace.version + 1,
@@ -1134,7 +1167,7 @@ export function executeCircuitTool(
       }
       return {
         workspace: next,
-        output: JSON.stringify(inspectWorkspaceForTool(next)),
+        output: JSON.stringify(inspectWorkspaceForTool(next, cases)),
         isError: false,
       }
     }

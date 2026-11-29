@@ -33,8 +33,92 @@ const { applyToolWorkspace, completeCanvasReply, conversationText, getSessionCan
 resolver.deregister()
 delete globalThis.__API_ORIGIN__
 
+const dividerSpec = {
+  title: '负载跨 P、B',
+  components: [
+    { kind: 'cell', id: 'E', params: { voltage: 6 } },
+    { kind: 'rheostat', id: 'Rp', setting: 50, params: { maxResistance: 20 } },
+    { kind: 'resistor', id: 'RL', params: { resistance: 10 } },
+  ],
+  nets: [['E.a', 'Rp.fixedA'], ['E.b', 'Rp.fixedB', 'RL.b'], ['Rp.wiper', 'RL.a']],
+}
+
+test('terminal groups draw the loaded three-terminal divider through the chat tool', () => {
+  const drawn = executeCircuitTool('compose_circuit', dividerSpec, emptyWorkspace())
+  assert.equal(drawn.isError, false, drawn.output)
+  const graph = drawn.workspace.graphs[0]
+  assert.equal(inspectCircuit(graph).metrics.get('RL').voltage, 2)
+  assert.equal(JSON.parse(drawn.output).layoutQuality.crowded, false)
+  for (const invalid of ['Rp.missing', 'Rp.a']) {
+    const bad = executeCircuitTool('compose_circuit', {
+      ...dividerSpec, nets: [...dividerSpec.nets, [invalid, 'RL.a']],
+    }, drawn.workspace)
+    assert.equal(bad.isError, true)
+    assert.equal(bad.workspace, drawn.workspace)
+    assert.ok(bad.output.includes(invalid), bad.output)
+  }
+})
+
 test('thinking mode defaults to enabled when localStorage has not disabled it', () => {
   assert.equal(useSettings.getState().thinking, true)
+})
+
+test('question checks apply independent slider states and distinguish failure from unavailable readings', () => {
+  const cases = [
+    { label: '中点带载', checks: [
+      { pins: ['RL.a', 'Rp.wiper'], connected: true },
+      { pins: ['RL.a', 'Rp.fixedB'], connected: false },
+      { id: 'RL', quantity: 'voltage', expected: 2, tolerance: 0.001 },
+    ] },
+    { label: '滑片调至 B', states: [{ id: 'Rp', setting: 100 }], checks: [
+      { id: 'RL', quantity: 'voltage', expected: 0, tolerance: 0.001 },
+    ] },
+    { label: '错误的空载预测', checks: [{ id: 'RL', quantity: 'voltage', expected: 3 }] },
+  ]
+  const draw = executeCircuitTool('compose_circuit', { ...dividerSpec, cases }, emptyWorkspace())
+  assert.equal(draw.isError, false, draw.output)
+  const report = JSON.parse(draw.output).verification
+  assert.deepEqual(report.cases.map(row => row.status), ['pass', 'pass', 'fail'])
+  assert.equal(report.cases[2].checks[0].actual, 2)
+  const check = executeCircuitTool('verify_circuit', { cases }, draw.workspace)
+  assert.equal(check.workspace, draw.workspace)
+  assert.equal(check.workspace.graphs[0].parts.find(p => p.id === 'Rp').setting, 50)
+  assert.deepEqual(JSON.parse(check.output).verification, report)
+  const schematic = executeCircuitTool('compose_circuit', {
+    title: '变压器', components: [{ id: 'T', kind: 'transformer' }, { id: 'E', kind: 'ac' }],
+    nets: [['E.a', 'T.primary1'], ['E.b', 'T.primary2']],
+    cases: [{ label: '示意', checks: [{ id: 'T', quantity: 'voltage', expected: 0 }] }],
+  }, emptyWorkspace())
+  assert.equal(JSON.parse(schematic.output).verification.status, 'unverified')
+})
+
+test('a wiper role matches either upper binding post but physical post checks stay exact', () => {
+  const outcome = executeCircuitTool('compose_circuit', {
+    ...dividerSpec, nets: [...dividerSpec.nets.slice(0, 2), ['Rp.d', 'RL.a']],
+    cases: [{ label: '滑片接在 D 柱', checks: [
+      { pins: ['RL.a', 'Rp.wiper'], connected: true },
+      { pins: ['RL.a', 'Rp.c'], connected: false },
+    ] }],
+  }, emptyWorkspace())
+  assert.equal(JSON.parse(outcome.output).verification.status, 'pass')
+  for (const bad of [
+    { ...dividerSpec, components: [{ id: 'R', kind: ['resistor'] }] },
+    { ...dividerSpec, cases: [{ label: '混用断言', checks: [{ pins: ['E.a', 'RL.a'], connected: true, expected: 99 }] }] },
+  ]) assert.equal(executeCircuitTool('compose_circuit', bad, emptyWorkspace()).isError, true)
+})
+
+test('multi-graph volt-amp checks tolerate solver precision and report an out-of-range instrument', () => {
+  const spec = { title: '理想电流表', branches: [[{ kind: 'ammeter', id: 'A' }, { kind: 'resistor', id: 'R', params: { resistance: 10 } }]],
+    trunk: [{ kind: 'cell', id: 'E', params: { voltage: 6 } }], voltmeters: [{ id: 'V', across: 'R' }],
+    cases: [{ label: '测电阻', checks: [{ id: 'A', quantity: 'current', expected: 0.6 },
+      { id: 'V', ammeter: 'A', quantity: 'meterResistance', expected: 10 }] }],
+  }
+  const outcome = executeCircuitTool('compose_circuits', { circuits: [
+    spec, { ...spec, voltmeters: [{ id: 'V', across: 'R', params: { range: '3' } }] },
+  ] }, emptyWorkspace())
+  const graphs = JSON.parse(outcome.output).graphs
+  assert.deepEqual(graphs.map(g => g.verification.status), ['pass', 'unverified'])
+  assert.match(graphs[1].verification.cases[0].checks[1].reason, /超量程/)
 })
 
 test('SSE parser preserves client tool_use blocks, input_json_delta and tool_use stop reason', () => {

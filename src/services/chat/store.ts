@@ -1345,12 +1345,12 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               (prepared.question.files.length > 0
                 ? realLabMeta
                   ? '\n\n本轮附件为学生真实实验桌的实拍照片，请忠实按照片中的实际接线（含错接、反接或短路）调用 compose_circuit 或 edit_circuit 还原数字孪生电路，并调用 register_real_lab_twin 登记识别摘要与存疑接线点，最后结合桌面实测现象给出排查建议。'
-                  : '\n\n请结合本轮附件中的题目作答。题意清楚时，同一轮先调用绘图工具画出与题图一致的电路图并核对自检结果，再给出对这道题的文字分析；如果题目包含多个电路图（如选择题 A/B/C/D 或判断题 4 幅图），请调用 compose_circuits 将题目中的全部电路图一次性画出（需要分析电流流向时将对应开关设为闭合），再逐图进行电路分析；缺少决定接法的条件时，请说明要补充哪处。'
+                  : '\n\n请结合本轮附件中的题目作答。题意清楚时，同一轮先调用绘图工具画出与题图一致的电路图，保留开关与滑片初态。将读数或电流分析所需的操作写入 cases，在副本上按题意检验。多个独立电路用 compose_circuits 按题目顺序绘制并逐图分析。缺少决定接法的条件时，请说明具体疑点。'
                 : '') +
               '\n\n画布协议 editable-v1。' +
               (graph.parts.length === 0
-                ? '（当前为空白画布：需要单图请用 open_experiment、compose_circuit 或 edit_circuit；一题含多幅电路图请用 compose_circuits 一次性绘制全部电路。）'
-                : '（若需修改当前电路或聚焦故障，可直接调用 edit_circuit、compose_circuit、compose_circuits 或 explain_fault 工具。）') +
+                ? '（当前为空白画布。单图选 open_experiment 或 compose_circuit，多端图用 components 和 nets。同题多图用 compose_circuits。）'
+                : '（修改现图用 edit_circuit，只读验图用 verify_circuit，解释已标记的故障用 explain_fault。）') +
               '以下是当前选中电路的数据快照：\n' +
               snapshot,
           },
@@ -1546,7 +1546,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               inquiryMode,
               realLabMode,
             })
-            if (!outcome.isError) {
+            if (!outcome.isError && !outcome.readOnly) {
               workingWorkspace = outcome.workspace
               usedCircuitTool = true
               explanationOnly = Boolean(outcome.isExplanationOnly)
