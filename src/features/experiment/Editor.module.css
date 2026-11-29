@@ -73,6 +73,17 @@
   opacity: 0;
   pointer-events: none;
 }
+[data-mobile='true'] {
+  .palette {
+    position: static;
+  }
+  .paletteToggle {
+    height: 40px;
+  }
+  .tray {
+    inset-inline: 8px auto;
+  }
+}
 .tray summary {
   font-size: 13px;
   cursor: pointer;

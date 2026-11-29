@@ -220,7 +220,7 @@
   max-height: 336px;
 }
 
-@media not all and (min-width: 768px) {
+[data-mobile='true'] {
   .wrapper {
     flex-shrink: 0;
     max-height: calc(var(--app-viewport-height, 100dvh) - 120px);

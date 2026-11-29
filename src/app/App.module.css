@@ -19,12 +19,12 @@
   align-items: center;
   gap: 6px;
   flex: 0 0 auto;
-  margin-inline-start: auto;
 }
 .modeSwitch {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  margin-inline-start: auto;
   height: 34px;
   box-sizing: border-box;
   padding: 2px;
@@ -145,10 +145,20 @@ body[data-ds-dark-theme] .realLabIcon {
   font-size: 14px;
   color: var(--dsw-alias-label-secondary);
 }
-@media (max-width: 440px) {
+.frame[data-mobile='true'] {
   .modeRail {
     gap: 4px;
   }
+  .modeSwitch,
+  .realLabButton,
+  .guideButton {
+    height: 40px;
+  }
+  .guideButton {
+    width: 40px;
+  }
+}
+@media (max-width: 440px) {
   .modeOption {
     padding: 0 7px;
   }
@@ -156,14 +166,17 @@ body[data-ds-dark-theme] .realLabIcon {
     display: none;
   }
   .realLabButton {
-    width: 34px;
+    width: 40px;
     padding: 0;
   }
 }
-.loadingView > .modeRail {
+.loadingTools {
   position: absolute;
   inset: 8px 12px auto auto;
   z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .content {
@@ -204,17 +217,24 @@ body[data-ds-dark-theme] .realLabIcon {
   text-align: center;
 }
 
-@media not all and (min-width: 768px) {
-  .frame {
-    position: fixed;
-    top: var(--app-viewport-top, 0px);
-    bottom: auto;
-    height: var(--app-viewport-height, 100dvh);
-  }
+.frame[data-mobile='true'] {
+  position: fixed;
+  top: var(--app-viewport-top, 0px);
+  bottom: auto;
+  height: var(--app-viewport-height, 100dvh);
 
-  @supports not (height: 100dvh) {
-    .frame {
-      --app-viewport-height: 100vh;
-    }
+  .loadingTools {
+    position: relative;
+    inset: auto;
+    flex-wrap: wrap;
+    padding: 0 8px 6px;
+  }
+  .loadingTools .modeSwitch {
+    margin-inline-start: 0;
+  }
+}
+@supports not (height: 100dvh) {
+  .frame[data-mobile='true'] {
+    --app-viewport-height: 100vh;
   }
 }

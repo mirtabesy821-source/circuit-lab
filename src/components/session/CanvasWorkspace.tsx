@@ -17,6 +17,7 @@ export const CanvasWorkspace = ({
   streaming,
   building,
   siderCollapsed,
+  modes,
   tools,
   onOpenRealLab,
   chatOpenSignal,
@@ -26,6 +27,7 @@ export const CanvasWorkspace = ({
   streaming: boolean
   building: boolean
   siderCollapsed: boolean
+  modes: ReactNode
   tools: ReactNode
   onOpenRealLab?: () => void
   chatOpenSignal?: number
@@ -46,7 +48,7 @@ export const CanvasWorkspace = ({
     return () => observer.disconnect()
   }, [])
   const [showChat, setShowChat] = useState<boolean>()
-  const chatOpen = showChat ?? !compact
+  const chatOpen = showChat ?? (isMobile ? !building : !compact)
   const chatId = useId()
   const chatRef = useRef<HTMLElement>(null)
   const toggleRef = useRef<HTMLButtonElement>(null)
@@ -67,13 +69,20 @@ export const CanvasWorkspace = ({
       : session?.title || singleGraph?.title) || t('untitledCanvas')
   const retryId = canvas?.retryId
   return (
-    <div ref={frame} className={styles.container} data-chat={chatOpen} data-compact={compact}>
-      <header className={styles.canvasBar} data-collapsed={siderCollapsed} data-mobile={isMobile}>
+    <div
+      ref={frame}
+      className={styles.container}
+      data-chat={chatOpen}
+      data-compact={compact}
+      data-mobile={isMobile}
+    >
+      <header className={styles.canvasBar} data-collapsed={siderCollapsed}>
         {isMobile ? (
           <MobileHeader title={title} showNewChat={false} />
         ) : (
           <span>{title}</span>
         )}
+        {modes}
         {tools}
         <button
           type="button"

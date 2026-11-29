@@ -83,51 +83,53 @@ export const App = () => {
 
   const activeMode: 'build' | 'ai' | 'inquiry' = inquiryMode ? 'inquiry' : mode
 
+  const workspaceModes = (
+    <div className={styles.modeSwitch} role="group" aria-label={t('workspaceMode')}>
+      <button
+        type="button"
+        className={styles.modeOption}
+        aria-pressed={activeMode === 'build'}
+        title={t('buildModeHint')}
+        onClick={() => {
+          setMode('build')
+          if (inquiryMode) {
+            setInquiryMode(false)
+          }
+        }}
+      >
+        {t('buildModeShort')}
+      </button>
+      <button
+        type="button"
+        className={styles.modeOption}
+        aria-pressed={activeMode === 'ai'}
+        title={t('aiModeHint')}
+        onClick={() => {
+          setMode('ai')
+          if (inquiryMode) {
+            setInquiryMode(false)
+          }
+        }}
+      >
+        {t('aiModeShort')}
+      </button>
+      <button
+        type="button"
+        className={styles.modeOption}
+        data-tone="inquiry"
+        aria-pressed={activeMode === 'inquiry'}
+        title={t('inquiryModeHint')}
+        onClick={() => {
+          setMode('ai')
+          setInquiryMode(true)
+        }}
+      >
+        {t('inquiryModeShort')}
+      </button>
+    </div>
+  )
   const workspaceTools = (
-    <aside className={styles.modeRail} aria-label={t('workspaceMode')}>
-      <div className={styles.modeSwitch} role="group" aria-label={t('workspaceMode')}>
-        <button
-          type="button"
-          className={styles.modeOption}
-          aria-pressed={activeMode === 'build'}
-          title={t('buildModeHint')}
-          onClick={() => {
-            setMode('build')
-            if (inquiryMode) {
-              setInquiryMode(false)
-            }
-          }}
-        >
-          {t('buildModeShort')}
-        </button>
-        <button
-          type="button"
-          className={styles.modeOption}
-          aria-pressed={activeMode === 'ai'}
-          title={t('aiModeHint')}
-          onClick={() => {
-            setMode('ai')
-            if (inquiryMode) {
-              setInquiryMode(false)
-            }
-          }}
-        >
-          {t('aiModeShort')}
-        </button>
-        <button
-          type="button"
-          className={styles.modeOption}
-          data-tone="inquiry"
-          aria-pressed={activeMode === 'inquiry'}
-          title={t('inquiryModeHint')}
-          onClick={() => {
-            setMode('ai')
-            setInquiryMode(true)
-          }}
-        >
-          {t('inquiryModeShort')}
-        </button>
-      </div>
+    <div className={styles.modeRail}>
       <PartPalette
         sessionId={activeId}
         workspace={canvas?.drawing?.workspace}
@@ -136,6 +138,7 @@ export const App = () => {
       <button
         type="button"
         className={styles.realLabButton}
+        aria-label={t('realLabCapture')}
         title={t('realLabCaptureHint')}
         disabled={!ready || importingHistory}
         onClick={() => setRealLabOpen(true)}
@@ -159,7 +162,7 @@ export const App = () => {
         <span>{t('realLabCapture')}</span>
       </button>
       <OperationGuide />
-    </aside>
+    </div>
   )
 
   return (
@@ -167,6 +170,7 @@ export const App = () => {
       <div
         ref={frameRef}
         className={styles.frame}
+        data-mobile={isMobile}
         data-inquiry={inquiryMode || undefined}
         {...(accountOpen ? { inert: '' } : {})}
       >
@@ -191,7 +195,10 @@ export const App = () => {
             {!ready || (activeId !== null && !session) ? (
               <div className={styles.loadingView}>
                 {isMobile ? <MobileHeader /> : null}
-                {workspaceTools}
+                <div className={styles.loadingTools}>
+                  {workspaceModes}
+                  {workspaceTools}
+                </div>
                 <div className={styles.loadingState} role="status" aria-live="polite">
                   <span>
                     {(!ready ? initError : sessionLoadError)
@@ -222,6 +229,7 @@ export const App = () => {
                 building={mode === 'build'}
                 streaming={streaming}
                 siderCollapsed={siderCollapsed}
+                modes={workspaceModes}
                 tools={workspaceTools}
                 onOpenRealLab={() => setRealLabOpen(true)}
                 chatOpenSignal={chatOpenSignal}

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 
-/** 窄于 768px 按移动端布局 */
-const query = window.matchMedia('not all and (min-width: 768px)')
+/** 窄屏和横置手机使用移动端布局。 */
+const query = window.matchMedia('(max-width: 767px), (max-height: 480px) and (pointer: coarse)')
 
 const subscribe = (onChange: () => void) => {
   query.addEventListener('change', onChange)
