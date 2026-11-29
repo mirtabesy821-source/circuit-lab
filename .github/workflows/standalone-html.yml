@@ -112,11 +112,18 @@ jobs:
         run: |
           set -euo pipefail
           : "${HSK_FILE_HOSTING_API_KEY:?Configure HSK_FILE_HOSTING_API_KEY in Actions secrets}"
-          cd "$RUNNER_TEMP/circuit-release"
+          cd dist
+          archive="$RUNNER_TEMP/circuit-hsk.zip"
+          zip -q -r "$archive" index.html LICENSE static
+          reviewed_files=$(find index.html LICENSE static -type f \( -name 'index.html' -o -name 'LICENSE' -o -name '*.js' -o -name '*.css' \) | sort | paste -sd ,)
+          context=$(jq -cn --arg files "$reviewed_files" '{
+            task_goal: "share_file", reviewed_files: $files,
+            sensitivity_signals: "none", content_sensitivity: "non_sensitive"
+          }')
           printf '%s\n' "$HSK_FILE_HOSTING_API_KEY" | \
-            "$RUNNER_TEMP/circuit-deploy-tools/node_modules/.bin/hsk-cli" file-hosting update index.html \
+            "$RUNNER_TEMP/circuit-deploy-tools/node_modules/.bin/hsk-cli" file-hosting update "$archive" \
               --resource-id 1795918274785437671 --yes --api-key-stdin --format json \
-              --context 'task_goal=share_file,reviewed_files=index.html,sensitivity_signals=none,content_sensitivity=non_sensitive' | \
+              --context "$context" | \
             jq -e '.success == true and .mode == "update" and
               .resourceId == "1795918274785437671" and .publicUrl == "https://5km5k6.gicp.fun"' >/dev/null
       - name: Update the existing Vercel production site
@@ -134,21 +141,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          expected="$RUNNER_TEMP/circuit-release/index.html"
-          served="$RUNNER_TEMP/circuit-mirror.html"
-          failed=0
-          for site in 'https://5km5k6.gicp.fun/' 'https://circuit-lab-seven.vercel.app/'; do
-            for attempt in 1 2 3 4 5 6; do
-              if curl --fail --silent --show-error --max-time 15 -o "$served" "$site" && cmp -s "$expected" "$served"; then
-                echo "Verified $site"
-                break
+          verify_file() {
+            local url="$1" expected="$2" served="$RUNNER_TEMP/circuit-response" attempt
+            for attempt in {1..6}; do
+              if curl --compressed --fail --silent --show-error --max-time 15 -o "$served" "$url" && cmp -s "$expected" "$served"; then
+                echo "Verified $url"
+                return 0
               fi
-              if [[ "$attempt" == 6 ]]; then
-                echo "::error::$site did not serve the released HTML"
-                failed=1
-              else
-                sleep 5
-              fi
+              [[ "$attempt" == 6 ]] || sleep 5
             done
+            echo "::error::$url did not serve $expected"
+            return 1
+          }
+          failed=0
+          hsk_url='https://5km5k6.gicp.fun/'
+          verify_file "$hsk_url" dist/index.html || failed=1
+          for asset in dist/static/js/*.js dist/static/css/*.css; do
+            verify_file "${hsk_url}${asset#dist/}" "$asset" || failed=1
           done
+          verify_file 'https://circuit-lab-seven.vercel.app/' "$RUNNER_TEMP/circuit-release/index.html" || failed=1
           exit "$failed"
