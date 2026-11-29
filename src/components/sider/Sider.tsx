@@ -22,7 +22,21 @@ import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
 import { SessionItem } from './SessionItem.js'
 import styles from './Sider.module.css'
 
-/** 展开的侧边栏：名称与收起按钮、开启新对话、按时间分组的会话列表、底部设置；移动端放在抽屉里，收起按钮关闭抽屉 */
+const GROUPING_STORAGE_KEY = 'circuit-lab-history-grouping'
+
+const readInitialGrouping = (): HistoryGrouping => {
+  try {
+    const saved = localStorage.getItem(GROUPING_STORAGE_KEY)
+    if (saved === 'time' || saved === 'topic' || saved === 'type') {
+      return saved
+    }
+  } catch {
+    // 忽略本地存储读取异常
+  }
+  return 'time'
+}
+
+/** 展开的侧边栏：名称与收起按钮、开启新对话、按时间/知识点/类型分组的会话列表、底部设置；移动端放在抽屉里，收起按钮关闭抽屉 */
 export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const t = useTranslate()
   const email = useAccount((state) => state.session?.email)
@@ -30,8 +44,23 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const activeId = useChatStore((state) => state.activeId)
   const [now, setNow] = useState(Date.now)
   const [query, setQuery] = useState('')
-  const [grouping, setGrouping] = useState<HistoryGrouping>('time')
+  const [grouping, setGrouping] = useState<HistoryGrouping>(readInitialGrouping)
   const [collapsed, setCollapsed] = useState(new Set<string>())
+  const selectGrouping = (next: HistoryGrouping) => {
+    setGrouping(next)
+    setCollapsed(new Set())
+    try {
+      localStorage.setItem(GROUPING_STORAGE_KEY, next)
+    } catch {
+      // 忽略本地存储写入异常
+    }
+  }
+  const basisText =
+    grouping === 'time'
+      ? t('historyBasisTime')
+      : grouping === 'topic'
+        ? t('historyBasisTopic')
+        : t('historyBasisType')
   const groups = useMemo(() => {
     const term = query.trim().toLocaleLowerCase()
     const matches = sessions.filter((session) =>
@@ -97,16 +126,27 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
       <div className={styles.historyTools}>
         <div className={styles.historyHeading}>
           <h2>{t('workspaceHistory')}</h2>
-          <select
-            aria-label={t('historyGroup')}
-            value={grouping}
-            onChange={(e) => setGrouping(e.target.value as HistoryGrouping)}
-          >
-            <option value="time">{t('byTime')}</option>
-            <option value="type">{t('byType')}</option>
-            <option value="topic">{t('byTopic')}</option>
-          </select>
         </div>
+        <div className={styles.groupTabs} role="group" aria-label={t('historyGroup')}>
+          {(
+            [
+              ['time', 'byTime'],
+              ['topic', 'byTopic'],
+              ['type', 'byType'],
+            ] as const
+          ).map(([mode, labelKey]) => (
+            <button
+              key={mode}
+              type="button"
+              className={styles.groupTab}
+              aria-pressed={grouping === mode}
+              onClick={() => selectGrouping(mode)}
+            >
+              {t(labelKey)}
+            </button>
+          ))}
+        </div>
+        <p className={styles.groupBasis}>{basisText}</p>
         <label className={styles.historySearch}>
           <IconSearchOutline16 />
           <input
@@ -133,6 +173,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
               <button
                 type="button"
                 className={styles.sectionHeader}
+                data-tone={group.tone}
                 aria-expanded={!collapsed.has(group.key)}
                 onClick={() =>
                   setCollapsed((current) => {
@@ -146,8 +187,16 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
                   })
                 }
               >
-                {group.label}
-                <span aria-hidden="true">{collapsed.has(group.key) ? '▸' : '▾'}</span>
+                <span className={styles.groupLabel}>
+                  <span className={styles.groupDot} data-tone={group.tone} aria-hidden="true" />
+                  <span className={styles.groupTitle}>{group.label}</span>
+                </span>
+                <span className={styles.groupMeta}>
+                  <span className={styles.groupCount}>{group.sessions.length}</span>
+                  <span className={styles.groupChevron} aria-hidden="true">
+                    {collapsed.has(group.key) ? '▸' : '▾'}
+                  </span>
+                </span>
               </button>
               {!collapsed.has(group.key) &&
                 group.sessions.map((session) => (

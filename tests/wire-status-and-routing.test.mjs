@@ -14,7 +14,7 @@ const resolver = registerHooks({
     return next(id, ctx)
   },
 })
-const { applyEdits, emptyGraph, newPiece, pairKey } =
+const { applyEdits, emptyGraph, newPiece, pairKey, templateWorkspace } =
   await import('../src/features/experiment/editorGraph.ts')
 const { inspectCircuit } = await import('../src/features/experiment/inspectCircuit.ts')
 const { routeCircuit } = await import('../src/features/experiment/wireRoute.ts')
@@ -173,4 +173,56 @@ test('describeWireStatus distinguishes live, blocked, idle, short, bypass and ch
   const shortStatus = describeWireStatus(['E.a', 'E.b'], shorted, shortInspect)
   assert.equal(shortStatus.category, 'short')
   assert.equal(shortStatus.colorName, '红色')
+})
+
+test('describeWireStatus maps junction rail wires to schematic terminal labels without exposing Jright/Jleft IDs', () => {
+  const parallel = applyEdits(
+    templateWorkspace({
+      action: 'open_experiment',
+      circuit: 'two_lamps_parallel',
+      switchPosition: 'main',
+    }).graphs[0],
+    [{ op: 'set', id: 'S', closed: true }]
+  )
+  const insp = inspectCircuit(parallel)
+  const railStatus = describeWireStatus(['Jright0.a', 'Jright1.a'], parallel, insp)
+  assert.doesNotMatch(railStatus.endpointsText, /Jright|接线点/)
+  assert.match(railStatus.endpointsText, /E−/)
+  assert.match(railStatus.endpointsText, /L1右/)
+  if (railStatus.directionText) {
+    assert.doesNotMatch(railStatus.directionText, /Jright|接线点/)
+  }
+})
+
+test('disconnect and remove auto-prune orphaned junctions while newly added standalone junctions stay', () => {
+  const parallel = templateWorkspace({
+    action: 'open_experiment',
+    circuit: 'two_lamps_parallel',
+    switchPosition: 'main',
+  }).graphs[0]
+
+  // Remove all wires connected to Jright2 (last row) -> Jright2 must auto-disappear.
+  const wiresAtJright2 = parallel.wires.filter((w) => w.includes('Jright2.a'))
+  assert.ok(wiresAtJright2.length > 0)
+  const afterDisconnect = applyEdits(
+    parallel,
+    wiresAtJright2.map(([from, to]) => ({ op: 'disconnect', from, to }))
+  )
+  assert.equal(afterDisconnect.parts.some((p) => p.id === 'Jright2'), false)
+  assert.equal(afterDisconnect.changes?.removedParts.includes('Jright2'), false)
+
+  // Removing a load attached to a 2-wire junction then disconnecting the remaining wire removes the junction too.
+  const afterRemoveL2 = applyEdits(parallel, [{ op: 'remove', id: 'L2' }])
+  const remainingAtJleft2 = afterRemoveL2.wires.filter((w) => w.includes('Jleft2.a'))
+  const afterClearJleft2 = applyEdits(
+    afterRemoveL2,
+    remainingAtJleft2.map(([from, to]) => ({ op: 'disconnect', from, to }))
+  )
+  assert.equal(afterClearJleft2.parts.some((p) => p.id === 'Jleft2'), false)
+
+  // Manually adding a standalone junction keeps it on the canvas until wired.
+  const withNewJunction = applyEdits(afterDisconnect, [
+    { op: 'add', kind: 'junction', id: 'J99', x: 200, y: 150 },
+  ])
+  assert.equal(withNewJunction.parts.some((p) => p.id === 'J99'), true)
 })

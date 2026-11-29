@@ -56,7 +56,43 @@ function connectedPinGroups(graph, base) {
   return groups.sort()
 }
 
-function assertVariantsValid(graph, minCount) {
+const FORBIDDEN_VARIANT_IDS = new Set(['vertical_flip', 'zigzag_loop', 'side_wrap_branch'])
+
+function assertNoHairpinsOrExtremeDetours(points, variantId) {
+  const segments = points.slice(1).map((b, i) => ({ a: points[i], b }))
+  assert.ok(segments.length <= 4, `variant ${variantId} has ${segments.length} segments (> 4)`)
+  for (let i = 0; i <= segments.length - 3; i++) {
+    const s0 = segments[i]
+    const s1 = segments[i + 1]
+    const s2 = segments[i + 2]
+    const dx0 = s0.b.x - s0.a.x
+    const dy0 = s0.b.y - s0.a.y
+    const dx2 = s2.b.x - s2.a.x
+    const dy2 = s2.b.y - s2.a.y
+    const len1 = Math.abs(s1.b.x - s1.a.x) + Math.abs(s1.b.y - s1.a.y)
+    const isHairpin =
+      ((dx0 !== 0 && dx2 !== 0 && dx0 * dx2 < 0) || (dy0 !== 0 && dy2 !== 0 && dy0 * dy2 < 0)) &&
+      len1 <= 36
+    assert.equal(isHairpin, false, `variant ${variantId} has a hairpin U-turn`)
+  }
+  if (points.length >= 2) {
+    const first = points[0]
+    const last = points[points.length - 1]
+    const direct = Math.abs(last.x - first.x) + Math.abs(last.y - first.y)
+    const totalLen = segments.reduce(
+      (sum, s) => sum + Math.abs(s.b.x - s.a.x) + Math.abs(s.b.y - s.a.y),
+      0
+    )
+    if (direct >= 40) {
+      assert.ok(
+        totalLen <= direct * 2.5 + 110,
+        `variant ${variantId} has an excessive detour (${totalLen} vs direct ${direct})`
+      )
+    }
+  }
+}
+
+function assertVariantsValid(graph, minCount, maxCount = 4) {
   const closedGraph = {
     ...graph,
     parts: graph.parts.map((p) => (p.kind === 'switch' ? { ...p, closed: true } : p)),
@@ -66,9 +102,18 @@ function assertVariantsValid(graph, minCount) {
     variants.length >= minCount,
     `expected >= ${minCount} variants for ${closedGraph.title}, got ${variants.length}`
   )
+  assert.ok(
+    variants.length <= maxCount,
+    `expected <= ${maxCount} variants for ${closedGraph.title}, got ${variants.length}`
+  )
   const baseGroups = connectedPinGroups(closedGraph, closedGraph)
   const baseInspect = inspectCircuit(closedGraph)
   for (const v of variants) {
+    assert.equal(
+      FORBIDDEN_VARIANT_IDS.has(v.id),
+      false,
+      `variant ${v.id} should not be generated`
+    )
     assert.deepEqual(
       connectedPinGroups(v.graph, closedGraph),
       baseGroups,
@@ -98,6 +143,9 @@ function assertVariantsValid(graph, minCount) {
     assert.equal(routed.crowded, false, `variant ${v.id} is crowded`)
     for (const r of routed.routes) {
       assert.equal(r.full, r.visible, `variant ${v.id} has a wire crossing`)
+      if (v.id !== 'standard') {
+        assertNoHairpinsOrExtremeDetours(r.points, v.id)
+      }
     }
   }
   return variants
@@ -166,4 +214,28 @@ test('shunt voltmeter and rheostat circuits also produce crossing-free equivalen
     { op: 'connect', from: 'Rp1.d', to: 'L2.a' },
   ])
   assertVariantsValid(withRheostat, 2)
+})
+
+test('edited appliance + lamp + switch parallel circuit yields curated clean variants with zero hairpins', () => {
+  const mixedAppliance = applyEdits(emptyGraph(), [
+    { op: 'add', id: 'D1', kind: 'microwave', x: 180, y: 85 },
+    { op: 'add', id: 'E', kind: 'cell', x: 230, y: 183 },
+    { op: 'add', id: 'L1', kind: 'lamp', x: 140, y: 281 },
+    { op: 'add', id: 'S', kind: 'switch', x: 320, y: 281 },
+    { op: 'add', id: 'Jleft0', kind: 'junction', x: 30, y: 85 },
+    { op: 'add', id: 'Jright0', kind: 'junction', x: 430, y: 85 },
+    { op: 'add', id: 'Jleft1', kind: 'junction', x: 30, y: 281 },
+    { op: 'add', id: 'Jright1', kind: 'junction', x: 430, y: 281 },
+    { op: 'connect', from: 'Jleft0.a', to: 'D1.a' },
+    { op: 'connect', from: 'D1.b', to: 'Jright0.a' },
+    { op: 'connect', from: 'Jleft0.a', to: 'E.a' },
+    { op: 'connect', from: 'E.b', to: 'Jright0.a' },
+    { op: 'connect', from: 'Jleft0.a', to: 'Jleft1.a' },
+    { op: 'connect', from: 'Jright0.a', to: 'Jright1.a' },
+    { op: 'connect', from: 'Jleft1.a', to: 'L1.a' },
+    { op: 'connect', from: 'L1.b', to: 'S.a' },
+    { op: 'connect', from: 'S.b', to: 'Jright1.a' },
+  ])
+  const variants = assertVariantsValid(mixedAppliance, 3, 4)
+  assert.ok(variants.every((v) => !FORBIDDEN_VARIANT_IDS.has(v.id)))
 })

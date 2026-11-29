@@ -274,7 +274,9 @@ export function markChanges(before: CircuitGraph, after: CircuitGraph): CircuitG
     })
     .map((p) => p.id)
   const wires = [...newWires].filter((key) => !oldWires.has(key))
-  const removedParts = before.parts.filter((p) => !currentIds.has(p.id)).map((p) => p.id)
+  const removedParts = before.parts
+    .filter((p) => !currentIds.has(p.id) && p.kind !== 'junction')
+    .map((p) => p.id)
   const removedWires = before.wires.filter(([a, b]) => !newWires.has(pairKey(a, b)))
   const changed = parts.length || wires.length || removedParts.length || removedWires.length
   return { ...after, changes: changed ? { parts, wires, removedParts, removedWires } : undefined }
@@ -282,6 +284,12 @@ export function markChanges(before: CircuitGraph, after: CircuitGraph): CircuitG
 
 export function applyEdits(original: CircuitGraph, edits: Edit[]): CircuitGraph {
   let { parts, wires, checked } = original
+  const hasRemoval = edits.some((e) => e.op === 'disconnect' || e.op === 'remove')
+  const addedJunctions = new Set(
+    edits
+      .filter((e): e is Extract<Edit, { op: 'add' }> => e.op === 'add' && e.kind === 'junction')
+      .map((e) => e.id)
+  )
   for (const edit of edits) {
     switch (edit.op) {
       case 'add': {
@@ -434,6 +442,12 @@ export function applyEdits(original: CircuitGraph, edits: Edit[]): CircuitGraph 
       default:
         throw new Error('无法识别的画布操作')
     }
+  }
+  if (hasRemoval) {
+    const wiredPins = new Set(wires.flat())
+    parts = parts.filter(
+      (p) => p.kind !== 'junction' || wiredPins.has(p.id + '.a') || addedJunctions.has(p.id)
+    )
   }
   const onlyMoved = edits.every((e) => e.op === 'move')
   return markChanges(original, {

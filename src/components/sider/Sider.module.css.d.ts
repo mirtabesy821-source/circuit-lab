@@ -12,8 +12,17 @@ declare const styles: {
   readonly "brandMark": string;
   readonly "historyTools": string;
   readonly "historyHeading": string;
+  readonly "groupTabs": string;
+  readonly "groupTab": string;
+  readonly "groupBasis": string;
   readonly "historySearch": string;
   readonly "historyEmpty": string;
+  readonly "groupLabel": string;
+  readonly "groupTitle": string;
+  readonly "groupDot": string;
+  readonly "groupMeta": string;
+  readonly "groupCount": string;
+  readonly "groupChevron": string;
   readonly "account": string;
   readonly "accountName": string;
   readonly "avatar": string;

@@ -1,7 +1,7 @@
 import { isSupply, pairKey, type CircuitGraph, type Piece, type Wire } from './editorGraph.js'
 import type { inspectCircuit } from './inspectCircuit.js'
 import { formatCurrent, formatVoltage } from './partParams.js'
-import { formatPinFriendly } from './pinLabels.js'
+import { formatPinShort, resolveWireEndpointLabels } from './pinLabels.js'
 
 export type WireFlowCategory = 'live' | 'short' | 'bypass' | 'blocked' | 'idle' | 'schematic'
 
@@ -23,7 +23,8 @@ export type WireStatusInfo = {
 
 function blockedReason(
   inspection: ReturnType<typeof inspectCircuit>,
-  partMap: Map<string, Piece>
+  partMap: Map<string, Piece>,
+  graph: CircuitGraph
 ): { summary: string; suggestion?: string } {
   const reasons: string[] = []
   let suggestion: string | undefined
@@ -58,8 +59,9 @@ function blockedReason(
     } else if (part.kind === 'changeover') {
       reasons.push(`单刀双掷开关 ${part.id} 当前掷向未接通该支路`)
     } else if (part.kind === 'junction') {
-      reasons.push(`接线点 ${part.id} 处悬空未接后续导线`)
-      suggestion ??= `从接线点 ${part.id} 补接导线构成闭合回路。`
+      const label = formatPinShort(pin, graph.parts, graph.wires)
+      reasons.push(`${label} 处导线末端悬空未接后续导线`)
+      suggestion ??= `从 ${label} 补接导线构成闭合回路。`
     } else {
       reasons.push(`${part.id} 处端子未接通`)
     }
@@ -85,7 +87,8 @@ export function describeWireStatus(
   const [from, to] = wire
   const key = pairKey(from, to)
   const partMap = new Map(graph.parts.map((p) => [p.id, p]))
-  const endpointsText = `${formatPinFriendly(from, graph.parts)} ↔ ${formatPinFriendly(to, graph.parts)}`
+  const [fromLabel, toLabel] = resolveWireEndpointLabels(from, to, graph.parts, graph.wires)
+  const endpointsText = `${fromLabel} ↔ ${toLabel}`
   const changed = Boolean(graph.changes?.wires.includes(key))
 
   const liveDir = inspection.directions.get(key)
@@ -105,8 +108,7 @@ export function describeWireStatus(
     if (!dir) {
       return undefined
     }
-    const [src, dst] = dir === 1 ? [from, to] : [to, from]
-    return `${formatPinFriendly(src, graph.parts)} → ${formatPinFriendly(dst, graph.parts)}`
+    return dir === 1 ? `${fromLabel} → ${toLabel}` : `${toLabel} → ${fromLabel}`
   }
 
   const fromId = from.split('.')[0]
@@ -195,7 +197,7 @@ export function describeWireStatus(
   }
 
   if (blockedDir) {
-    const { summary, suggestion } = blockedReason(inspection, partMap)
+    const { summary, suggestion } = blockedReason(inspection, partMap, graph)
     return {
       key,
       from,
