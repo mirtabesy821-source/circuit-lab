@@ -102,7 +102,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/circuit-release"
           cp -- 循图问电.html "$RUNNER_TEMP/circuit-release/index.html"
           npm install --prefix "$RUNNER_TEMP/circuit-deploy-tools" --no-audit --no-fund \
-            @aweray/hsk-cli@0.11.1
+            @aweray/hsk-cli@0.11.1 vercel@68.0.0
           echo 'ready=true' >> "$GITHUB_OUTPUT"
       - name: Update the existing FlowerShell Drop site
         if: ${{ !cancelled() && steps.prepare_mirrors.outputs.ready == 'true' }}
@@ -127,59 +127,8 @@ jobs:
         run: |
           set -euo pipefail
           : "${VERCEL_TOKEN:?Configure VERCEL_DEPLOY_TOKEN in Actions secrets}"
-          node --input-type=module - "$RUNNER_TEMP/circuit-release/index.html" <<'JS'
-          import assert from 'node:assert/strict'
-          import { createHash } from 'node:crypto'
-          import { readFile } from 'node:fs/promises'
-          import { setTimeout } from 'node:timers/promises'
-
-          const team = 'team_1P3TgNsPwAC2WE6ehuziXNei'
-          const project = 'prj_b6YLOjmT86hCVxTcyrP0OAxEpOAx'
-          const html = await readFile(process.argv[2])
-          const sha = createHash('sha1').update(html).digest('hex')
-
-          // Project-scoped tokens cannot perform the CLI's account lookups.
-          async function vercel(path, options = {}) {
-            const response = await fetch(`https://api.vercel.com${path}?teamId=${team}`, {
-              ...options,
-              headers: { Authorization: `Bearer ${process.env.VERCEL_TOKEN}`, ...options.headers },
-              signal: AbortSignal.timeout(30_000),
-            })
-            if (!response.ok) {
-              const detail = (await response.json()).error
-              throw new Error(`Vercel ${options.method ?? 'GET'} ${path}: HTTP ${response.status} ${detail?.code ?? ''}`)
-            }
-            return response
-          }
-
-          await vercel('/v2/files', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/octet-stream', 'x-vercel-digest': sha },
-            body: html,
-          })
-          const response = await vercel('/v13/deployments', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              name: 'circuit-lab', project, target: 'production',
-              files: [{ file: 'index.html', sha, size: html.length }],
-              meta: { releaseCommit: process.env.GITHUB_SHA },
-            }),
-          })
-          let deployment = await response.json()
-          assert(deployment.id && deployment.target === 'production', 'Vercel did not create a production deployment')
-          const path = `/v13/deployments/${deployment.id}`
-          for (let attempt = 0; attempt < 36; attempt += 1) {
-            if (deployment.readyState === 'READY' && deployment.aliasAssigned) break
-            assert(!['ERROR', 'CANCELED'].includes(deployment.readyState) && !deployment.aliasError,
-              `Vercel deployment ${deployment.id} failed: ${deployment.errorCode ?? deployment.aliasError?.code ?? deployment.readyState}`)
-            await setTimeout(5_000)
-            deployment = await (await vercel(path)).json()
-          }
-          assert(deployment.readyState === 'READY' && deployment.aliasAssigned,
-            `Vercel deployment ${deployment.id} did not reach the production URL`)
-          console.log(`Vercel production deployment ${deployment.id} is ready`)
-          JS
+          "$RUNNER_TEMP/circuit-deploy-tools/node_modules/.bin/vercel" deploy "$RUNNER_TEMP/circuit-release" \
+            --prod --yes --scope mirtabesy821-4235s-projects --project prj_b6YLOjmT86hCVxTcyrP0OAxEpOAx
       - name: Verify both original public URLs
         if: ${{ !cancelled() && steps.prepare_mirrors.outputs.ready == 'true' }}
         shell: bash
