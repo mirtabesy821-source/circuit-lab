@@ -267,7 +267,7 @@ function Circuit({
     view === 'compare' ? BASE_STACKED_HEIGHT : BASE_SINGLE_HEIGHT,
     schematicContentHeight + 16
   )
-  const singleScale = Math.min(1.4, stageWidth / VIEW_WIDTH)
+  const singleScale = Math.min(1.4, stageWidth / naturalSheetWidth)
   const singleTargetWidth = Math.round(stageWidth / singleScale)
   const availableCompareHeight = Math.max(260, stageHeight - 116)
   const sideW = naturalSheetWidth * 2 + VIEW_GAP
@@ -279,8 +279,9 @@ function Circuit({
   const sideBySide =
     view === 'compare' && stageWidth >= 680 && sideScale >= stackScale * 0.92 && sideScale >= 0.56
   const stacked = view === 'compare' && !sideBySide
-  const scale =
-    view === 'compare' ? Math.max(0.55, sideBySide ? sideScale : stackScale) : singleScale
+  // Stacked drawings on a narrow canvas share the full width and scroll vertically together.
+  const compareScale = sideBySide ? sideScale : Math.min(singleScale, Math.max(0.55, stackScale))
+  const scale = view === 'compare' && stageWidth >= 680 ? compareScale : singleScale
   const sheetWidth =
     view === 'compare' ? naturalSheetWidth : Math.max(singleTargetWidth, naturalSheetWidth)
   const height = view === 'schematic' ? schematicHeight : physicalHeight
@@ -293,7 +294,7 @@ function Circuit({
   const surfaceWidth = Math.round(width * scale * zoom)
   const surfaceHeight = Math.round(sceneHeight * scale * zoom)
   const zoomed = zoom > 1
-  const fitsWidth = view !== 'compare' && zoom === 1 && width <= singleTargetWidth + 1
+  const fitsWidth = !sideBySide && zoom === 1 && Math.abs(surfaceWidth - stageWidth) <= 1
   const viewportMode = zoomed ? 'zoomed' : surfaceWidth > stageWidth + 1 ? 'scroll-x' : 'natural'
   const drawings = useMemo<{ name: Drawing; x: number; y: number }[]>(() => {
     if (view !== 'compare') {

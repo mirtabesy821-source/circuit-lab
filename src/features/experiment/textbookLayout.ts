@@ -109,10 +109,12 @@ function readRows(devices: Piece[], supply: Piece, netAt: Record<string, Net>) {
     }
     // Keep switches adjacent to the supply in its row, leaving the loads together.
     const first = path.findIndex((s) => s.part.kind !== 'switch')
-    const last = path.findLastIndex((s) => s.part.kind !== 'switch')
+    let last = path.findLastIndex((s) => s.part.kind !== 'switch')
     if (first < 0) {
       return
     }
+    const maxTopCount = Math.ceil((path.length + 1) / 2)
+    last = Math.min(last, first + maxTopCount - 1)
     return [
       path.slice(first, last + 1),
       [
@@ -239,8 +241,8 @@ export function layoutTextbookCircuit(graph: CircuitGraph): CircuitGraph {
   }
 
   const columns = Math.max(...rows.map((r) => r.length))
-  const spacing = 160
-  const railSpan = Math.max(RIGHT_RAIL - LEFT_RAIL, 200 + spacing * (columns - 1))
+  const spacing = columns >= 3 ? 126 : 160
+  const railSpan = Math.max(RIGHT_RAIL - LEFT_RAIL, 136 + spacing * (columns - 1))
   const moved: Record<string, Piece> = Object.create(null)
   const added: Piece[] = []
   const usedIds = new Set(graph.parts.map((p) => p.id))
@@ -271,7 +273,8 @@ export function layoutTextbookCircuit(graph: CircuitGraph): CircuitGraph {
     if (r === 0) {
       rowHeights.push(rowY(0) + (shuntedRows.has(0) ? 40 : 0))
     } else {
-      rowHeights.push(rowHeights[r - 1] + 98 + (shuntedRows.has(r) ? 75 : 0))
+      const gap = rows.length === 2 && columns >= 3 ? Math.min(260, columns * 54) : 98
+      rowHeights.push(rowHeights[r - 1] + gap + (shuntedRows.has(r) ? 75 : 0))
     }
   }
   function rail(net: Net, x: number) {

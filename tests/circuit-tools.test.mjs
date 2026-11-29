@@ -97,6 +97,30 @@ test('compose_circuit builds clean orthogonal parallel-current circuits for both
   }
 })
 
+test('lamp power measurement fits a compact loop with the voltmeter across the lamp', () => {
+  const graph = composeCircuit({
+    title: '测量小灯泡的电功率',
+    branches: [[{ kind: 'switch', id: 'S', closed: true }, { kind: 'rheostat', id: 'Rp' },
+      { kind: 'ammeter', id: 'A' }, { kind: 'lamp', id: 'L' }]],
+    trunk: [{ kind: 'cell', id: 'E' }],
+    voltmeters: [{ id: 'V', across: 'L' }],
+  })
+  const { S, E, V, L } = Object.fromEntries(graph.parts.map(p => [p.id, p]))
+  const width = Math.max(...graph.parts.map(p => p.x)) + 30
+  const height = Math.max(...graph.parts.map(p => p.y)) + 46
+  assert.ok(width / height < 1.6, `layout is ${width} by ${height}`)
+  assert.equal(S.y, E.y)
+  assert.equal(V.x, L.x)
+  assert.ok(V.y < L.y)
+  const inspection = inspectCircuit(graph)
+  assert.deepEqual(inspection.findings, [])
+  assert.equal(inspection.meters.get('A'), '正向偏转')
+  assert.equal(inspection.meters.get('V'), '有电压')
+  const drawing = routeCircuit(graph.parts, graph.wires, height, width)
+  assert.equal(drawing.crowded, false)
+  assert.ok(drawing.routes.every(route => route.visible === route.full))
+})
+
 test('compose_circuit supports rail ammeter, rheostat limiting and external/internal voltmeters without crossings', () => {
   for (const across of ['Rx', ['A', 'Rx'], 'Rp']) {
     const graph = composeCircuit({

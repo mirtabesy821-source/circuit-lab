@@ -599,6 +599,26 @@ export function composeCircuit(raw: unknown): CircuitGraph {
     }
   }
 
+  // In a single loop an end device can turn the corner onto the return leg.
+  // Keep every measured span together and preserve the terminal order around the loop.
+  let returnDevice: ComposeItem | undefined
+  const branch = effectiveBranches[0]
+  if (effectiveBranches.length === 1 && !railMeter && branch.length > trunk.length + 1) {
+    const movable = (item: ComposeItem) =>
+      item.kind !== 'rheostat' && !pendingShunts.some(v =>
+        typeof v.across === 'string' ? v.across === item.id : v.across.includes(item.id)
+      )
+    const first = branch[0], last = branch[branch.length - 1]
+    if (movable(first)) {
+      returnDevice = first
+      branch.shift()
+      trunk.unshift(returnDevice)
+    } else if (movable(last)) {
+      returnDevice = last
+      branch.pop()
+      trunk.push(returnDevice)
+    }
+  }
   const allRows = [...effectiveBranches, trunk]
   const usedSpans = new Set<string>()
   for (const v of pendingShunts) {
@@ -637,6 +657,8 @@ export function composeCircuit(raw: unknown): CircuitGraph {
     }
   }
 
+  const columns = Math.max(...allRows.map(row => row.length))
+  const rowGap = allRows.length === 2 && columns >= 3 ? columns * 54 : 98
   const rowHeights: number[] = []
   for (let r = 0; r < allRows.length; r++) {
     const hasV = shuntedRows.has(r)
@@ -645,16 +667,15 @@ export function composeCircuit(raw: unknown): CircuitGraph {
     if (r === 0) {
       rowHeights.push(85 + (vOnRp ? 68 : hasV ? 40 : hasRp ? 18 : 0))
     } else {
-      const baseGap = r === allRows.length - 1 && railMeter ? 146 : 98
+      const baseGap = r === allRows.length - 1 && railMeter ? Math.max(146, rowGap) : rowGap
       const extraGap = vOnRp ? 103 : hasV ? 75 : hasRp ? 30 : 0
       rowHeights.push(rowHeights[r - 1] + baseGap + extraGap)
     }
   }
 
-  const columns = Math.max(...allRows.map((r) => r.length))
-  const spacing = 160
+  const spacing = columns >= 3 ? 126 : 160
   const leftX = railMeter?.side === 'left' ? 48 : LEFT_RAIL
-  const railSpan = Math.max(RIGHT_RAIL - leftX, 200 + spacing * (columns - 1))
+  const railSpan = Math.max(RIGHT_RAIL - leftX, 136 + spacing * (columns - 1))
   const rightX = leftX + railSpan
 
   const parts: Piece[] = []
@@ -730,7 +751,7 @@ export function composeCircuit(raw: unknown): CircuitGraph {
     row.forEach((item, col) => {
       itemById.set(item.id, item)
       const x = Math.round(firstX + spacing * col)
-      let flipped = false
+      let flipped = item === returnDevice
       if (item.kind === 'cell' || item.kind === 'ac') {
         flipped = plusSide === 'right'
       } else if (POLAR_KINDS.has(item.kind)) {
