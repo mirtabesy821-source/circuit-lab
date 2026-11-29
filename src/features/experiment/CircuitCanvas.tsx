@@ -30,7 +30,7 @@ import { compactCircuitLayout, layoutTextbookCircuit } from './textbookLayout.js
 import { addToCanvas, paletteType, readDropped } from './PartPalette.js'
 import { generateSchematicVariants } from './schematicVariants.js'
 import { describeWireStatus } from './wireStatus.js'
-import { formatPinShort, pinBadge } from './pinLabels.js'
+import { formatPinShort, pinBadge, resolveWireEndpointLabels } from './pinLabels.js'
 import { buildDefaultInquiryPrompt, buildHintDraftText } from './inquiryMode.js'
 import { InquiryPanel } from './InquiryPanel.js'
 import { RealLabPanel } from './RealLabPanel.js'
@@ -39,6 +39,7 @@ import ui from './Editor.module.css'
 
 const viewNames = { physical: '实物图', schematic: '电路图', compare: '双图对照' } as const
 const viewModes = ['physical', 'schematic', 'compare'] as const
+const ZOOM_STEPS = [0.5, 0.75, 1, 1.5, 2, 2.5, 3] as const
 type ViewMode = (typeof viewModes)[number]
 type Drawing = Exclude<ViewMode, 'compare'>
 type Presentation = { view?: ViewMode; zoom: number; markerView: Drawing }
@@ -139,10 +140,14 @@ function Circuit({
     () => new Set(graph.changes?.removedWires.flat()),
     [graph.changes]
   )
+  const lookupWires = useMemo(
+    () => (graph.changes ? [...graph.wires, ...graph.changes.removedWires] : graph.wires),
+    [graph.wires, graph.changes]
+  )
   const removedItems = graph.changes && [
     ...graph.changes.removedParts,
     ...graph.changes.removedWires.map((wire) =>
-      wire.map((pin) => formatPinShort(pin, graph.parts)).join(' ↔ ')
+      resolveWireEndpointLabels(wire[0], wire[1], graph.parts, lookupWires).join(' ↔ ')
     ),
   ]
   const inspection = useMemo(() => inspectCircuit(graph), [graph])
@@ -155,7 +160,7 @@ function Circuit({
   const { zoom, markerView } = presentation
   const view = presentation.view ?? (schematicStudy ? 'schematic' : 'physical')
   const [stageWidth, setStageWidth] = useState(VIEW_WIDTH)
-  const stacked = view === 'compare'
+  const [stageHeight, setStageHeight] = useState(560)
   const initial = useRef(graph)
   const [selected, select] = useState<Selection>()
   const [startPin, setStartPin] = useState<string>()
@@ -235,10 +240,8 @@ function Circuit({
   // Keep the coordinate system still while a part is under the pointer.
   const BASE_SINGLE_HEIGHT = 280
   const BASE_STACKED_HEIGHT = 235
-  const scale = Math.min(1.4, stageWidth / VIEW_WIDTH)
-  const targetWidth = Math.round(stageWidth / scale)
-  const sheetWidth = Math.max(
-    targetWidth,
+  const naturalSheetWidth = Math.max(
+    VIEW_WIDTH,
     ...graph.parts.map((p) => p.x + partInsets(p.kind, p.rotation).right),
     ...schematicParts.map((p) => p.x + partInsets(p.kind, p.rotation).right)
   )
@@ -251,30 +254,56 @@ function Circuit({
     ...schematicParts.map((p) => p.y + partInsets(p.kind, p.rotation).bottom)
   )
   const physicalHeight = Math.max(
-    stacked ? BASE_STACKED_HEIGHT : BASE_SINGLE_HEIGHT,
+    view === 'compare' ? BASE_STACKED_HEIGHT : BASE_SINGLE_HEIGHT,
     physicalContentHeight + 16
   )
   const schematicHeight = Math.max(
-    stacked ? BASE_STACKED_HEIGHT : BASE_SINGLE_HEIGHT,
+    view === 'compare' ? BASE_STACKED_HEIGHT : BASE_SINGLE_HEIGHT,
     schematicContentHeight + 16
   )
+  const singleScale = Math.min(1.4, stageWidth / VIEW_WIDTH)
+  const singleTargetWidth = Math.round(stageWidth / singleScale)
+  const availableCompareHeight = Math.max(260, stageHeight - 116)
+  const sideW = naturalSheetWidth * 2 + VIEW_GAP
+  const sideH = Math.max(physicalHeight, schematicHeight)
+  const sideScale = Math.min(1.4, stageWidth / sideW, availableCompareHeight / sideH)
+  const stackW = naturalSheetWidth
+  const stackH = physicalHeight + VIEW_GAP + schematicHeight
+  const stackScale = Math.min(1.4, stageWidth / stackW, availableCompareHeight / stackH)
+  const sideBySide =
+    view === 'compare' && stageWidth >= 680 && sideScale >= stackScale * 0.92 && sideScale >= 0.56
+  const stacked = view === 'compare' && !sideBySide
+  const scale =
+    view === 'compare' ? Math.max(0.55, sideBySide ? sideScale : stackScale) : singleScale
+  const sheetWidth =
+    view === 'compare' ? naturalSheetWidth : Math.max(singleTargetWidth, naturalSheetWidth)
   const height = view === 'schematic' ? schematicHeight : physicalHeight
-  const width = sheetWidth
-  const sceneHeight = stacked ? physicalHeight + VIEW_GAP + schematicHeight : height
+  const width = sideBySide ? sheetWidth * 2 + VIEW_GAP : sheetWidth
+  const sceneHeight = stacked
+    ? physicalHeight + VIEW_GAP + schematicHeight
+    : view === 'compare'
+      ? Math.max(physicalHeight, schematicHeight)
+      : height
   const surfaceWidth = Math.round(width * scale * zoom)
   const surfaceHeight = Math.round(sceneHeight * scale * zoom)
   const zoomed = zoom > 1
-  const fitsWidth = !zoomed && width <= targetWidth + 1
-  const viewportMode = zoomed ? 'zoomed' : fitsWidth ? 'natural' : 'scroll-x'
+  const fitsWidth = view !== 'compare' && zoom === 1 && width <= singleTargetWidth + 1
+  const viewportMode = zoomed ? 'zoomed' : surfaceWidth > stageWidth + 1 ? 'scroll-x' : 'natural'
   const drawings = useMemo<{ name: Drawing; x: number; y: number }[]>(() => {
     if (view !== 'compare') {
       return [{ name: view, x: 0, y: 0 }]
+    }
+    if (sideBySide) {
+      return [
+        { name: 'physical', x: 0, y: 0 },
+        { name: 'schematic', x: sheetWidth + VIEW_GAP, y: 0 },
+      ]
     }
     return [
       { name: 'physical', x: 0, y: 0 },
       { name: 'schematic', x: 0, y: physicalHeight + VIEW_GAP },
     ]
-  }, [view, physicalHeight])
+  }, [view, sideBySide, sheetWidth, physicalHeight])
   const noteDrawing = view === 'compare' ? markerView : view
   const dragging = Boolean(preview)
   const physicalRouted = useMemo(
@@ -320,15 +349,25 @@ function Circuit({
     if (!probe) {
       return
     }
-    const measure = (rect?: DOMRectReadOnly) => {
-      const w = Math.floor((rect ?? probe.getBoundingClientRect()).width)
+    const sheet = viewportRef.current?.closest('[data-canvas-sheet]')
+    const measure = () => {
+      const w = Math.floor(probe.getBoundingClientRect().width)
       if (w > 0) {
         setStageWidth((previous) => (previous === w ? previous : w))
       }
+      if (sheet) {
+        const h = Math.floor(sheet.getBoundingClientRect().height)
+        if (h > 0) {
+          setStageHeight((previous) => (previous === h ? previous : h))
+        }
+      }
     }
     measure()
-    const observer = new ResizeObserver(([entry]) => measure(entry?.contentRect))
+    const observer = new ResizeObserver(measure)
     observer.observe(probe)
+    if (sheet) {
+      observer.observe(sheet)
+    }
     return () => observer.disconnect()
   }, [])
   function drawingAt(point: Point) {
@@ -378,9 +417,18 @@ function Circuit({
       point.y - frame.top - viewport.clientHeight / 2
     )
   }, [drawings, zoom])
-  function changeZoom(amount: number) {
+  function changeZoom(step: -1 | 1) {
     rememberCenter(view)
-    updatePresentation({ zoom: zoom + amount })
+    let index = ZOOM_STEPS.findIndex((z) => Math.abs(z - zoom) < 0.01)
+    if (index < 0) {
+      index = ZOOM_STEPS.reduce(
+        (best, value, i) =>
+          Math.abs(value - zoom) < Math.abs(ZOOM_STEPS[best] - zoom) ? i : best,
+        0
+      )
+    }
+    const nextIndex = Math.max(0, Math.min(ZOOM_STEPS.length - 1, index + step))
+    updatePresentation({ zoom: ZOOM_STEPS[nextIndex] })
   }
   useLayoutEffect(() => {
     const scene = sceneRef.current,
@@ -959,16 +1007,20 @@ function Circuit({
             </span>
             <span>图例</span>
           </button>
-          <div className={styles.zoom} role="group" aria-label={`画布缩放，当前 ${zoom * 100}%`}>
+          <div
+            className={styles.zoom}
+            role="group"
+            aria-label={`画布缩放，当前 ${Math.round(zoom * 100)}%`}
+          >
             <button
               type="button"
               aria-label="缩小画布"
-              disabled={zoom <= 1}
-              onClick={() => changeZoom(-0.5)}
+              disabled={zoom <= ZOOM_STEPS[0]}
+              onClick={() => changeZoom(-1)}
             >
               −
             </button>
-            {zoom > 1 && (
+            {zoom !== 1 && (
               <button
                 type="button"
                 className={styles.zoomReset}
@@ -984,8 +1036,8 @@ function Circuit({
             <button
               type="button"
               aria-label="放大画布"
-              disabled={zoom >= 3}
-              onClick={() => changeZoom(0.5)}
+              disabled={zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]}
+              onClick={() => changeZoom(1)}
             >
               +
             </button>
@@ -1158,7 +1210,10 @@ function Circuit({
         <div
           className={ui.surface}
           data-drop={drop}
-          style={{ width: fitsWidth ? '100%' : surfaceWidth }}
+          style={{
+            width: fitsWidth ? '100%' : surfaceWidth,
+            marginInline: !fitsWidth && surfaceWidth < stageWidth ? 'auto' : undefined,
+          }}
         >
           {noteOpen && (
             <svg className={ui.noteLeader} aria-hidden="true">
@@ -1223,10 +1278,10 @@ function Circuit({
             {view === 'compare' && (
               <line
                 className={styles.compareDivider}
-                x1="16"
-                y1={physicalHeight + VIEW_GAP / 2}
-                x2={width - 16}
-                y2={physicalHeight + VIEW_GAP / 2}
+                x1={sideBySide ? sheetWidth + VIEW_GAP / 2 : 16}
+                y1={sideBySide ? 16 : physicalHeight + VIEW_GAP / 2}
+                x2={sideBySide ? sheetWidth + VIEW_GAP / 2 : width - 16}
+                y2={sideBySide ? sceneHeight - 16 : physicalHeight + VIEW_GAP / 2}
               />
             )}
             {drawings.map(({ name: drawing, x, y }) => {
@@ -1297,6 +1352,12 @@ function Circuit({
                     pairKey(selected.from, selected.to) === key &&
                     (!isVariantActive || selected.drawing === drawing)
                   const changedWire = !variantView && Boolean(graph.changes?.wires.includes(key))
+                  const [fromLabel, toLabel] = resolveWireEndpointLabels(
+                    a,
+                    b,
+                    activeParts,
+                    activeGraph.wires
+                  )
                   const flowText =
                     flowKind === 'short'
                       ? '，短路电流从 '
@@ -1310,12 +1371,13 @@ function Circuit({
                       role="button"
                       aria-label={
                         '导线 ' +
-                        a +
+                        fromLabel +
                         ' 到 ' +
-                        b +
+                        toLabel +
                         (currentLabel ? '，标记电流 ' + currentLabel : '') +
                         (direction
-                          ? flowText + (direction === 1 ? a + ' 流向 ' + b : b + ' 流向 ' + a)
+                          ? flowText +
+                            (direction === 1 ? fromLabel + ' 流向 ' + toLabel : toLabel + ' 流向 ' + fromLabel)
                           : '')
                       }
                       aria-pressed={chosen}
@@ -1662,6 +1724,7 @@ function Circuit({
                       {junction && (
                         <g
                           className={ui.junctionHandle}
+                          data-exposed={!connectedPins[0] || chosen || undefined}
                           role="button"
                           tabIndex={0}
                           aria-label={'移动或选中接线点 ' + p.id}
@@ -1759,7 +1822,7 @@ function Circuit({
               <div className={ui.noteHeader}>
                 <span className={ui.noteNumber}>{findings.indexOf(focus) + 1}</span>
                 <strong>{focus.title}</strong>
-                <small>接线柱 {formatPinShort(focus.pin, graph.parts)}</small>
+                <small>接线柱 {formatPinShort(focus.pin, graph.parts, graph.wires)}</small>
                 <button
                   className={ui.closeNote}
                   aria-label="收起解释"
@@ -1782,7 +1845,7 @@ function Circuit({
                     if (sessionId && !getDraft(sessionId).text.trim()) {
                       setDraftText(
                         sessionId,
-                        `标注 ${findings.indexOf(focus) + 1}（${formatPinShort(focus.pin, graph.parts)}）为什么会出现“${focus.title}”？应该怎么接？`
+                        `标注 ${findings.indexOf(focus) + 1}（${formatPinShort(focus.pin, graph.parts, graph.wires)}）为什么会出现“${focus.title}”？应该怎么接？`
                       )
                     }
                     onAsk()
@@ -1890,7 +1953,9 @@ function Circuit({
           {crowded && <span>此处接线空间不足，请拉开元件或接线点以看清走线。 </span>}
           {feedback ||
             (startPin
-              ? '已选 ' + formatPinShort(startPin, graph.parts) + '，请点另一个接线柱完成连线。'
+              ? '已选 ' +
+                formatPinShort(startPin, graph.parts, graph.wires) +
+                '，请点另一个接线柱完成连线。'
               : '点两个端子连线，点击元件可切换开关或设置参数，点击导线可查看状态或删除。')}
           {startPin && <button onClick={() => setStartPin(undefined)}>取消接线</button>}
           {!inspectorOpen && selectedPart && selectedPart.kind !== 'junction' && (
@@ -1900,7 +1965,7 @@ function Circuit({
           )}
           {!inspectorOpen && selectedPart && (
             <button type="button" onClick={remove}>
-              删除 {selectedPart.id}
+              {selectedPart.kind === 'junction' ? '删除接线点' : '删除 ' + selectedPart.id}
             </button>
           )}
         </div>

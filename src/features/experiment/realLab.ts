@@ -218,17 +218,19 @@ export function generateRemediationChecklist(
     })
   }
 
+  const allWires = [...baseline.wires, ...current.wires]
+
   for (const [a, b] of removedWires) {
     steps.push({
       kind: 'disconnect',
-      text: `拆掉导线：拔下连接在 ${formatPinFriendly(a, allParts)} 与 ${formatPinFriendly(b, allParts)} 之间的导线。`,
+      text: `拆掉导线：拔下连接在 ${formatPinFriendly(a, allParts, allWires)} 与 ${formatPinFriendly(b, allParts, allWires)} 之间的导线。`,
     })
   }
 
   for (const [a, b] of addedWires) {
     steps.push({
       kind: 'connect',
-      text: `接上导线：用导线连接 ${formatPinFriendly(a, allParts)} 和 ${formatPinFriendly(b, allParts)}。`,
+      text: `接上导线：用导线连接 ${formatPinFriendly(a, allParts, allWires)} 和 ${formatPinFriendly(b, allParts, allWires)}。`,
     })
   }
 

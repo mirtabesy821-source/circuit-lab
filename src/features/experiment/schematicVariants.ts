@@ -1,4 +1,4 @@
-import { LEFT_RAIL, RIGHT_RAIL, VIEW_WIDTH, rowY } from './board.js'
+import { LEFT_RAIL, RIGHT_RAIL, VIEW_WIDTH, rowY, type Point } from './board.js'
 import {
   isSupply,
   labelsOnWires,
@@ -505,199 +505,6 @@ function buildSeriesPerimeter(
   return finalizeVariant(original, parts, wires, shunts, netAt)
 }
 
-function buildSeriesZigzag(
-  original: CircuitGraph,
-  loop: Step[],
-  supply: Piece,
-  shunts: ShuntVoltmeter[],
-  netAt: Record<string, Net>
-): CircuitGraph | undefined {
-  if (loop.length < 2) {
-    return undefined
-  }
-  const firstHalf = Math.ceil(loop.length / 2)
-  const row0 = loop.slice(0, firstHalf)
-  const row1 = loop.slice(firstHalf)
-  const row2: Step[] = [
-    { part: supply, left: netAt[supply.id + '.b'], right: netAt[supply.id + '.a'], reversed: true },
-  ]
-  const y0 = 78,
-    y1 = 178,
-    y2 = 278
-  const parts: Piece[] = []
-  const wires: Wire[] = []
-  let nextJ = 1
-  const addJ = (x: number, y: number) => {
-    const p = newPiece('junction', 'JZ' + nextJ++, { x, y })
-    parts.push(p)
-    return p.id + '.a'
-  }
-  const placeRow = (steps: Step[], y: number, dir: 'right' | 'left') => {
-    const xs =
-      steps.length === 1
-        ? [230]
-        : steps.length === 2
-          ? [148, 312]
-          : steps.map((_, i) => 110 + i * 120)
-    const ordered = dir === 'right' ? steps : [...steps].reverse()
-    const pins: string[] = []
-    ordered.forEach((step, idx) => {
-      const x = xs[idx]
-      const flipped = dir === 'right' ? step.reversed || undefined : !step.reversed || undefined
-      parts.push({ ...step.part, x, y, rotation: undefined, flipped })
-    })
-    for (const step of steps) {
-      pins.push(step.part.id + (step.reversed ? '.b' : '.a'))
-      pins.push(step.part.id + (step.reversed ? '.a' : '.b'))
-    }
-    return pins
-  }
-  const r0 = placeRow(row0, y0, 'right')
-  const r1 = placeRow(row1, y1, 'left')
-  const r2 = placeRow(row2, y2, 'right')
-  // Snake path: leftTop -> row0 -> rightMid -> row1 (right to left) -> leftMid -> row2 -> rightBot -> ...
-  // Wait: row2 carries supply going left->right, so its exit is rightBot, looping back along right outer rail to leftTop?
-  // Cleaner snake without crossings: supply in row2 goes right-to-left!
-  // Let's trace: (46, y0) -> row0 -> (414, y0) -> (414, y1) -> row1 (right->left) -> (46, y1) -> (46, y2) -> row2 (left->right) -> return up? No, return up would cross!
-  // If row2 goes right-to-left? No, 3 rows snake connects top-left to bottom-right unless even number of rows.
-  // Use 2-level S-turn if we put supply on row1 left->right and loads split top + side, OR 4-corner snake:
-  // Actually: top row0 (left->right), right edge goes DOWN to row1 (right->left), row1 exits at left to row2 (left->right), and row2 exits on right... wait!
-  // If row0 is left->right, row1 is right->left, then left->left connects top-left to mid-left (Wait: row0 entry is top-left, row1 exit is mid-left! Wait: top-left -> row0 -> top-right -> mid-right -> row1 -> mid-left -> bottom-left -> row2 -> bottom-right -> wait: bottom-right to top-left crosses!)
-  // Instead: bottom-left -> row2 (left->right) -> bottom-right? No, if top-left connects to mid-left on the left rail, wait:
-  // With 3 rows and ONLY 1 loop, (left-top -> row0 -> right-top -> right-mid -> row1 -> left-mid) already closes if row2 is between left-mid and left-top! No, row2 is at bottom:
-  // Put supply at row1 (middle, right->left):
-  // Top-left (46, y0) -> row0 (left->right) -> (414, y0) -> (414, y1) -> row1 (right->left) -> (414? no, exits at 46, y1) -> (46, y2) -> row2 (left->right) -> (414, y2)? Still top-left vs bottom-right.
-  // Why? Because any 2-row or 4-row cycle returns cleanly on outer rails without crossing!
-  // A 3-row staircase without crossings puts a component on the outer left rail or uses right-side drop:
-  // Top-left (46, y0) -> row0 (left->right) -> (395, y0) -> (395, y1) -> row1 (right->left) -> (90, y1) -> (90, y2) -> row2 (left->right) -> (430, y2) -> (430, y0-30)...
-  // Even simpler and 100% standard textbook staircase: place row0 (left->right), row1 (right->left) -> left outer column -> bottom row2 (left->right) -> right outer rail going around outside!
-  // Let's wire with explicit outer corners so it NEVER crosses:
-  // 1. row0 left->right at y0=96, x in [115..345]
-  // 2. right drop at x=416 from y0=96 to y1=186
-  // 3. row1 right->left at y1=186
-  // 4. left drop at x=58 from y1=186 to y2=276
-  // 5. row2 left->right at y2=276
-  // 6. outer return from (434, y2=276) -> (434, y0-46=50) -> (36, 50) -> (36, y0=96) -> row0 entry!
-  void parts.length
-  parts.length = 0
-  wires.length = 0
-  const r0Left = addJ(46, 96),
-    r0Right = addJ(404, 96)
-  const r1Right = addJ(404, 186),
-    r1Left = addJ(58, 186)
-  const r2Left = addJ(58, 276),
-    r2Right = addJ(434, 276)
-  const topRightOuter = addJ(434, 46),
-    topLeftOuter = addJ(46, 46)
-  const placeCleanRow = (steps: Step[], y: number, dir: 'right' | 'left', startPin: string, endPin: string) => {
-    const span = steps.length === 1 ? [230] : steps.length === 2 ? [155, 305] : steps.map((_, i) => 125 + i * 105)
-    const seq = dir === 'right' ? steps : [...steps].reverse()
-    const items = seq.map((step, i) => ({
-      step,
-      x: dir === 'right' ? span[i] : span[span.length - 1 - i],
-    }))
-    // Always wire in electrical order (`steps`), matching coordinates assigned to `seq`.
-    const posByStep = new Map(items.map((it) => [it.step, it.x]))
-    let prev = startPin
-    for (const step of steps) {
-      const x = posByStep.get(step)
-      if (x === undefined) {
-        continue
-      }
-      const flipped = dir === 'right' ? step.reversed || undefined : !step.reversed || undefined
-      parts.push({ ...step.part, x, y, rotation: undefined, flipped })
-      wires.push([prev, step.part.id + (step.reversed ? '.b' : '.a')])
-      prev = step.part.id + (step.reversed ? '.a' : '.b')
-    }
-    wires.push([prev, endPin])
-  }
-  placeCleanRow(row0, 96, 'right', r0Left, r0Right)
-  wires.push([r0Right, r1Right])
-  placeCleanRow(row1, 186, 'left', r1Right, r1Left)
-  wires.push([r1Left, r2Left])
-  placeCleanRow(row2, 276, 'right', r2Left, r2Right)
-  wires.push([r2Right, topRightOuter], [topRightOuter, topLeftOuter], [topLeftOuter, r0Left])
-  void r0
-  void r1
-  void r2
-  return finalizeVariant(original, parts, wires, shunts, netAt)
-}
-
-function buildSideWrapBranch(
-  original: CircuitGraph,
-  branches: Step[][],
-  supplyRow: Step[],
-  shunts: ShuntVoltmeter[],
-  netAt: Record<string, Net>
-): CircuitGraph | undefined {
-  // Put the first 1-element branch vertically on the right outer rail, creating an asymmetric wraparound look.
-  const singleIdx = branches.findIndex((b) => b.length === 1)
-  if (singleIdx < 0 || branches.length < 2) {
-    return undefined
-  }
-  const wrapStep = branches[singleIdx][0]
-  const innerBranches = branches.filter((_, i) => i !== singleIdx)
-  const innerRows = [...innerBranches, supplyRow]
-  const columns = Math.max(...innerRows.map((r) => r.length))
-  const spacing = 148
-  const leftX = 36
-  const midRightX = Math.max(330, leftX + 180 + spacing * (columns - 1))
-  const outerRightX = midRightX + 76
-  const rowHeights = innerRows.map((_, r) => 78 + r * 98)
-  const botY = rowHeights[rowHeights.length - 1]
-  const parts: Piece[] = []
-  const wires: Wire[] = []
-  let nextJ = 1
-  const addJ = (x: number, y: number) => {
-    const p = newPiece('junction', 'JW' + nextJ++, { x, y })
-    parts.push(p)
-    return p.id + '.a'
-  }
-  const leftPins = rowHeights.map((y) => addJ(leftX, y))
-  const midRightPins = rowHeights.map((y) => addJ(midRightX, y))
-  for (let r = 1; r < rowHeights.length; r++) {
-    wires.push([leftPins[r - 1], leftPins[r]], [midRightPins[r - 1], midRightPins[r]])
-  }
-  innerRows.forEach((row, r) => {
-    const y = rowHeights[r]
-    const slots = row.length === columns ? columns : row.length
-    const firstX = leftX + (midRightX - leftX - spacing * (slots - 1)) / 2
-    let prev = leftPins[r]
-    row.forEach(({ part, reversed }, col) => {
-      const x = firstX + spacing * col
-      parts.push({ ...part, x, y, rotation: undefined, flipped: reversed || undefined })
-      wires.push([prev, part.id + (reversed ? '.b' : '.a')])
-      prev = part.id + (reversed ? '.a' : '.b')
-    })
-    wires.push([prev, midRightPins[r]])
-  })
-  // Wrap branch goes from left top (via top rail above y=78) or right side?
-  // Note leftPins[0] is common left bus, midRightPins[0] is common right bus!
-  // Connect top-left (leftPins[0]) -> outerTopLeft -> outerTopRight -> wrapStep (vertical down) -> outerBotRight -> midRightPins[last]!
-  //Wait: leftPins[0] is already connected to leftPins[last]. Going above row 0 from leftPins[0] to (outerRightX, 34) down through wrapStep to (outerRightX, botY) -> midRightPins[last] never crosses any wire!
-  const outerTopL = addJ(leftX, 34)
-  const outerTopR = addJ(outerRightX, 34)
-  const outerBotR = addJ(outerRightX, botY)
-  const wrapY = Math.round((34 + botY) / 2)
-  parts.push({
-    ...wrapStep.part,
-    x: outerRightX,
-    y: wrapY,
-    rotation: 270,
-    flipped: !wrapStep.reversed || undefined,
-  })
-  const wEntry = wrapStep.part.id + (wrapStep.reversed ? '.b' : '.a')
-  const wExit = wrapStep.part.id + (wrapStep.reversed ? '.a' : '.b')
-  wires.push(
-    [leftPins[0], outerTopL],
-    [outerTopL, outerTopR],
-    [outerTopR, wEntry],
-    [wExit, outerBotR],
-    [outerBotR, midRightPins[midRightPins.length - 1]]
-  )
-  return finalizeVariant(original, parts, wires, shunts, netAt)
-}
-
 function mirrorHorizontal(graph: CircuitGraph): CircuitGraph {
   const xs = graph.parts.map((p) => p.x)
   const centerX = (Math.min(...xs) + Math.max(...xs)) / 2
@@ -712,27 +519,41 @@ function mirrorHorizontal(graph: CircuitGraph): CircuitGraph {
   return { ...graph, parts }
 }
 
-function flipVertical(graph: CircuitGraph): CircuitGraph | undefined {
-  if (
-    graph.parts.some(
-      (p) =>
-        p.rotation === 270 ||
-        ['rheostat', 'changeover', 'relay', 'transformer'].includes(p.kind)
+function isCleanRoute(points: Point[]): boolean {
+  const segCount = points.length - 1
+  if (segCount > 4) {
+    return false
+  }
+  const segments = points.slice(1).map((b, i) => ({ a: points[i], b }))
+  for (let i = 0; i <= segments.length - 3; i++) {
+    const s0 = segments[i]
+    const s1 = segments[i + 1]
+    const s2 = segments[i + 2]
+    const dx0 = s0.b.x - s0.a.x
+    const dy0 = s0.b.y - s0.a.y
+    const dx2 = s2.b.x - s2.a.x
+    const dy2 = s2.b.y - s2.a.y
+    const len1 = Math.abs(s1.b.x - s1.a.x) + Math.abs(s1.b.y - s1.a.y)
+    if (
+      ((dx0 !== 0 && dx2 !== 0 && dx0 * dx2 < 0) || (dy0 !== 0 && dy2 !== 0 && dy0 * dy2 < 0)) &&
+      len1 <= 36
+    ) {
+      return false
+    }
+  }
+  if (points.length >= 2) {
+    const first = points[0]
+    const last = points[points.length - 1]
+    const direct = Math.abs(last.x - first.x) + Math.abs(last.y - first.y)
+    const totalLen = segments.reduce(
+      (sum, s) => sum + Math.abs(s.b.x - s.a.x) + Math.abs(s.b.y - s.a.y),
+      0
     )
-  ) {
-    return undefined
+    if (direct >= 40 && totalLen > direct * 2.5 + 110) {
+      return false
+    }
   }
-  const ys = graph.parts.map((p) => p.y)
-  const minY = Math.min(...ys)
-  const maxY = Math.max(...ys)
-  if (maxY - minY < 40) {
-    return undefined
-  }
-  const parts = graph.parts.map((p) => ({
-    ...p,
-    y: Math.round(minY + maxY - p.y),
-  }))
-  return { ...graph, parts }
+  return true
 }
 
 function acceptVariant(candidate: CircuitGraph | undefined, original: CircuitGraph): candidate is CircuitGraph {
@@ -751,10 +572,13 @@ function acceptVariant(candidate: CircuitGraph | undefined, original: CircuitGra
     ...candidate.parts.map((p) => p.x + partInsets(p.kind, p.rotation).right)
   )
   const routed = routeCircuit(candidate.parts, candidate.wires, h, w)
-  return !routed.crowded && routed.routes.every((r) => r.full === r.visible)
+  return (
+    !routed.crowded &&
+    routed.routes.every((r) => r.full === r.visible && isCleanRoute(r.points))
+  )
 }
 
-/** Generate validated, crossing-free equivalent schematic drawing variants for student practice. */
+/** Generate curated, textbook-quality equivalent schematic drawing variants for student practice. */
 export function generateSchematicVariants(graph: CircuitGraph): SchematicVariant[] {
   const variants: SchematicVariant[] = [
     {
@@ -789,12 +613,6 @@ export function generateSchematicVariants(graph: CircuitGraph): SchematicVariant
         '将串联元件分布到矩形四条边上（含竖向摆放），锻炼顺流追踪能力。',
         buildSeriesPerimeter(graph, parsed.loop, parsed.supply, parsed.shunts, parsed.netAt)
       )
-      pushIfValid(
-        'zigzag_loop',
-        '折返阶梯画法',
-        '用三层折返走向画出同一串联回路，避免把多层错看成并联。',
-        buildSeriesZigzag(graph, parsed.loop, parsed.supply, parsed.shunts, parsed.netAt)
-      )
       const first = parsed.loop.findIndex((s) => s.part.kind !== 'switch')
       const last = parsed.loop.findLastIndex((s) => s.part.kind !== 'switch')
       if (first >= 0) {
@@ -811,7 +629,7 @@ export function generateSchematicVariants(graph: CircuitGraph): SchematicVariant
         ]
         pushIfValid(
           'top_supply_flipped',
-          '电源置顶反转',
+          '电源置顶换向',
           '电源移至上方并水平反转正负极朝向，观察电流方向变化。',
           buildRowLayout(graph, [supplyRow, loadRow], parsed.shunts, parsed.netAt, true)
         )
@@ -841,7 +659,7 @@ export function generateSchematicVariants(graph: CircuitGraph): SchematicVariant
       )
       pushIfValid(
         'top_supply_reversed',
-        '电源置顶反转',
+        '电源置顶换向',
         '电源干路移至最上方并水平镜像反转支路次序。',
         buildRowLayout(
           graph,
@@ -851,46 +669,43 @@ export function generateSchematicVariants(graph: CircuitGraph): SchematicVariant
           true
         )
       )
-      pushIfValid(
-        'side_wrap_branch',
-        '侧边折角画法',
-        '将一条支路绕行至右侧竖向摆放，打破对称排布直觉。',
-        buildSideWrapBranch(graph, branches, supplyRow, parsed.shunts, parsed.netAt)
-      )
     }
   }
 
-  // Universal fallback transforms for rheostats, mixed topologies and free-drawn circuits.
-  const textbook = layoutTextbookCircuit({ ...graph, changes: undefined, focus: undefined, explanation: undefined })
-  if (textbook !== graph) {
-    pushIfValid('textbook_clean', '规范整理画法', '按标准水平分层母线展开的等效电路图。', {
-      ...graph,
-      parts: textbook.parts,
-      wires: textbook.wires,
-    })
-  } else {
-    const compacted = compactCircuitLayout({
-      ...graph,
-      changes: undefined,
-      focus: undefined,
-      explanation: undefined,
-    })
-    if (compacted !== graph) {
-      pushIfValid('compact_clean', '紧凑整理画法', '紧凑整理后的等效电路图。', compacted)
+  // Fallback transforms only for mixed/rheostat/multiport topologies or when no structured variant applied.
+  if (!parsed || variants.length === 1) {
+    const cleanSource = { ...graph, changes: undefined, focus: undefined, explanation: undefined }
+    const textbook = layoutTextbookCircuit(cleanSource)
+    let mirrorBase = graph
+    if (textbook !== cleanSource) {
+      const textbookCandidate: CircuitGraph = {
+        ...graph,
+        parts: textbook.parts,
+        wires: textbook.wires,
+      }
+      if (acceptVariant(textbookCandidate, graph)) {
+        mirrorBase = textbookCandidate
+        pushIfValid(
+          'textbook_clean',
+          '规范整理画法',
+          '按标准水平分层母线展开的等效电路图。',
+          textbookCandidate
+        )
+      }
+    } else {
+      const compacted = compactCircuitLayout(cleanSource)
+      if (compacted !== cleanSource && acceptVariant(compacted, graph)) {
+        mirrorBase = compacted
+        pushIfValid('compact_clean', '紧凑整理画法', '紧凑整理后的等效电路图。', compacted)
+      }
     }
+    pushIfValid(
+      'horizontal_mirror',
+      '左右镜像画法',
+      '将整张电路图左右水平镜像，改变电流顺逆时针视觉方向。',
+      mirrorHorizontal(mirrorBase)
+    )
   }
-  pushIfValid(
-    'horizontal_mirror',
-    '左右镜像画法',
-    '将整张电路图左右水平镜像，改变电流顺逆时针视觉方向。',
-    mirrorHorizontal(graph)
-  )
-  pushIfValid(
-    'vertical_flip',
-    '上下翻折画法',
-    '将电路各行上下翻折排列，锻炼从不同视角识别节点的能力。',
-    flipVertical(graph)
-  )
 
   return variants
 }
