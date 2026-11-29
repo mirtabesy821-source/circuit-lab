@@ -93,3 +93,62 @@ jobs:
           assert(end > 0 && live.startsWith(built.slice(0, end)) && live.endsWith(built.slice(end)),
             'The public page does not contain the complete released HTML')
           JS
+      - name: Prepare the two deployment uploads
+        id: prepare_mirrors
+        if: ${{ !cancelled() && steps.sync.outputs.published == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/circuit-release"
+          cp -- 循图问电.html "$RUNNER_TEMP/circuit-release/index.html"
+          npm install --prefix "$RUNNER_TEMP/circuit-deploy-tools" --no-audit --no-fund \
+            @aweray/hsk-cli@0.11.1 vercel@68.0.0
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - name: Update the existing FlowerShell Drop site
+        if: ${{ !cancelled() && steps.prepare_mirrors.outputs.ready == 'true' }}
+        env:
+          HSK_FILE_HOSTING_API_KEY: ${{ secrets.HSK_FILE_HOSTING_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${HSK_FILE_HOSTING_API_KEY:?Configure HSK_FILE_HOSTING_API_KEY in Actions secrets}"
+          cd "$RUNNER_TEMP/circuit-release"
+          printf '%s\n' "$HSK_FILE_HOSTING_API_KEY" | \
+            "$RUNNER_TEMP/circuit-deploy-tools/node_modules/.bin/hsk-cli" file-hosting update index.html \
+              --resource-id 1795918274785437671 --yes --api-key-stdin --format json \
+              --context 'task_goal=share_file,reviewed_files=index.html,sensitivity_signals=none,content_sensitivity=non_sensitive' | \
+            jq -e '.success == true and .mode == "update" and
+              .resourceId == "1795918274785437671" and .publicUrl == "https://5km5k6.gicp.fun"' >/dev/null
+      - name: Update the existing Vercel production site
+        if: ${{ !cancelled() && steps.prepare_mirrors.outputs.ready == 'true' }}
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_DEPLOY_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${VERCEL_TOKEN:?Configure VERCEL_DEPLOY_TOKEN in Actions secrets}"
+          "$RUNNER_TEMP/circuit-deploy-tools/node_modules/.bin/vercel" deploy "$RUNNER_TEMP/circuit-release" \
+            --prod --yes --scope mirtabesy821-4235s-projects --project prj_b6YLOjmT86hCVxTcyrP0OAxEpOAx
+      - name: Verify both original public URLs
+        if: ${{ !cancelled() && steps.prepare_mirrors.outputs.ready == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="$RUNNER_TEMP/circuit-release/index.html"
+          served="$RUNNER_TEMP/circuit-mirror.html"
+          failed=0
+          for site in 'https://5km5k6.gicp.fun/' 'https://circuit-lab-seven.vercel.app/'; do
+            for attempt in 1 2 3 4 5 6; do
+              if curl --fail --silent --show-error --max-time 15 -o "$served" "$site" && cmp -s "$expected" "$served"; then
+                echo "Verified $site"
+                break
+              fi
+              if [[ "$attempt" == 6 ]]; then
+                echo "::error::$site did not serve the released HTML"
+                failed=1
+              else
+                sleep 5
+              fi
+            done
+          done
+          exit "$failed"
