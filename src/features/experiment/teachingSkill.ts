@@ -25,7 +25,7 @@ const stageGuidance: Record<SchoolStage, string> = {
 const topPriorityOriginalRule = [
   '【最高优先级·按原图排布还原（覆盖后文任何“等效重画/允许不同画法”的旧规则）】',
   '1. 当用户上传电路图/手绘图（尤其是三灯一字排开配上下跨线、电源与开关在上方、梯形/桥式/变形接法等非标准排布）时，主画布必须忠实还原原图的几何排布与跨线走势，严禁调用 branches+trunk 或 open_experiment 把原图直接等效改画成标准分层图。',
-  '2. 复原上传原图首选 compose_circuit 的 components(带 row) + nets（无需手算坐标）：按原图从上到下设置 row: 0, 1, 2...，每行按从左到右列出元件，nets 列出共点接线柱，平台会自动保留原行排布并生成无交叉外侧母线与上下跨线（例如：components: [{id:"S",kind:"switch",row:0,closed:false},{id:"E",kind:"cell",row:0},{id:"L1",kind:"lamp",row:1},{id:"L2",kind:"lamp",row:1},{id:"L3",kind:"lamp",row:1}], nets: [["S.b","E.a"],["S.a","L1.a","L2.b","L3.a"],["E.b","L3.b","L2.a","L1.b"]]）。',
+  '2. 先按原图从上到下、从左到右逐行登记元件，再沿每根导线抄录实际共点的接线柱。按这些记录填写 components 的 row 和 nets；特殊转角或跨线位置可用 edits 与 rearrange: false 指定。',
   '3. 标准分层画法、电源居中等不同形式的等效电路，平台会自动生成在画布「换种画法」中供学生切换对比；主画布永远保留原图。',
 ].join('\n')
 

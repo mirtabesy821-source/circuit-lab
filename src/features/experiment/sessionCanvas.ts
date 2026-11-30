@@ -92,11 +92,17 @@ export function applyToolWorkspace(
   return { ...reply, workspace: next }
 }
 
+export function requestsDrawingClarification(reply: AssistantMessage) {
+  const result = decodeDrawingReply(reply)
+  return 'response' in result && (result.response.action === 'clarify' || result.response.action === 'unsupported')
+}
+
 export function completeCanvasReply(
   reply: AssistantMessage,
-  base: Workspace | undefined
+  base: Workspace | undefined,
+  uploaded = false
 ): AssistantMessage {
-  if (reply.stopReason === 'max_tokens' || reply.stopReason === 'refusal') {
+  if (reply.workspace || reply.stopReason === 'max_tokens' || reply.stopReason === 'refusal') {
     return reply
   }
   const block = readCanvasAnswer(reply).command
@@ -111,6 +117,9 @@ export function completeCanvasReply(
       throw new TypeError(invalidJson)
     }
     throw error
+  }
+  if (uploaded && value?.action !== 'clarify' && value?.action !== 'unsupported') {
+    throw new Error('原图尚未通过绘图工具核对，无法采用回复中的绘图指令，请重新生成。')
   }
   if (value?.action !== 'edit_circuit' && value?.action !== 'explain_fault') {
     if (

@@ -40,6 +40,22 @@ const makeReply = (text, extra) => ({
 })
 const canvas = (...messages) => getSessionCanvas({ messages }, (key) => key)
 
+test('a trailing text template cannot replace tool-drawn quiz options', () => {
+  const base = canvas(makeReply(fence('circuit', template))).drawing.workspace
+  const options = { active: 0, version: 2, graphs: ['A', 'B', 'C', 'D'].map(title => ({
+    ...base.graphs[0], title,
+  })) }
+  const completed = completeCanvasReply(makeReply(fence('circuit', template), { workspace: options }), base, true)
+  assert.equal(completed.workspace, options)
+})
+
+test('an uploaded diagram cannot be redrawn through a legacy text command', () => {
+  assert.throws(() => completeCanvasReply(makeReply(fence('circuit', template)), undefined, true), /原图/)
+  assert.throws(() => completeCanvasReply(makeReply(fence('circuit', edit)), undefined, true), /原图/)
+  const clarify = { action: 'clarify', question: 'L2 右端的交点有实心点吗？' }
+  assert.equal(completeCanvasReply(makeReply(fence('circuit', clarify)), undefined, true).workspace, undefined)
+})
+
 test('a fresh AI drawing of the photographed parallel measurement gets three rows; a follow-up move stays put', () => {
   const parts = [
     ['lamp', 'L1', 180, 85], ['ammeter', 'A1', 262, 85], ['lamp', 'L2', 182, 180],

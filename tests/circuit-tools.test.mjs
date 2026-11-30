@@ -13,6 +13,10 @@ const resolver = registerHooks({
     return next(id, context)
   },
   load(url, context, next) {
+    if (url === sourceRoot + 'services/chat/db.ts') {
+      return { format: 'module', shortCircuit: true, source:
+        "export * from './db.ts?original'; export async function saveSession() {}" }
+    }
     if (url === sourceRoot + 'services/api/client.ts') {
       const source = stripTypeScriptTypes(readFileSync(new URL(url), 'utf8'), { mode: 'transform' })
       return { format: 'module', shortCircuit: true, source }
@@ -30,6 +34,10 @@ const { composeCircuit, executeCircuitTool, getCircuitClientTools } =
   await import('../src/features/experiment/circuitTools.ts')
 const { generateSchematicVariants } =
   await import('../src/features/experiment/schematicVariants.ts')
+const { UploadedCircuits } = await import('../src/features/experiment/uploadedCircuits.ts')
+const { sendMessage, useChatStore } = await import('../src/services/chat/store.ts')
+const { useDrafts } = await import('../src/services/chat/drafts.ts')
+const { useUploads } = await import('../src/services/attachments.ts')
 const { applyToolWorkspace, completeCanvasReply, conversationText, getSessionCanvas } =
   await import('../src/features/experiment/sessionCanvas.ts')
 resolver.deregister()
@@ -612,6 +620,115 @@ test('compose_circuit with row-ordered components+nets auto-routes zero-crossing
     assert.equal(new Set([layered.L1.y, layered.L2.y, layered.L3.y]).size, 3)
     assert.ok(layered.S.y > layered.L1.y && layered.S.y > layered.L2.y && layered.S.y > layered.L3.y)
   }
+})
+
+test('the uploaded three-lamp drawing rejects both a layered redraw and a rewired middle lamp', () => {
+  const opts = { upload: new UploadedCircuits(false) }
+  const blank = emptyWorkspace()
+  const run = (name, input) => executeCircuitTool(name, input, blank, opts)
+  const rows = [['S', 'E'], ['L1', 'L2', 'L3']]
+  const nets = [['S.b', 'E.a'], ['S.a', 'L1.a', 'L2.b', 'L3.a'], ['E.b', 'L1.b', 'L2.a', 'L3.b']]
+  const components = rows.flatMap((ids, row) => ids.map(id => ({
+    id, row, kind: id === 'S' ? 'switch' : id === 'E' ? 'cell' : 'lamp',
+  })))
+  const spec = { title: '学生原图', components, nets }
+  assert.deepEqual(getCircuitClientTools(opts).map(t => t.name), ['read_uploaded_circuits'])
+  assert.equal(run('compose_circuit', spec).isError, true)
+  assert.equal(run('read_uploaded_circuits', { choice: false, diagrams: [{ label: '原图', rows, nets, openSwitches: ['S'] }] }).isError, false)
+  const layered = components.map(c => ({ ...c, row: c.id.startsWith('L') ? Number(c.id[1]) - 1 : 3 }))
+  assert.match(run('compose_circuit', { ...spec, components: layered }).output, /元件排布与读图记录不符/)
+  const rewired = nets.map(group => group.map(pin => pin === 'L2.a' ? 'L2.b' : pin === 'L2.b' ? 'L2.a' : pin))
+  assert.match(run('compose_circuit', { ...spec, nets: rewired }).output, /物理端子接线与原图记录不一致/)
+  assert.match(run('compose_circuit', { ...spec, components: components.map(p => p.id === 'S' ? { ...p, closed: true } : p) }).output, /开关初态与原图不符/)
+  assert.equal(run('edit_circuit', { rearrange: true, edits: [] }).isError, true)
+  const good = run('compose_circuit', spec)
+  assert.equal(good.isError, false, good.output)
+  const report = JSON.parse(good.output)
+  assert.deepEqual(report.initialState.openSwitches, ['S'])
+  assert.deepEqual(report.whenAllSwitchesClosed.liveParts.filter(id => id.startsWith('L')).sort(), ['L1', 'L2', 'L3'])
+  const variants = generateSchematicVariants(good.workspace.graphs[0])
+  assert.equal(variants[0].graph, good.workspace.graphs[0])
+  assert.ok(variants.some(v => v.id === 'textbook_clean'))
+})
+
+test('an uploaded choice question commits all source diagrams and requires a reason for every option', async t => {
+  const opts = { upload: new UploadedCircuits(false) }
+  const rows = [['E'], ['L1', 'L2']]
+  const components = [{ id: 'E', kind: 'cell', row: 0 }, ...rows[1].map(id => ({ id, kind: 'lamp', row: 1 }))]
+  const diagrams = [
+    { label: 'A', nets: [['E.a', 'L1.a'], ['L1.b', 'L2.a'], ['L2.b', 'E.b']] },
+    { label: 'B', nets: [['E.a', 'L1.a', 'L2.a'], ['E.b', 'L1.b', 'L2.b']] },
+    { label: 'C', nets: [['E.a', 'L1.a', 'L1.b', 'L2.a'], ['L2.b', 'E.b']] },
+    { label: 'D', nets: [['E.a', 'L1.a'], ['L1.b', 'L2.a']] },
+  ].map(d => ({ ...d, rows }))
+  const circuits = diagrams.map(({ label: title, nets }) => ({ title, components, nets }))
+  const blank = emptyWorkspace()
+  const run = (name, input, ws = blank) => executeCircuitTool(name, input, ws, opts)
+  assert.equal(run('read_uploaded_circuits', { choice: true, diagrams }).isError, false)
+  assert.deepEqual(getCircuitClientTools(opts).map(t => t.name), ['compose_circuits'])
+  assert.equal(run('compose_circuit', circuits[1]).isError, true)
+  assert.equal(run('compose_circuits', { circuits: circuits.slice(0, 3) }).workspace, blank)
+  assert.equal(run('compose_circuits', { circuits: [...circuits].reverse() }).isError, true)
+  const drawn = run('compose_circuits', { circuits })
+  assert.equal(drawn.isError, false, drawn.output)
+  assert.deepEqual(drawn.workspace.graphs.map(g => g.title), ['A', 'B', 'C', 'D'])
+  const reports = JSON.parse(drawn.output).graphs
+  assert.ok(reports[2].initialState.findings.some(f => f.id === 'bypass:L1'))
+  assert.deepEqual(reports[3].initialState.liveParts, [])
+  const options = ['两灯首尾串接。', '两灯各跨电源两端。', 'L1 被导线短接。', 'L2 右端悬空。']
+    .map((reason, i) => ({ label: diagrams[i].label, correct: i === 1, reason }))
+  assert.equal(run('answer_uploaded_options', { options: [options[1]] }, drawn.workspace).isError, true)
+  const final = run('answer_uploaded_options', { options }, drawn.workspace)
+  assert.match(final.finalText, /B（应选）/)
+  for (const option of options) assert.ok(final.finalText.includes(option.reason))
+
+  await t.test('an image-only send follows the same checks and recovers from an answer naming only B', async t => {
+    const rounds = [
+      { name: 'read_uploaded_circuits', input: { choice: true, diagrams } },
+      { name: 'compose_circuits', input: { circuits } },
+      { text: '只选 B。' },
+      { name: 'answer_uploaded_options', input: { options } },
+    ]
+    let count = 0
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      if (url.endsWith('/circuit-teaching-skill')) {
+        return Response.json({ id: 'middle-school-circuits', protocol: 1, instructions: '按题图还原。' })
+      }
+      assert.ok(url.endsWith('/messages'))
+      const request = JSON.parse(init.body)
+      assert.ok(request.messages.some(m => Array.isArray(m.content) && m.content.some(b => b.type === 'image' && b.source.file_id === 'quiz-image')))
+      const step = rounds[count++]
+      if (step.name) assert.ok(request.tools.some(tool => tool.name === step.name))
+      const block = step.name ? { type: 'tool_use', id: 'call-' + count, ...step } : { type: 'text', ...step }
+      const events = [
+        { type: 'content_block_start', index: 0, content_block: block },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: step.name ? 'tool_use' : 'end_turn' } },
+        { type: 'message_stop' },
+      ]
+      return new Response(events.map(e => 'event: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n').join(''),
+        { headers: { 'content-type': 'text/event-stream' } })
+    })
+    globalThis.document = { visibilityState: 'hidden' }
+    globalThis.cancelAnimationFrame = () => {}
+    t.after(() => { delete globalThis.document; delete globalThis.cancelAnimationFrame })
+    useChatStore.setState({ ready: true })
+    const file = new File(['fixture'], '选择题.jpg', { type: 'image/jpeg' })
+    useDrafts.setState({ drafts: new Map([[null, { text: '', attachments: [{ id: 'photo', file, isImage: true }] }]]) })
+    useUploads.setState({ tasks: { photo: { status: 'done', serverId: 'quiz-image' } } })
+    assert.equal(sendMessage(null), true)
+    const sessionId = useChatStore.getState().activeId
+    await new Promise(resolve => {
+      const unsubscribe = useChatStore.subscribe(state => {
+        if (!state.streaming[sessionId]) { unsubscribe(); resolve() }
+      })
+    })
+    const reply = useChatStore.getState().sessionCache[sessionId].messages.at(-1)
+    assert.equal(reply.status, 'done', JSON.stringify(reply.error))
+    assert.deepEqual(reply.workspace.graphs.map(g => g.title), ['A', 'B', 'C', 'D'])
+    assert.equal(conversationText(reply), final.finalText)
+    assert.equal(count, rounds.length)
+  })
 })
 
 test('preserveUploadedLayout gates tool schema and rejects equivalent branches/trunk redraws', () => {

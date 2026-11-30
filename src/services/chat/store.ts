@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { executeCircuitTool, getCircuitClientTools } from '../../features/experiment/circuitTools.js'
+import { UploadedCircuits } from '../../features/experiment/uploadedCircuits.js'
 import { buildInquirySystemAddendum } from '../../features/experiment/inquiryMode.js'
 import {
   buildRealLabSystemAddendum,
@@ -11,6 +12,7 @@ import {
   applyToolWorkspace,
   completeCanvasReply,
   getSessionCanvas,
+  requestsDrawingClarification,
 } from '../../features/experiment/sessionCanvas.js'
 import { teachingNames } from '../../features/experiment/teachingParts.js'
 import {
@@ -1326,6 +1328,23 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       let workingWorkspace = base ?? emptyWorkspace()
       let usedCircuitTool = false
       let explanationOnly = false
+      const upload = request.question.files.length > 0 && !realLabMode ? new UploadedCircuits(inquiryMode) : undefined
+      const toolOptions = { inquiryMode, realLabMode, upload }
+      let optionAnswer: string | undefined
+      const finishDrawing = (settled: AssistantMessage) => {
+        if (upload && settled.stopReason !== 'refusal' && settled.stopReason !== 'max_tokens' && !requestsDrawingClarification(settled)) {
+          if (upload?.awaitingDrawing) {
+            throw new Error('尚未按原图记录画齐题中的电路，请重新生成。')
+          }
+          if (upload?.needsAnswer && !optionAnswer) {
+            throw new Error('选项尚未逐项判读完成，请重新生成。')
+          }
+        }
+        if (usedCircuitTool) {
+          settled = applyToolWorkspace(settled, upload ? undefined : base, workingWorkspace, explanationOnly)
+        }
+        return completeCanvasReply(settled, base, Boolean(upload))
+      }
       try {
         const prepared = await prepareFiles(sessionId, request, controller.signal)
         preparing = false
@@ -1358,14 +1377,12 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           initial.thinking ?? false,
           latestReminder
         )
-        const preserveUploadedLayout = prepared.question.files.length > 0 && !realLabMeta
         const basePrompt = await loadTeachingSkill(controller.signal, schoolStage)
-        const uploadedLayoutAddendum = preserveUploadedLayout
+        const uploadedLayoutAddendum = upload
           ? [
-              '【本轮强制校验·逐行抄录上传图排布】',
-              '1. 先数清图片中有几排水平元件：同一横排的所有元件必须填写相同的 row（例如最上排 S、E 填 row: 0，下排一字排开的 L1、L2、L3 三盏灯必须全部填 row: 1，绝对禁止拆成 row: 0, 1, 2 三行！）。',
-              '2. nets 必须按图片里每盏灯左右接线柱的实际连线抄录（例如下方左灯右端与中灯左端共点、中灯右端与右灯左端共点），不要把三盏灯的 .a 全部改写成同一组而破坏原图接法。',
-              '3. 调用工具后必须核对返回的 visualRows 是否与图片一致；若不一致，立刻重新调用修正，确认一致后再向学生输出解析。',
+              '本轮先看完整题面再解题。调用 read_uploaded_circuits 登记每幅原图（含所有错误选项）和各排元件；只含表盘或文字的选项不单独建电路。若图不清晰，用 clarify 指出需要确认的接点。纯文字设计题可登记题意需要的布局。',
+              '按登记顺序和原图实际端子逐图绘制，保留错接、断点、表极性、开关初态和跨线。走线形状有辨识意义时可用 edits 明确转角与接点。工具验图后再作答。等效画法留在「换种画法」。',
+              inquiryMode ? '按探究模式提出预测问题。' : '图形选择题验图后必须调用 answer_uploaded_options，逐个说明应选或不选的具体依据。这个工具直接显示最终回答。不要在正文重复或附加绘图代码。',
             ].join('\n')
           : ''
         const systemPrompt = [
@@ -1391,6 +1408,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             }
 
         for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
+          const roundStart = reply.blocks.length
           if (round > 0) {
             const tail = reply.blocks.at(-1)
             if (tail?.type === 'text' && tail.text && !tail.text.endsWith('\n\n')) {
@@ -1408,7 +1426,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           const requestTools = allowClientTools
             ? [
                 ...serverTools(initial.search ?? false),
-                ...getCircuitClientTools({ inquiryMode, realLabMode, preserveUploadedLayout }),
+                ...getCircuitClientTools(toolOptions),
               ]
             : serverTools(initial.search ?? false)
           const events = streamMessage(
@@ -1493,6 +1511,18 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             .sort(([a], [b]) => a - b)
             .flatMap(([, block]) => (block.type === 'tool_use' ? [block] : []))
           if (reply.stopReason !== 'tool_use' || toolCalls.length === 0 || !allowClientTools) {
+            if (reply.stopReason === 'end_turn' && allowClientTools &&
+                (upload?.needsAnswer || upload?.awaitingDrawing) && !requestsDrawingClarification(reply)) {
+              const content = [...roundBlocks.values()].filter(b => b.type !== 'tool_use')
+              if (content.length) {
+                loopMessages.push({ role: 'assistant', content })
+                loopMessages.push({ role: 'user', content: upload.needsAnswer
+                  ? '请调用 answer_uploaded_options 提交全部选项的逐图判读。'
+                  : '请先用绘图工具按读图记录画齐全部电路。接线无法确定时，用 clarify 说明存疑处。' })
+                reply = { ...reply, blocks: reply.blocks.slice(0, roundStart), stopReason: undefined }
+                continue
+              }
+            }
             break
           }
           const roundAssistantContent: AssistantBlockParam[] = []
@@ -1546,6 +1576,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
                 parseError = '工具参数 JSON 格式错误：' + (err instanceof Error ? err.message : String(err))
               }
             }
+            if (upload && !requestTools?.some(tool => tool.name === call.name)) {
+              parseError = '请使用本轮提供的工具，先核对读图或验图结果，再进行下一步。'
+            }
             if (parseError) {
               toolResults.push({
                 type: 'tool_result',
@@ -1555,11 +1588,12 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               })
               continue
             }
-            const outcome = executeCircuitTool(call.name, parsedInput, workingWorkspace, {
-              inquiryMode,
-              realLabMode,
-              preserveUploadedLayout,
-            })
+            const outcome = executeCircuitTool(call.name, parsedInput, workingWorkspace, toolOptions)
+            if (outcome.finalText !== undefined) {
+              optionAnswer = outcome.finalText
+              reply = { ...reply, stopReason: 'end_turn', blocks: [...reply.blocks.slice(0, roundStart), { type: 'text', text: optionAnswer }] }
+              break
+            }
             if (!outcome.isError && !outcome.readOnly) {
               workingWorkspace = outcome.workspace
               usedCircuitTool = true
@@ -1572,6 +1606,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               ...(outcome.isError ? { is_error: true } : {}),
             })
           }
+          if (optionAnswer) {
+            break
+          }
           loopMessages.push(
             { role: 'assistant', content: roundAssistantContent },
             { role: 'user', content: toolResults }
@@ -1581,32 +1618,28 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         if (drawingFor(sessionId)?.workspace !== base) {
           throw new Error('生成期间画布已有新修改，请按当前接线重新提问。')
         }
-        let settled = settleReply(reply, 'done', Date.now())
-        if (usedCircuitTool) {
-          if (realLabMeta) {
-            const targetIdx = workingWorkspace.active
-            workingWorkspace = {
-              ...workingWorkspace,
-              graphs: workingWorkspace.graphs.map((g, idx) =>
-                idx === targetIdx
-                  ? {
-                      ...g,
-                      realLab: {
-                        ...g.realLab,
-                        photoFileId: realLabMeta.photoFileId,
-                        photoName: realLabMeta.photoName,
-                        symptom: realLabMeta.symptom,
-                        ...(realLabMeta.symptomNote ? { symptomNote: realLabMeta.symptomNote } : {}),
-                        stage: g.realLab?.stage ?? 'verify',
-                      },
-                    }
-                  : g
-              ),
-            }
+        if (usedCircuitTool && realLabMeta) {
+          const targetIdx = workingWorkspace.active
+          workingWorkspace = {
+            ...workingWorkspace,
+            graphs: workingWorkspace.graphs.map((g, idx) =>
+              idx === targetIdx
+                ? {
+                    ...g,
+                    realLab: {
+                      ...g.realLab,
+                      photoFileId: realLabMeta.photoFileId,
+                      photoName: realLabMeta.photoName,
+                      symptom: realLabMeta.symptom,
+                      ...(realLabMeta.symptomNote ? { symptomNote: realLabMeta.symptomNote } : {}),
+                      stage: g.realLab?.stage ?? 'verify',
+                    },
+                  }
+                : g
+            ),
           }
-          settled = applyToolWorkspace(settled, base, workingWorkspace, explanationOnly)
         }
-        reply = completeCanvasReply(settled, base)
+        reply = finishDrawing(settleReply(reply, 'done', Date.now()))
         break
       } catch (error) {
         if (controller.signal.aborted) {
@@ -1644,11 +1677,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             })
           } else {
             try {
-              let settled = settleReply(reply, 'done', Date.now())
-              if (usedCircuitTool) {
-                settled = applyToolWorkspace(settled, base, workingWorkspace, explanationOnly)
-              }
-              reply = completeCanvasReply(settled, base)
+              reply = finishDrawing(settleReply(reply, 'done', Date.now()))
             } catch (e) {
               reply = settleReply(reply, 'error', Date.now(), {
                 kind: 'protocol',
