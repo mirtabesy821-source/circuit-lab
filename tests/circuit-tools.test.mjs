@@ -26,7 +26,7 @@ const { useSettings } = await import('../src/services/settings.ts')
 const { emptyWorkspace } = await import('../src/features/experiment/editorGraph.ts')
 const { inspectCircuit } = await import('../src/features/experiment/inspectCircuit.ts')
 const { routeCircuit } = await import('../src/features/experiment/wireRoute.ts')
-const { composeCircuit, executeCircuitTool } =
+const { composeCircuit, executeCircuitTool, getCircuitClientTools } =
   await import('../src/features/experiment/circuitTools.ts')
 const { generateSchematicVariants } =
   await import('../src/features/experiment/schematicVariants.ts')
@@ -612,4 +612,109 @@ test('compose_circuit with row-ordered components+nets auto-routes zero-crossing
     assert.equal(new Set([layered.L1.y, layered.L2.y, layered.L3.y]).size, 3)
     assert.ok(layered.S.y > layered.L1.y && layered.S.y > layered.L2.y && layered.S.y > layered.L3.y)
   }
+})
+
+test('preserveUploadedLayout gates tool schema and rejects equivalent branches/trunk redraws', () => {
+  const gatedTools = getCircuitClientTools({ preserveUploadedLayout: true })
+  assert.equal(gatedTools.some((t) => t.name === 'open_experiment'), false)
+  const composeTool = gatedTools.find((t) => t.name === 'compose_circuit')
+  assert.ok(composeTool)
+  assert.equal('branches' in composeTool.input_schema.properties, false)
+  assert.equal('trunk' in composeTool.input_schema.properties, false)
+  assert.deepEqual(composeTool.input_schema.required, ['title', 'components', 'nets'])
+  assert.ok(composeTool.input_schema.properties.components.items.required.includes('row'))
+
+  const multiTool = gatedTools.find((t) => t.name === 'compose_circuits')
+  assert.ok(multiTool)
+  assert.equal('branches' in multiTool.input_schema.properties.circuits.items.properties, false)
+  assert.equal('trunk' in multiTool.input_schema.properties.circuits.items.properties, false)
+
+  const opts = { preserveUploadedLayout: true }
+  const tmpl = executeCircuitTool(
+    'open_experiment',
+    { circuit: 'two_lamps_parallel' },
+    emptyWorkspace(),
+    opts
+  )
+  assert.equal(tmpl.isError, true)
+
+  const branchesCall = executeCircuitTool(
+    'compose_circuit',
+    {
+      title: '等价重画',
+      branches: [[{ kind: 'lamp', id: 'L1' }], [{ kind: 'lamp', id: 'L2' }]],
+      trunk: [{ kind: 'switch', id: 'S' }, { kind: 'cell', id: 'E' }],
+    },
+    emptyWorkspace(),
+    opts
+  )
+  assert.equal(branchesCall.isError, true)
+
+  const missingRowCall = executeCircuitTool(
+    'compose_circuit',
+    {
+      title: '缺少行号',
+      components: [
+        { id: 'S', kind: 'switch' },
+        { id: 'E', kind: 'cell' },
+        { id: 'L1', kind: 'lamp', row: 1 },
+      ],
+      nets: [['S.b', 'E.a'], ['S.a', 'L1.a'], ['E.b', 'L1.b']],
+    },
+    emptyWorkspace(),
+    opts
+  )
+  assert.equal(missingRowCall.isError, true)
+
+  const okCall = executeCircuitTool(
+    'compose_circuit',
+    {
+      title: '按原图排布',
+      components: [
+        { id: 'S', kind: 'switch', row: 0, closed: false },
+        { id: 'E', kind: 'cell', row: 0 },
+        { id: 'L1', kind: 'lamp', row: 1 },
+        { id: 'L2', kind: 'lamp', row: 1 },
+        { id: 'L3', kind: 'lamp', row: 1 },
+      ],
+      nets: [
+        ['S.b', 'E.a'],
+        ['S.a', 'L1.a', 'L2.b', 'L3.a'],
+        ['E.b', 'L3.b', 'L2.a', 'L1.b'],
+      ],
+    },
+    emptyWorkspace(),
+    opts
+  )
+  assert.equal(okCall.isError, false, okCall.output)
+  const okReport = JSON.parse(okCall.output)
+  assert.deepEqual(okReport.visualRows, ['第0行: S, E', '第1行: L1, L2, L3'])
+  assert.equal(okReport.layoutQuality.crowded, false)
+  assert.equal(okReport.layoutQuality.crossingGaps, 0)
+
+  const editPreserved = executeCircuitTool(
+    'edit_circuit',
+    {
+      title: '默认保留坐标',
+      edits: [
+        { op: 'add', kind: 'switch', id: 'S', x: 150, y: 85, closed: false },
+        { op: 'add', kind: 'cell', id: 'E', x: 310, y: 85 },
+        { op: 'add', kind: 'lamp', id: 'L1', x: 110, y: 265 },
+        { op: 'add', kind: 'lamp', id: 'L2', x: 240, y: 265 },
+        { op: 'add', kind: 'lamp', id: 'L3', x: 370, y: 265 },
+        { op: 'connect', from: 'S.b', to: 'E.a' },
+        { op: 'connect', from: 'S.a', to: 'L1.a' },
+        { op: 'connect', from: 'L1.b', to: 'L2.a' },
+        { op: 'connect', from: 'L2.b', to: 'L3.a' },
+        { op: 'connect', from: 'L3.b', to: 'E.b' },
+        { op: 'connect', from: 'L1.a', to: 'L2.b' },
+        { op: 'connect', from: 'L1.b', to: 'L3.b' },
+      ],
+    },
+    emptyWorkspace(),
+    opts
+  )
+  assert.equal(editPreserved.isError, false, editPreserved.output)
+  const editReport = JSON.parse(editPreserved.output)
+  assert.deepEqual(editReport.visualRows, ['第0行: S, E', '第1行: L1, L2, L3'])
 })

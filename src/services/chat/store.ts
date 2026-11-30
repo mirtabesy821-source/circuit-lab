@@ -1358,13 +1358,23 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           initial.thinking ?? false,
           latestReminder
         )
+        const preserveUploadedLayout = prepared.question.files.length > 0 && !realLabMeta
         const basePrompt = await loadTeachingSkill(controller.signal, schoolStage)
+        const uploadedLayoutAddendum = preserveUploadedLayout
+          ? [
+              '【本轮强制校验·逐行抄录上传图排布】',
+              '1. 先数清图片中有几排水平元件：同一横排的所有元件必须填写相同的 row（例如最上排 S、E 填 row: 0，下排一字排开的 L1、L2、L3 三盏灯必须全部填 row: 1，绝对禁止拆成 row: 0, 1, 2 三行！）。',
+              '2. nets 必须按图片里每盏灯左右接线柱的实际连线抄录（例如下方左灯右端与中灯左端共点、中灯右端与右灯左端共点），不要把三盏灯的 .a 全部改写成同一组而破坏原图接法。',
+              '3. 调用工具后必须核对返回的 visualRows 是否与图片一致；若不一致，立刻重新调用修正，确认一致后再向学生输出解析。',
+            ].join('\n')
+          : ''
         const systemPrompt = [
           basePrompt,
           realLabMeta
             ? buildRealLabSystemAddendum(realLabMeta.symptom, realLabMeta.symptomNote, inquiryMode)
             : '',
           inquiryMode ? buildInquirySystemAddendum(graph) : '',
+          uploadedLayoutAddendum,
         ]
           .filter(Boolean)
           .join('\n')
@@ -1396,7 +1406,10 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           }
           const allowClientTools = round < MAX_TOOL_ROUNDS && !prepared.prefix
           const requestTools = allowClientTools
-            ? [...serverTools(initial.search ?? false), ...getCircuitClientTools({ inquiryMode, realLabMode })]
+            ? [
+                ...serverTools(initial.search ?? false),
+                ...getCircuitClientTools({ inquiryMode, realLabMode, preserveUploadedLayout }),
+              ]
             : serverTools(initial.search ?? false)
           const events = streamMessage(
             useSettings.getState().apiKey ?? '',
@@ -1545,6 +1558,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             const outcome = executeCircuitTool(call.name, parsedInput, workingWorkspace, {
               inquiryMode,
               realLabMode,
+              preserveUploadedLayout,
             })
             if (!outcome.isError && !outcome.readOnly) {
               workingWorkspace = outcome.workspace

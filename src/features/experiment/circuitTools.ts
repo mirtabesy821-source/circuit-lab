@@ -375,11 +375,118 @@ const REAL_LAB_EXTRA_TOOLS: ClientToolDefinition[] = [
   },
 ]
 
+function strictTerminalFields() {
+  const baseComponents = terminalFields.components
+  const baseProps = baseComponents.items.properties
+  return {
+    components: {
+      ...baseComponents,
+      items: {
+        ...baseComponents.items,
+        required: ['id', 'kind', 'row'],
+        properties: {
+          ...baseProps,
+          row: {
+            ...baseProps.row,
+            description:
+              '必填！该元件在上传图片中的实际视觉行号（最上排为 0，下一排为 1……严禁把图片中同一横排的多个元件拆到不同 row！）',
+          },
+        },
+      },
+    },
+    nets: {
+      ...terminalFields.nets,
+      description:
+        '按原图真实导线逐点抄录的物理共点端子组（不要把原图拆改重排成标准并联，严禁把所有元件的 .a 都强行归到一组）。用 元件ID.a/b/c/d/e 或角色表示；每个物理端子最多出现一次。',
+    },
+  }
+}
+
+function omitKeys(obj: Record<string, unknown>, keys: readonly string[]) {
+  return Object.fromEntries(Object.entries(obj).filter(([key]) => !keys.includes(key)))
+}
+
 export function getCircuitClientTools(options?: {
   inquiryMode?: boolean
   realLabMode?: boolean
+  preserveUploadedLayout?: boolean
 }): ClientToolDefinition[] {
-  const tools = [...CIRCUIT_CLIENT_TOOLS]
+  const preserve = Boolean(options?.preserveUploadedLayout)
+  const baseTools = preserve
+    ? CIRCUIT_CLIENT_TOOLS.filter((tool) => tool.name !== 'open_experiment').map((tool) => {
+        if (tool.name === 'compose_circuit') {
+          const props = omitKeys(tool.input_schema.properties, [
+            'branches',
+            'trunk',
+            'railMeter',
+            'voltmeters',
+            'currentLabels',
+          ])
+          return {
+            ...tool,
+            input_schema: {
+              ...tool.input_schema,
+              properties: { ...props, ...strictTerminalFields() },
+              required: ['title', 'components', 'nets'],
+            },
+          }
+        }
+        if (tool.name === 'compose_circuits') {
+          const circuitsSchema = tool.input_schema.properties.circuits as {
+            items: { properties: Record<string, unknown>; [key: string]: unknown }
+            [key: string]: unknown
+          }
+          const itemProps = omitKeys(circuitsSchema.items.properties, [
+            'branches',
+            'trunk',
+            'railMeter',
+            'voltmeters',
+            'currentLabels',
+          ])
+          return {
+            ...tool,
+            input_schema: {
+              ...tool.input_schema,
+              properties: {
+                ...tool.input_schema.properties,
+                circuits: {
+                  ...circuitsSchema,
+                  items: {
+                    ...circuitsSchema.items,
+                    properties: {
+                      ...itemProps,
+                      ...strictTerminalFields(),
+                      rearrange: {
+                        type: 'boolean',
+                        description: '使用 edits 时默认 false（保留原图坐标），除非明确需要重排才传 true',
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          }
+        }
+        if (tool.name === 'edit_circuit') {
+          return {
+            ...tool,
+            input_schema: {
+              ...tool.input_schema,
+              properties: {
+                ...tool.input_schema.properties,
+                rearrange: {
+                  type: 'boolean',
+                  description:
+                    '是否按教材规则重排位置。本轮包含用户上传的电路图，默认 false（保留原图坐标与跨线拐角）。',
+                },
+              },
+            },
+          }
+        }
+        return tool
+      })
+    : [...CIRCUIT_CLIENT_TOOLS]
+  const tools = [...baseTools]
   if (options?.inquiryMode) {
     tools.push(...INQUIRY_EXTRA_TOOLS)
   }
@@ -966,7 +1073,34 @@ function buildGraphFromSpec(raw: unknown): CircuitGraph {
   return composeCircuit(raw)
 }
 
-function inspectSingleGraphForTool(graph: CircuitGraph, index?: number, cases?: unknown) {
+function summarizeVisualRows(graph: CircuitGraph): string[] {
+  const devices = graph.parts
+    .filter((p) => p.kind !== 'junction')
+    .sort((a, b) => a.y - b.y || a.x - b.x || a.id.localeCompare(b.id))
+  const rows: Piece[][] = []
+  for (const part of devices) {
+    const last = rows[rows.length - 1]
+    if (last && Math.abs(part.y - last[0].y) <= 24) {
+      last.push(part)
+    } else {
+      rows.push([part])
+    }
+  }
+  return rows.map(
+    (row, idx) =>
+      `第${idx}行: ${row
+        .sort((a, b) => a.x - b.x || a.id.localeCompare(b.id))
+        .map((p) => p.id)
+        .join(', ')}`
+  )
+}
+
+function inspectSingleGraphForTool(
+  graph: CircuitGraph,
+  index?: number,
+  cases?: unknown,
+  preserveUploadedLayout?: boolean
+) {
   const initial = inspectCircuit(graph)
   const closedGraph: CircuitGraph = {
     ...graph,
@@ -998,6 +1132,7 @@ function inspectSingleGraphForTool(graph: CircuitGraph, index?: number, cases?: 
     summary: {
       ...(index !== undefined ? { index } : {}),
       title: graph.title,
+      ...(preserveUploadedLayout ? { visualRows: summarizeVisualRows(graph) } : {}),
       ...(verification && { verification }),
       partIds: graph.parts.filter((p) => p.kind !== 'junction').map((p) => p.id),
       wires: graph.wires,
@@ -1037,29 +1172,43 @@ function inspectSingleGraphForTool(graph: CircuitGraph, index?: number, cases?: 
   }
 }
 
-export function inspectWorkspaceForTool(workspace: Workspace, casesByGraph?: Map<number, unknown>) {
+export function inspectWorkspaceForTool(
+  workspace: Workspace,
+  casesByGraph?: Map<number, unknown>,
+  preserveUploadedLayout?: boolean
+) {
+  const rowCheckHint = preserveUploadedLayout
+    ? ' 请核对 visualRows 是否与上传原图的横排分布一致（例如原图同一横排的三盏灯必须在同一行，不能拆成三行），确认一致后再作答。'
+    : ''
   if (workspace.graphs.length === 1) {
-    const { summary, needsReview } = inspectSingleGraphForTool(workspace.graphs[0], undefined, casesByGraph?.get(0))
+    const { summary, needsReview } = inspectSingleGraphForTool(
+      workspace.graphs[0],
+      undefined,
+      casesByGraph?.get(0),
+      preserveUploadedLayout
+    )
     return {
       ...summary,
-      reviewHint: summary.verification && summary.verification.status !== 'pass'
+      reviewHint: (summary.verification && summary.verification.status !== 'pass'
         ? '按题意验图尚未全部通过，请逐项核对 verification 的期望、实际值或未验证原因。'
         : needsReview
         ? '自检发现接线/极性异常或布线拥堵：若非题设故意演示的故障，请再调用一次工具修正后再输出解答。'
-        : '自检通过（电路拓扑与布线正常），请直接向学生输出中文解析正文，不要在正文中再输出 circuit 代码块。',
+        : '自检通过（电路拓扑与布线正常），请直接向学生输出中文解析正文，不要在正文中再输出 circuit 代码块。') + rowCheckHint,
     }
   }
-  const results = workspace.graphs.map((g, i) => inspectSingleGraphForTool(g, i, casesByGraph?.get(i)))
+  const results = workspace.graphs.map((g, i) =>
+    inspectSingleGraphForTool(g, i, casesByGraph?.get(i), preserveUploadedLayout)
+  )
   const anyCrowded = results.some((r) => r.summary.layoutQuality.crowded)
   return {
     graphCount: workspace.graphs.length,
     activeIndex: workspace.active,
     graphs: results.map((r) => r.summary),
-    reviewHint: results.some(r => r.summary.verification && r.summary.verification.status !== 'pass')
+    reviewHint: (results.some(r => r.summary.verification && r.summary.verification.status !== 'pass')
       ? '请逐图核对 verification 中失败或未验证的项目。'
       : anyCrowded
       ? '部分电路图布局较拥挤，可用 edit_circuit 配合 graphIndex 调整元件位置后输出逐图解析。'
-      : '多图已全部生成：请核对每幅图是否忠实还原了题设（包括错误选项中的故意故障），确认无误后逐图向学生输出分析正文。',
+      : '多图已全部生成：请核对每幅图是否忠实还原了题设（包括错误选项中的故意故障），确认无误后逐图向学生输出分析正文。') + rowCheckHint,
   }
 }
 
@@ -1075,9 +1224,10 @@ export function executeCircuitTool(
   name: string,
   input: Record<string, unknown>,
   workspace: Workspace,
-  options?: { inquiryMode?: boolean; realLabMode?: boolean }
+  options?: { inquiryMode?: boolean; realLabMode?: boolean; preserveUploadedLayout?: boolean }
 ): ToolExecutionOutcome {
   try {
+    const preserve = Boolean(options?.preserveUploadedLayout)
     if (name === 'verify_circuit') {
       const index = input.graphIndex === undefined ? workspace.active : input.graphIndex
       if (typeof index !== 'number' || !Number.isInteger(index) || !workspace.graphs[index]) {
@@ -1087,6 +1237,16 @@ export function executeCircuitTool(
       return { workspace, output: JSON.stringify({ graphIndex: index, verification }), isError: false, readOnly: true }
     }
     if (name === 'open_experiment') {
+      if (preserve) {
+        return {
+          workspace,
+          output: JSON.stringify({
+            error:
+              '本轮包含用户上传的电路图，禁止调用 open_experiment 套用标准模板。请改用 compose_circuit 的 components（每件必填原图视觉行号 row: 0, 1, 2...，同一横排元件填相同 row）+ nets 按原图排布忠实还原。',
+          }),
+          isError: true,
+        }
+      }
       let command: ExperimentCommand
       const circuit = input.circuit
       if (circuit === 'compare_experiments') {
@@ -1132,6 +1292,31 @@ export function executeCircuitTool(
     }
 
     if (name === 'compose_circuit') {
+      if (preserve) {
+        if (input.branches !== undefined || input.trunk !== undefined) {
+          return {
+            workspace,
+            output: JSON.stringify({
+              error:
+                '本轮包含用户上传的电路图，禁止使用 branches/trunk 等效重画。请改用 components（每件必填原图所在视觉行号 row: 0, 1, 2...）+ nets 按原图排布与物理接线柱忠实还原。',
+            }),
+            isError: true,
+          }
+        }
+        if (
+          !Array.isArray(input.components) ||
+          input.components.some((c) => !isRecord(c) || c.row === undefined)
+        ) {
+          return {
+            workspace,
+            output: JSON.stringify({
+              error:
+                '本轮包含用户上传的电路图，components 中每个元件都必须显式填写原图视觉行号 row（0 为最上排，图片中同一横排的元件必须填同一个 row），不可省略。',
+            }),
+            isError: true,
+          }
+        }
+      }
       const graph = composeCircuit(input)
       let next: Workspace
       if (input.mode === 'append') {
@@ -1161,7 +1346,9 @@ export function executeCircuitTool(
       }
       return {
         workspace: next,
-        output: JSON.stringify(inspectWorkspaceForTool(next, new Map([[next.active, input.cases]]))),
+        output: JSON.stringify(
+          inspectWorkspaceForTool(next, new Map([[next.active, input.cases]]), preserve)
+        ),
         isError: false,
       }
     }
@@ -1170,7 +1357,42 @@ export function executeCircuitTool(
       if (!Array.isArray(input.circuits) || input.circuits.length < 2 || input.circuits.length > 6) {
         throw new Error('compose_circuits 需要 2 至 6 幅电路图（circuits）')
       }
-      const graphs = input.circuits.map((spec) => buildGraphFromSpec(spec))
+      if (preserve) {
+        for (const spec of input.circuits) {
+          if (isRecord(spec) && (spec.branches !== undefined || spec.trunk !== undefined)) {
+            return {
+              workspace,
+              output: JSON.stringify({
+                error:
+                  '本轮包含用户上传的电路图，compose_circuits 中禁止使用 branches/trunk 等效重画。请改用 components（每件必填原图视觉行号 row）+ nets 或 edits 按原图排布还原。',
+              }),
+              isError: true,
+            }
+          }
+          if (
+            isRecord(spec) &&
+            spec.components !== undefined &&
+            (!Array.isArray(spec.components) ||
+              spec.components.some((c) => !isRecord(c) || c.row === undefined))
+          ) {
+            return {
+              workspace,
+              output: JSON.stringify({
+                error:
+                  '本轮包含用户上传的电路图，compose_circuits 中每个 components 元素都必须显式填写原图视觉行号 row。',
+              }),
+              isError: true,
+            }
+          }
+        }
+      }
+      const graphs = input.circuits.map((spec) =>
+        buildGraphFromSpec(
+          preserve && isRecord(spec) && Array.isArray(spec.edits) && spec.rearrange === undefined
+            ? { ...spec, rearrange: false }
+            : spec
+        )
+      )
       const cases = new Map(input.circuits.map((spec, i) => [i, spec.cases] as const))
       const next: Workspace = {
         active: 0,
@@ -1179,7 +1401,7 @@ export function executeCircuitTool(
       }
       return {
         workspace: next,
-        output: JSON.stringify(inspectWorkspaceForTool(next, cases)),
+        output: JSON.stringify(inspectWorkspaceForTool(next, cases, preserve)),
         isError: false,
       }
     }
@@ -1216,7 +1438,10 @@ export function executeCircuitTool(
         changed.title = input.title.trim()
       }
       let drawing = changed
-      const shouldRearrange = (!graph.parts.length && input.rearrange !== false) || input.rearrange === true
+      const effectiveRearrange =
+        input.rearrange === undefined ? (preserve ? false : undefined) : input.rearrange
+      const shouldRearrange =
+        (!graph.parts.length && effectiveRearrange !== false) || effectiveRearrange === true
       if (shouldRearrange) {
         const clean = changed.changes ? { ...changed, changes: undefined } : changed
         const textbook = layoutTextbookCircuit(clean)
@@ -1225,10 +1450,10 @@ export function executeCircuitTool(
         } else if (!graph.parts.length) {
           drawing = compactCircuitLayout(changed)
         }
-      } else if (!graph.parts.length && input.rearrange === false) {
+      } else if (!graph.parts.length && effectiveRearrange === false) {
         drawing = changed.changes ? { ...changed, changes: undefined } : changed
       }
-      if (shouldRearrange || (!graph.parts.length && input.rearrange === false)) {
+      if (shouldRearrange || (!graph.parts.length && effectiveRearrange === false)) {
         const short = inspectCircuit(drawing).findings.find(
           (f) => f.id.startsWith('switch-short:') || f.id.startsWith('short:')
         )
@@ -1242,7 +1467,8 @@ export function executeCircuitTool(
         output: JSON.stringify(
           inspectWorkspaceForTool(
             next,
-            input.cases === undefined ? undefined : new Map([[targetIndex, input.cases]])
+            input.cases === undefined ? undefined : new Map([[targetIndex, input.cases]]),
+            preserve
           )
         ),
         isError: false,
