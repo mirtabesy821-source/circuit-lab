@@ -239,3 +239,50 @@ test('edited appliance + lamp + switch parallel circuit yields curated clean var
   const variants = assertVariantsValid(mixedAppliance, 3, 4)
   assert.ok(variants.every((v) => !FORBIDDEN_VARIANT_IDS.has(v.id)))
 })
+
+test('inline bridge-wire three-lamp parallel diagram keeps original first and offers standard layered variant', () => {
+  const inlineBridgeParallel = applyEdits(emptyGraph('三灯一字跨线并联'), [
+    { op: 'add', kind: 'switch', id: 'S', x: 150, y: 85, closed: false },
+    { op: 'add', kind: 'cell', id: 'E', x: 310, y: 85 },
+    { op: 'add', kind: 'lamp', id: 'L1', x: 110, y: 265 },
+    { op: 'add', kind: 'lamp', id: 'L2', x: 240, y: 265 },
+    { op: 'add', kind: 'lamp', id: 'L3', x: 370, y: 265 },
+    { op: 'add', kind: 'junction', id: 'Jtl', x: 30, y: 85 },
+    { op: 'add', kind: 'junction', id: 'Jtr', x: 430, y: 85 },
+    { op: 'add', kind: 'junction', id: 'Jul', x: 30, y: 175 },
+    { op: 'add', kind: 'junction', id: 'Jur', x: 305, y: 175 },
+    { op: 'add', kind: 'junction', id: 'J23', x: 305, y: 265 },
+    { op: 'add', kind: 'junction', id: 'Jbl', x: 30, y: 265 },
+    { op: 'add', kind: 'junction', id: 'Jbr', x: 430, y: 265 },
+    { op: 'add', kind: 'junction', id: 'J12', x: 175, y: 265 },
+    { op: 'add', kind: 'junction', id: 'Jdl', x: 175, y: 345 },
+    { op: 'add', kind: 'junction', id: 'Jdr', x: 430, y: 345 },
+    { op: 'connect', from: 'Jtl.a', to: 'S.a' },
+    { op: 'connect', from: 'S.b', to: 'E.a' },
+    { op: 'connect', from: 'E.b', to: 'Jtr.a' },
+    { op: 'connect', from: 'Jtl.a', to: 'Jul.a' },
+    { op: 'connect', from: 'Jul.a', to: 'Jbl.a' },
+    { op: 'connect', from: 'Jbl.a', to: 'L1.a' },
+    { op: 'connect', from: 'Jul.a', to: 'Jur.a' },
+    { op: 'connect', from: 'Jur.a', to: 'J23.a' },
+    { op: 'connect', from: 'L1.b', to: 'J12.a' },
+    { op: 'connect', from: 'J12.a', to: 'L2.a' },
+    { op: 'connect', from: 'L2.b', to: 'J23.a' },
+    { op: 'connect', from: 'J23.a', to: 'L3.a' },
+    { op: 'connect', from: 'L3.b', to: 'Jbr.a' },
+    { op: 'connect', from: 'Jtr.a', to: 'Jbr.a' },
+    { op: 'connect', from: 'Jbr.a', to: 'Jdr.a' },
+    { op: 'connect', from: 'J12.a', to: 'Jdl.a' },
+    { op: 'connect', from: 'Jdl.a', to: 'Jdr.a' },
+  ])
+  const variants = assertVariantsValid(inlineBridgeParallel, 4, 5)
+  assert.equal(variants[0].id, 'standard')
+  assert.equal(variants[0].label, '原图画法')
+  assert.equal(variants[1].id, 'textbook_clean')
+  assert.equal(variants[1].label, '标准分层画法')
+
+  const layered = Object.fromEntries(variants[1].graph.parts.map((p) => [p.id, p]))
+  assert.equal(new Set([layered.L1.y, layered.L2.y, layered.L3.y]).size, 3)
+  assert.ok(layered.S.y > layered.L1.y && layered.S.y > layered.L2.y && layered.S.y > layered.L3.y)
+  assert.equal(layered.S.y, layered.E.y)
+})

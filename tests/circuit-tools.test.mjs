@@ -416,3 +416,92 @@ test('compose_circuits builds all four quiz diagrams in one workspace and edit_c
   assert.equal(edited.workspace.graphs[1].parts.find((p) => p.id === 'L2')?.closed, false)
   assert.equal(edited.workspace.graphs[0].parts.find((p) => p.id === 'L2')?.closed, true)
 })
+
+test('edit_circuit with rearrange: false preserves uploaded inline bridge parallel layout and verifies cases', () => {
+  const edits = [
+    { op: 'add', kind: 'switch', id: 'S', x: 150, y: 85, closed: false },
+    { op: 'add', kind: 'cell', id: 'E', x: 310, y: 85 },
+    { op: 'add', kind: 'lamp', id: 'L1', x: 110, y: 265 },
+    { op: 'add', kind: 'lamp', id: 'L2', x: 240, y: 265 },
+    { op: 'add', kind: 'lamp', id: 'L3', x: 370, y: 265 },
+    { op: 'add', kind: 'junction', id: 'Jtl', x: 30, y: 85 },
+    { op: 'add', kind: 'junction', id: 'Jtr', x: 430, y: 85 },
+    { op: 'add', kind: 'junction', id: 'Jul', x: 30, y: 175 },
+    { op: 'add', kind: 'junction', id: 'Jur', x: 305, y: 175 },
+    { op: 'add', kind: 'junction', id: 'J23', x: 305, y: 265 },
+    { op: 'add', kind: 'junction', id: 'Jbl', x: 30, y: 265 },
+    { op: 'add', kind: 'junction', id: 'Jbr', x: 430, y: 265 },
+    { op: 'add', kind: 'junction', id: 'J12', x: 175, y: 265 },
+    { op: 'add', kind: 'junction', id: 'Jdl', x: 175, y: 345 },
+    { op: 'add', kind: 'junction', id: 'Jdr', x: 430, y: 345 },
+    { op: 'connect', from: 'Jtl.a', to: 'S.a' },
+    { op: 'connect', from: 'S.b', to: 'E.a' },
+    { op: 'connect', from: 'E.b', to: 'Jtr.a' },
+    { op: 'connect', from: 'Jtl.a', to: 'Jul.a' },
+    { op: 'connect', from: 'Jul.a', to: 'Jbl.a' },
+    { op: 'connect', from: 'Jbl.a', to: 'L1.a' },
+    { op: 'connect', from: 'Jul.a', to: 'Jur.a' },
+    { op: 'connect', from: 'Jur.a', to: 'J23.a' },
+    { op: 'connect', from: 'L1.b', to: 'J12.a' },
+    { op: 'connect', from: 'J12.a', to: 'L2.a' },
+    { op: 'connect', from: 'L2.b', to: 'J23.a' },
+    { op: 'connect', from: 'J23.a', to: 'L3.a' },
+    { op: 'connect', from: 'L3.b', to: 'Jbr.a' },
+    { op: 'connect', from: 'Jtr.a', to: 'Jbr.a' },
+    { op: 'connect', from: 'Jbr.a', to: 'Jdr.a' },
+    { op: 'connect', from: 'J12.a', to: 'Jdl.a' },
+    { op: 'connect', from: 'Jdl.a', to: 'Jdr.a' },
+  ]
+  const cases = [
+    {
+      label: '开关断开初态',
+      checks: [
+        { id: 'L1', quantity: 'live', expected: false },
+        { id: 'L2', quantity: 'live', expected: false },
+        { id: 'L3', quantity: 'live', expected: false },
+      ],
+    },
+    {
+      label: '闭合总开关三灯并联',
+      states: [{ id: 'S', closed: true }],
+      checks: [
+        { id: 'L1', quantity: 'live', expected: true },
+        { id: 'L2', quantity: 'live', expected: true },
+        { id: 'L3', quantity: 'live', expected: true },
+        { id: 'L1', quantity: 'voltage', expected: 3, tolerance: 0.001 },
+        { id: 'L2', quantity: 'voltage', expected: 3, tolerance: 0.001 },
+        { id: 'L3', quantity: 'voltage', expected: 3, tolerance: 0.001 },
+      ],
+    },
+  ]
+
+  const preserved = executeCircuitTool(
+    'edit_circuit',
+    { title: '三灯一字跨线并联', rearrange: false, edits, cases },
+    emptyWorkspace()
+  )
+  assert.equal(preserved.isError, false, preserved.output)
+  const graph = preserved.workspace.graphs[0]
+  assert.equal(graph.changes, undefined)
+  const parts = Object.fromEntries(graph.parts.map((p) => [p.id, p]))
+  assert.equal(parts.S.closed, false)
+  assert.equal(parts.S.y, parts.E.y)
+  assert.equal(parts.L1.y, parts.L2.y)
+  assert.equal(parts.L2.y, parts.L3.y)
+  assert.ok(parts.S.y < parts.L1.y)
+  assert.ok(parts.L1.x < parts.L2.x && parts.L2.x < parts.L3.x)
+
+  const report = JSON.parse(preserved.output)
+  assert.equal(report.layoutQuality.crowded, false)
+  assert.equal(report.layoutQuality.crossingGaps, 0)
+  assert.equal(report.verification.status, 'pass')
+
+  const rearranged = executeCircuitTool(
+    'edit_circuit',
+    { title: '自动规整对比', edits },
+    emptyWorkspace()
+  )
+  assert.equal(rearranged.isError, false, rearranged.output)
+  const layered = Object.fromEntries(rearranged.workspace.graphs[0].parts.map((p) => [p.id, p]))
+  assert.equal(new Set([layered.L1.y, layered.L2.y, layered.L3.y]).size, 3)
+})

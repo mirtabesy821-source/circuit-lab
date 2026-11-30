@@ -1345,11 +1345,11 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               (prepared.question.files.length > 0
                 ? realLabMeta
                   ? '\n\n本轮附件为学生真实实验桌的实拍照片，请忠实按照片中的实际接线（含错接、反接或短路）调用 compose_circuit 或 edit_circuit 还原数字孪生电路，并调用 register_real_lab_twin 登记识别摘要与存疑接线点，最后结合桌面实测现象给出排查建议。'
-                  : '\n\n请结合本轮附件中的题目作答。题意清楚时，同一轮先调用绘图工具画出与题图一致的电路图，保留开关与滑片初态。将读数或电流分析所需的操作写入 cases，在副本上按题意检验。多个独立电路用 compose_circuits 按题目顺序绘制并逐图分析。缺少决定接法的条件时，请说明具体疑点。'
+                  : '\n\n请结合本轮附件中的题目作答。题意清楚时，同一轮先调用绘图工具按原图排布与实际接线画出电路图，保留开关与滑片初态（若附图是非标准/变形/跨线排布，务必用 edit_circuit 并传 rearrange: false 忠实保留原图方位和跨线，不要改画成等效标准图；标准画法会在「换种画法」中自动提供）。将读数或电流分析所需的操作写入 cases，在副本上按题意检验。多个独立电路用 compose_circuits 按题目顺序绘制并逐图分析。缺少决定接法的条件时，请说明具体疑点。'
                 : '') +
               '\n\n画布协议 editable-v1。' +
               (graph.parts.length === 0
-                ? '（当前为空白画布。单图选 open_experiment 或 compose_circuit，多端图用 components 和 nets。同题多图用 compose_circuits。）'
+                ? '（当前为空白画布。复原非标准/跨线/手绘原图排布用 edit_circuit 并传 rearrange: false；标准单图选 open_experiment 或 compose_circuit，多端图用 components 和 nets。同题多图用 compose_circuits。）'
                 : '（修改现图用 edit_circuit，只读验图用 verify_circuit，解释已标记的故障用 explain_fault。）') +
               '以下是当前选中电路的数据快照：\n' +
               snapshot,

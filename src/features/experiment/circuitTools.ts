@@ -236,7 +236,7 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
   {
     name: 'edit_circuit',
     description:
-      '对当前画布（或指定 graphIndex 的电路图）执行精确增删改、移动、翻转/竖放或改线操作。用于按学生要求修改现有电路，或搭建变压器/继电器/双控开关/桥式电路等特殊拓扑。',
+      '对当前画布（或指定 graphIndex 的电路图）执行精确增删改、移动、翻转/竖放或改线操作。用于按学生要求修改现有电路，搭建特殊拓扑，或配合 rearrange: false 忠实复原用户上传的跨线/变形/手绘原图排布。',
     input_schema: {
       type: 'object',
       properties: {
@@ -245,7 +245,12 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
           type: 'number',
           description: '可选：多图工作区中要修改的电路序号（从 0 开始，默认当前选中图）',
         },
-        rearrange: { type: 'boolean', description: '是否尝试按教材规则重新规整位置' },
+        rearrange: {
+          type: 'boolean',
+          description:
+            '是否按教材规则重排位置。空白画布新建时默认 true；复原用户上传的跨线/变形/手绘原图排布时务必传 false 以保留原图坐标与跨线拐角。',
+        },
+        cases: questionCases,
         edits: {
           type: 'array',
           items: {
@@ -1204,7 +1209,8 @@ export function executeCircuitTool(
         changed.title = input.title.trim()
       }
       let drawing = changed
-      if (!graph.parts.length || input.rearrange === true) {
+      const shouldRearrange = (!graph.parts.length && input.rearrange !== false) || input.rearrange === true
+      if (shouldRearrange) {
         const clean = changed.changes ? { ...changed, changes: undefined } : changed
         const textbook = layoutTextbookCircuit(clean)
         if (textbook !== clean) {
@@ -1212,6 +1218,10 @@ export function executeCircuitTool(
         } else if (!graph.parts.length) {
           drawing = compactCircuitLayout(changed)
         }
+      } else if (!graph.parts.length && input.rearrange === false) {
+        drawing = changed.changes ? { ...changed, changes: undefined } : changed
+      }
+      if (shouldRearrange || (!graph.parts.length && input.rearrange === false)) {
         const short = inspectCircuit(drawing).findings.find(
           (f) => f.id.startsWith('switch-short:') || f.id.startsWith('short:')
         )
@@ -1222,7 +1232,12 @@ export function executeCircuitTool(
       const next = editGraph(workspace, targetIndex, drawing)
       return {
         workspace: next,
-        output: JSON.stringify(inspectWorkspaceForTool(next)),
+        output: JSON.stringify(
+          inspectWorkspaceForTool(
+            next,
+            input.cases === undefined ? undefined : new Map([[targetIndex, input.cases]])
+          )
+        ),
         isError: false,
       }
     }

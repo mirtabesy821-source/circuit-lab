@@ -279,6 +279,29 @@ function visualSignature(graph: CircuitGraph) {
     .join(';')
 }
 
+function structuralSignature(graph: CircuitGraph): string {
+  const devices = graph.parts
+    .filter((p) => p.kind !== 'junction')
+    .sort((a, b) => a.y - b.y || a.x - b.x || a.id.localeCompare(b.id))
+  const rows: Piece[][] = []
+  for (const part of devices) {
+    const last = rows[rows.length - 1]
+    if (last && Math.abs(part.y - last[0].y) <= 24) {
+      last.push(part)
+    } else {
+      rows.push([part])
+    }
+  }
+  return rows
+    .map((row) =>
+      row
+        .sort((a, b) => a.x - b.x || a.id.localeCompare(b.id))
+        .map((p) => `${p.id}:${p.rotation ?? 0}:${p.flipped ? 1 : 0}`)
+        .join(',')
+    )
+    .join('|')
+}
+
 function finalizeVariant(
   original: CircuitGraph,
   parts: Piece[],
@@ -578,6 +601,51 @@ function acceptVariant(candidate: CircuitGraph | undefined, original: CircuitGra
   )
 }
 
+function isAlreadyLayeredTextbook(parsed: ReturnType<typeof analyzeSeriesParallel>): boolean {
+  if (!parsed) {
+    return false
+  }
+  let logicalRows: Step[][]
+  if (parsed.kind === 'parallel') {
+    logicalRows = [...parsed.branches, parsed.supplyRow]
+  } else {
+    const first = parsed.loop.findIndex((s) => s.part.kind !== 'switch')
+    const last = parsed.loop.findLastIndex((s) => s.part.kind !== 'switch')
+    if (first < 0) {
+      return false
+    }
+    const loadRow = parsed.loop.slice(first, last + 1)
+    const supplyRow: Step[] = [
+      ...parsed.loop.slice(0, first),
+      { part: parsed.supply, left: parsed.pos, right: parsed.neg, reversed: false },
+      ...parsed.loop.slice(last + 1),
+    ]
+    logicalRows = [loadRow, supplyRow]
+  }
+  if (logicalRows.length < 2) {
+    return false
+  }
+  const rowYs: number[] = []
+  for (const row of logicalRows) {
+    if (row.some((s) => Boolean(s.part.rotation))) {
+      return false
+    }
+    const ys = row.map((s) => s.part.y)
+    if (Math.max(...ys) - Math.min(...ys) > 24) {
+      return false
+    }
+    rowYs.push(ys[0])
+  }
+  const supplyY = rowYs[rowYs.length - 1]
+  const sortedYs = [...rowYs].sort((a, b) => a - b)
+  for (let i = 1; i < sortedYs.length; i++) {
+    if (sortedYs[i] - sortedYs[i - 1] <= 24) {
+      return false
+    }
+  }
+  return supplyY === sortedYs[0] || supplyY === sortedYs[sortedYs.length - 1]
+}
+
 /** Generate curated, textbook-quality equivalent schematic drawing variants for student practice. */
 export function generateSchematicVariants(graph: CircuitGraph): SchematicVariant[] {
   const variants: SchematicVariant[] = [
@@ -592,19 +660,46 @@ export function generateSchematicVariants(graph: CircuitGraph): SchematicVariant
     return variants
   }
   const seen = new Set<string>([visualSignature(graph)])
+  const seenStructures = new Set<string>([structuralSignature(graph)])
   const pushIfValid = (id: string, label: string, description: string, candidate?: CircuitGraph) => {
     if (!acceptVariant(candidate, graph)) {
-      return
+      return false
     }
     const sig = visualSignature(candidate)
-    if (seen.has(sig)) {
-      return
+    const structSig = structuralSignature(candidate)
+    if (seen.has(sig) || seenStructures.has(structSig)) {
+      return false
     }
     seen.add(sig)
+    seenStructures.add(structSig)
     variants.push({ id, label, description, graph: candidate })
+    return true
   }
 
   const parsed = analyzeSeriesParallel(graph)
+  const cleanSource = { ...graph, changes: undefined, focus: undefined, explanation: undefined }
+  const textbook = layoutTextbookCircuit(cleanSource)
+  let textbookCandidate: CircuitGraph | undefined
+  if (!isAlreadyLayeredTextbook(parsed) && textbook !== cleanSource) {
+    const candidate: CircuitGraph = {
+      ...graph,
+      parts: textbook.parts,
+      wires: textbook.wires,
+    }
+    if (
+      pushIfValid(
+        'textbook_clean',
+        '标准分层画法',
+        '按教材标准水平分层母线展开的等效电路图。',
+        candidate
+      )
+    ) {
+      textbookCandidate = candidate
+      variants[0].label = '原图画法'
+      variants[0].description = '当前电路原图画法'
+    }
+  }
+
   if (parsed) {
     if (parsed.kind === 'series') {
       pushIfValid(
@@ -674,29 +769,14 @@ export function generateSchematicVariants(graph: CircuitGraph): SchematicVariant
 
   // Fallback transforms only for mixed/rheostat/multiport topologies or when no structured variant applied.
   if (!parsed || variants.length === 1) {
-    const cleanSource = { ...graph, changes: undefined, focus: undefined, explanation: undefined }
-    const textbook = layoutTextbookCircuit(cleanSource)
-    let mirrorBase = graph
-    if (textbook !== cleanSource) {
-      const textbookCandidate: CircuitGraph = {
-        ...graph,
-        parts: textbook.parts,
-        wires: textbook.wires,
-      }
-      if (acceptVariant(textbookCandidate, graph)) {
-        mirrorBase = textbookCandidate
-        pushIfValid(
-          'textbook_clean',
-          '规范整理画法',
-          '按标准水平分层母线展开的等效电路图。',
-          textbookCandidate
-        )
-      }
-    } else {
+    let mirrorBase = textbookCandidate ?? graph
+    if (!textbookCandidate && textbook === cleanSource) {
       const compacted = compactCircuitLayout(cleanSource)
-      if (compacted !== cleanSource && acceptVariant(compacted, graph)) {
-        mirrorBase = compacted
+      if (
+        compacted !== cleanSource &&
         pushIfValid('compact_clean', '紧凑整理画法', '紧凑整理后的等效电路图。', compacted)
+      ) {
+        mirrorBase = compacted
       }
     }
     pushIfValid(
