@@ -28,6 +28,8 @@ const { inspectCircuit } = await import('../src/features/experiment/inspectCircu
 const { routeCircuit } = await import('../src/features/experiment/wireRoute.ts')
 const { composeCircuit, executeCircuitTool } =
   await import('../src/features/experiment/circuitTools.ts')
+const { generateSchematicVariants } =
+  await import('../src/features/experiment/schematicVariants.ts')
 const { applyToolWorkspace, completeCanvasReply, conversationText, getSessionCanvas } =
   await import('../src/features/experiment/sessionCanvas.ts')
 resolver.deregister()
@@ -504,4 +506,110 @@ test('edit_circuit with rearrange: false preserves uploaded inline bridge parall
   assert.equal(rearranged.isError, false, rearranged.output)
   const layered = Object.fromEntries(rearranged.workspace.graphs[0].parts.map((p) => [p.id, p]))
   assert.equal(new Set([layered.L1.y, layered.L2.y, layered.L3.y]).size, 3)
+})
+
+test('compose_circuit with row-ordered components+nets auto-routes zero-crossing upper/lower bridges and surfaces layered variant', () => {
+  const cases = [
+    {
+      label: '初态断开',
+      checks: [
+        { id: 'L1', quantity: 'live', expected: false },
+        { id: 'L2', quantity: 'live', expected: false },
+        { id: 'L3', quantity: 'live', expected: false },
+      ],
+    },
+    {
+      label: '闭合总开关',
+      states: [{ id: 'S', closed: true }],
+      checks: [
+        { id: 'L1', quantity: 'live', expected: true },
+        { id: 'L2', quantity: 'live', expected: true },
+        { id: 'L3', quantity: 'live', expected: true },
+        { id: 'L1', quantity: 'voltage', expected: 3, tolerance: 0.001 },
+        { id: 'L2', quantity: 'voltage', expected: 3, tolerance: 0.001 },
+        { id: 'L3', quantity: 'voltage', expected: 3, tolerance: 0.001 },
+      ],
+    },
+  ]
+
+  const specs = [
+    {
+      title: '手绘三灯并联·正序',
+      components: [
+        { id: 'S', kind: 'switch', row: 0, closed: false },
+        { id: 'E', kind: 'cell', row: 0 },
+        { id: 'L1', kind: 'lamp', row: 1 },
+        { id: 'L2', kind: 'lamp', row: 1 },
+        { id: 'L3', kind: 'lamp', row: 1 },
+      ],
+      nets: [
+        ['S.b', 'E.a'],
+        ['S.a', 'L1.a', 'L2.b', 'L3.a'],
+        ['E.b', 'L3.b', 'L2.a', 'L1.b'],
+      ],
+      cases,
+    },
+    {
+      title: '手绘三灯并联·逆序',
+      components: [
+        { id: 'S', kind: 'switch', row: 0, closed: false },
+        { id: 'E', kind: 'cell', row: 0 },
+        { id: 'L1', kind: 'lamp', row: 1 },
+        { id: 'L2', kind: 'lamp', row: 1 },
+        { id: 'L3', kind: 'lamp', row: 1 },
+      ],
+      nets: [
+        ['E.b', 'L1.b', 'L2.a', 'L3.b'],
+        ['L3.a', 'L2.b', 'L1.a', 'S.a'],
+        ['E.a', 'S.b'],
+      ],
+      cases,
+    },
+    {
+      title: '手绘三灯并联·电源翻转',
+      components: [
+        { id: 'S', kind: 'switch', row: 0, closed: false },
+        { id: 'E', kind: 'cell', row: 0, flipped: true },
+        { id: 'L1', kind: 'lamp', row: 1 },
+        { id: 'L2', kind: 'lamp', row: 1 },
+        { id: 'L3', kind: 'lamp', row: 1 },
+      ],
+      nets: [
+        ['S.b', 'E.b'],
+        ['S.a', 'L1.a', 'L2.b', 'L3.a'],
+        ['E.a', 'L3.b', 'L2.a', 'L1.b'],
+      ],
+      cases,
+    },
+  ]
+
+  for (const spec of specs) {
+    const outcome = executeCircuitTool('compose_circuit', spec, emptyWorkspace())
+    assert.equal(outcome.isError, false, outcome.output)
+    const report = JSON.parse(outcome.output)
+    assert.equal(report.layoutQuality.crowded, false)
+    assert.equal(report.layoutQuality.crossingGaps, 0)
+    assert.equal(report.verification.status, 'pass')
+
+    const graph = outcome.workspace.graphs[0]
+    const parts = Object.fromEntries(graph.parts.map((p) => [p.id, p]))
+    assert.equal(parts.S.closed, false)
+    assert.equal(parts.S.y, parts.E.y)
+    assert.equal(parts.L1.y, parts.L2.y)
+    assert.equal(parts.L2.y, parts.L3.y)
+    assert.ok(parts.S.y < parts.L1.y)
+    assert.ok(parts.L1.x < parts.L2.x && parts.L2.x < parts.L3.x)
+
+    const junctions = graph.parts.filter((p) => p.kind === 'junction')
+    assert.ok(junctions.some((j) => j.y > parts.S.y && j.y < parts.L1.y))
+    assert.ok(junctions.some((j) => j.y > parts.L1.y))
+
+    const variants = generateSchematicVariants(graph)
+    assert.equal(variants[0].label, '原图画法')
+    assert.equal(variants[1].id, 'textbook_clean')
+    assert.equal(variants[1].label, '标准分层画法')
+    const layered = Object.fromEntries(variants[1].graph.parts.map((p) => [p.id, p]))
+    assert.equal(new Set([layered.L1.y, layered.L2.y, layered.L3.y]).size, 3)
+    assert.ok(layered.S.y > layered.L1.y && layered.S.y > layered.L2.y && layered.S.y > layered.L3.y)
+  }
 })

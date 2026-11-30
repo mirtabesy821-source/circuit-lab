@@ -22,6 +22,10 @@ test('each generation loads the backend instructions, including after an update'
   const signal = new AbortController().signal
   const instructions = await loadTeachingSkill(signal)
   assert.ok(instructions.includes(skill.instructions))
+  assert.ok(instructions.includes('最高优先级'))
+  assert.ok(instructions.indexOf('最高优先级') < instructions.indexOf(skill.instructions))
+  assert.match(instructions, /row/)
+  assert.match(instructions, /nets/)
   assert.match(instructions, /rearrange:\s*false/)
   assert.match(instructions, /换种画法/)
   const measurementBlock = instructions.match(

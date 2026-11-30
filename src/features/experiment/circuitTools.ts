@@ -1,5 +1,5 @@
 import type { ClientToolDefinition } from '../../services/api/types.js'
-import { LEFT_RAIL, RIGHT_RAIL } from './board.js'
+import { LEFT_RAIL, RIGHT_RAIL, VIEW_WIDTH } from './board.js'
 import {
   parseExperimentResponse,
   type ApplianceId,
@@ -13,6 +13,7 @@ import {
   emptyGraph,
   newPiece,
   pairKey,
+  partInsets,
   partNames,
   type CircuitGraph,
   type Edit,
@@ -39,7 +40,7 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
   {
     name: 'open_experiment',
     description:
-      '打开课内标准电路模板。两灯串并联、两灯并联测电流（含甲图接线）、伏安法测电阻、串并联对照与家庭用电优先使用此工具，可附加自定义 title。',
+      '打开课内标准电路模板（仅用于本身为标准排布的课内实验或纯文字设计题；若用户上传的图片本身是跨线、变形或非标准手绘图，禁止套用模板重画，改用 compose_circuit 的 components(带 row) + nets 按原图排布还原）。',
     input_schema: {
       type: 'object',
       properties: {
@@ -83,7 +84,7 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
   {
     name: 'compose_circuit',
     description:
-      '常规串并联传 branches 和 trunk，多端分压、双掷开关和特殊接法传 components 和 nets。平台生成可编辑教材图。支持 mode="append" 或 graphIndex。',
+      '【最高优先级】复原用户上传或手绘原图（尤其含跨线、变形、电源在上方或一字排开并联等非标准排布）时，必须使用 components(每件显式填 row: 0, 1, 2... 并按原图从左到右排列) + nets，平台会保留原图排布并自动画出上下跨线与母线，无需手算坐标；branches + trunk 仅限纯文字设计或原图本身就是标准底置干路分层图时使用。支持 mode="append" 或 graphIndex。',
     input_schema: {
       type: 'object',
       properties: {
@@ -101,7 +102,8 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
         },
         branches: {
           type: 'array',
-          description: '从上到下排列的支路数组（单回路传 1 条支路；并联传多条支路）。每条支路为从左到右串联的元件列表',
+          description:
+            '仅用于纯文字设计或原图本身就是“电源在底边、支路自上而下分层”的图；若上传原图排布与标准分层图不同，请改用 components(带 row) + nets。从上到下排列的支路数组',
           items: {
             type: 'array',
             items: {
@@ -130,7 +132,8 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
         },
         trunk: {
           type: 'array',
-          description: '底边干路从左到右串联的元件列表，必须包含且仅包含一个电源(cell 或 ac)',
+          description:
+            '底边干路从左到右串联的元件列表（仅配合 branches 使用，会将电源放到最底行；若原图电源在上方请用 components(row: 0) + nets）',
           items: {
             type: 'object',
             properties: {
@@ -200,7 +203,7 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
   {
     name: 'compose_circuits',
     description:
-      '一次性生成同一道题中的多个电路图（2 至 6 幅，如选择题四个选项 A/B/C/D 或判断题四幅图）。每图可用 branches+trunk 或 components+nets 声明拓扑，也可用 edits 还原指定接线。保留原题故障及初态，在各自 cases 的 states 中设置读数时的开关。',
+      '一次性生成同一道题中的多个电路图（2 至 6 幅，如选择题四个选项 A/B/C/D 或判断题四幅图）。复原非标准/跨线原图选项时优先用 components(带 row) + nets（或 edits + rearrange: false），保留原图排布、故障及初态，在各自 cases 的 states 中设置读数时的开关。',
     input_schema: {
       type: 'object',
       properties: {
@@ -972,7 +975,11 @@ function inspectSingleGraphForTool(graph: CircuitGraph, index?: number, cases?: 
   const hasOpenSwitch = graph.parts.some((p) => p.kind === 'switch' && !p.closed)
   const closed = hasOpenSwitch ? inspectCircuit(closedGraph) : initial
   const maxY = graph.parts.reduce((m, p) => Math.max(m, p.y + 70), 320)
-  const routed = routeCircuit(graph.parts, graph.wires, maxY)
+  const maxX = Math.max(
+    VIEW_WIDTH,
+    ...graph.parts.map((p) => p.x + partInsets(p.kind, p.rotation).right + 20)
+  )
+  const routed = routeCircuit(graph.parts, graph.wires, maxY, maxX)
   const crossingGaps = routed.routes.filter((r) => r.visible !== r.full).length
   const maxBends = routed.routes.reduce((m, r) => Math.max(m, Math.max(0, r.points.length - 2)), 0)
   const activeFindings = closed.findings.filter(
