@@ -166,12 +166,14 @@ export function editablePosition(
   { x, y }: Point,
   kind: Kind,
   rotation?: 270,
-  width = 8192,
+  width?: number,
   height = 8192
 ): Point {
-  const margin = partInsets(kind, rotation)
+  // A junction placed on an existing wire can lie inside the drag handle's screen margins.
+  const margin = kind === 'junction' && width === undefined
+    ? { left: 0, right: 0, top: 0, bottom: 0 } : partInsets(kind, rotation)
   return {
-    x: Math.max(margin.left, Math.min(Math.floor(width - margin.right), Math.round(x))),
+    x: Math.max(margin.left, Math.min(Math.floor((width ?? 8192) - margin.right), Math.round(x))),
     y: Math.max(margin.top, Math.min(Math.floor(height - margin.bottom), Math.round(y))),
   }
 }
@@ -247,6 +249,97 @@ export type Edit =
   | { op: 'adjust'; id: string; value: number }
   | { op: 'configure'; id: string; params?: Partial<PartParams> | null; name?: string }
 
+type WireHit = { point: Point; direction: Point }
+
+function inlinePosition(parts: Piece[], part: Piece, center: Point, verticalWire: boolean): Point {
+  const origin = editablePosition(center, part.kind, part.rotation)
+  if (part.kind === 'junction') {
+    return origin
+  }
+  const along = verticalWire ? 'y' : 'x', across = verticalWire ? 'x' : 'y'
+  function footprint(p: Piece, axis: 'x' | 'y') {
+    const ports = portsFor(p.kind, p.rotation, p.flipped).map(port => port[axis])
+    const body = p.kind === 'junction' ? 3 : 34
+    const caption = p.kind !== 'junction' && !p.rotation && axis === 'y' ? partInsets(p.kind).bottom : 0
+    return { min: Math.min(-body, ...ports), max: Math.max(body, caption, ...ports) }
+  }
+  const span = footprint(part, along), depth = footprint(part, across)
+  const blocked: { min: number; max: number }[] = []
+  for (const other of parts) {
+    if (other.id === part.id) {
+      continue
+    }
+    const edge = footprint(other, along)
+    if (origin[along] + span.max < other[along] + edge.min - 4 ||
+        origin[along] + span.min > other[along] + edge.max + 4) {
+      continue
+    }
+    const side = footprint(other, across)
+    blocked.push({
+      min: other[across] + side.min - depth.max - 8,
+      max: other[across] + side.max - depth.min + 8,
+    })
+  }
+  // On short wires, take the closest free position perpendicular to the original run.
+  const candidates = [origin[across], ...blocked.flatMap(({ min, max }) => [min, max])]
+  candidates.sort((a, b) => Math.abs(a - origin[across]) - Math.abs(b - origin[across]))
+  for (const value of candidates) {
+    const at = editablePosition({ ...origin, [across]: value }, part.kind, part.rotation)
+    if (blocked.every(({ min, max }) => at[across] <= min || at[across] >= max)) {
+      return at
+    }
+  }
+  throw new Error('导线两侧没有放置元件的空间')
+}
+
+function inlinePlacement(parts: Piece[], part: Piece, { point, direction }: WireHit) {
+  const pins = terminals(part)
+  // Use a fixed end and the wiper, the selected throw, or the primary/coil pair.
+  const last = part.kind === 'rheostat' ? 3 : part.kind === 'changeover' && !part.closed ? 2
+    : Math.min(1, pins.length - 1)
+  const offsets = portsFor(part.kind)
+  const vertical = Math.abs(offsets[last].y - offsets[0].y) > Math.abs(offsets[last].x - offsets[0].x)
+  const verticalWire = Math.abs(direction.y) > Math.abs(direction.x)
+  const rotation = pins.length === 1 ? part.rotation : vertical === verticalWire ? undefined : 270
+  const ports = portsFor(part.kind, rotation, part.flipped)
+  const a = ports[0], b = ports[last]
+  const forward = (b.x - a.x) * direction.x + (b.y - a.y) * direction.y >= 0
+  const center = { x: point.x - (a.x + b.x) / 2, y: point.y - (a.y + b.y) / 2 }
+  const position = inlinePosition(parts, { ...part, rotation }, center, verticalWire)
+  const edit: Edit = { op: 'move', id: part.id, rotation: rotation ?? null, ...position }
+  return { edit, entry: pins[forward ? 0 : last], exit: pins[forward ? last : 0] }
+}
+
+export function insertOnWire(graph: CircuitGraph, [from, to]: Wire, hit: WireHit, partId?: string) {
+  let placement: { edit: Edit; entry: string; exit: string }
+  if (partId === undefined) {
+    const id = nextId(graph.parts, 'junction')
+    placement = { edit: { op: 'add', kind: 'junction', id, ...hit.point }, entry: id + '.a', exit: id + '.a' }
+  } else {
+    const part = graph.parts.find(p => p.id === partId)
+    if (!part) {
+      throw new Error('找不到元件 ' + partId)
+    }
+    const pins = terminals(part)
+    if (graph.wires.some(([a, b]) => pins.includes(a) || pins.includes(b))) {
+      throw new Error('已接线的元件不能自动插入导线')
+    }
+    placement = inlinePlacement(graph.parts, part, hit)
+  }
+  const { edit, entry, exit } = placement
+  const next = applyEdits(graph, [
+    edit,
+    { op: 'disconnect', from, to },
+    { op: 'connect', from, to: entry },
+    { op: 'connect', from: exit, to },
+  ])
+  const label = graph.currentLabels?.[pairKey(from, to)]
+  if (label) {
+    next.currentLabels = { ...next.currentLabels, [pairKey(from, entry)]: label }
+  }
+  return next
+}
+
 export function markChanges(before: CircuitGraph, after: CircuitGraph): CircuitGraph {
   if (!before.parts.length) {
     return after
@@ -282,7 +375,7 @@ export function markChanges(before: CircuitGraph, after: CircuitGraph): CircuitG
   return { ...after, changes: changed ? { parts, wires, removedParts, removedWires } : undefined }
 }
 
-export function applyEdits(original: CircuitGraph, edits: Edit[]): CircuitGraph {
+export function applyEdits(original: CircuitGraph, edits: Edit[], { pruneDangling = false } = {}): CircuitGraph {
   let { parts, wires, checked } = original
   const hasRemoval = edits.some((e) => e.op === 'disconnect' || e.op === 'remove')
   const addedJunctions = new Set(
@@ -444,10 +537,28 @@ export function applyEdits(original: CircuitGraph, edits: Edit[]): CircuitGraph 
     }
   }
   if (hasRemoval) {
-    const wiredPins = new Set(wires.flat())
-    parts = parts.filter(
-      (p) => p.kind !== 'junction' || wiredPins.has(p.id + '.a') || addedJunctions.has(p.id)
-    )
+    const remaining = new Set(wires.map(([a, b]) => pairKey(a, b)))
+    const affected = original.wires.filter(([a, b]) => !remaining.has(pairKey(a, b))).flat()
+    const junctions = new Map(parts.filter(p => p.kind === 'junction' && !addedJunctions.has(p.id))
+      .map(p => [p.id + '.a', p]))
+    const removed = new Set<Piece>()
+    for (const pin of affected) {
+      const junction = junctions.get(pin)
+      if (!junction || removed.has(junction)) {
+        continue
+      }
+      const incident = wires.filter(w => w.includes(pin))
+      if (incident.length > (pruneDangling ? 1 : 0)) {
+        continue
+      }
+      removed.add(junction)
+      if (incident.length) {
+        const [a, b] = incident[0]
+        affected.push(a === pin ? b : a)
+        wires = wires.filter(w => w !== incident[0])
+      }
+    }
+    parts = parts.filter(p => !removed.has(p))
   }
   const onlyMoved = edits.every((e) => e.op === 'move')
   return markChanges(original, {

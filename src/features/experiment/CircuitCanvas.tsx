@@ -13,6 +13,7 @@ import {
   editGraph,
   emptyWorkspace,
   editablePosition,
+  insertOnWire,
   partInsets,
   markChanges,
   moveWiredPart,
@@ -21,10 +22,11 @@ import {
   type CircuitGraph,
   type Edit,
   type Piece,
+  type Wire,
   type Workspace,
 } from './editorGraph.js'
 import { inspectCircuit } from './inspectCircuit.js'
-import { routeCircuit } from './wireRoute.js'
+import { nearestWirePoint, physicalWirePoints, routeCircuit } from './wireRoute.js'
 import { captionText } from './partCaption.js'
 import { positionFaultNote } from './faultNoteLayout.js'
 import { compactCircuitLayout, layoutTextbookCircuit } from './textbookLayout.js'
@@ -54,7 +56,8 @@ type CircuitProps = {
 }
 type Selection =
   | { type: 'part'; id: string }
-  | { type: 'wire'; from: string; to: string; drawing: Drawing }
+  | { type: 'wire'; from: string; to: string; drawing: Drawing; hit: WireHit }
+type WireHit = NonNullable<ReturnType<typeof nearestWirePoint>>
 function coords(svg: SVGSVGElement, x: number, y: number): Point {
   const matrix = svg.getScreenCTM()
   if (!matrix) {
@@ -166,7 +169,7 @@ function Circuit({
   const initial = useRef(graph)
   const [selected, select] = useState<Selection>()
   const [startPin, setStartPin] = useState<string>()
-  const [preview, setPreview] = useState<{ id: string; point: Point }>()
+  const [preview, setPreview] = useState<{ id: string; point: Point; canInsert: boolean; target?: Wire }>()
   const [undo, setUndo] = useState<CircuitGraph[]>([])
   const [feedback, setFeedback] = useState('')
   const [drop, setDrop] = useState(false)
@@ -223,6 +226,8 @@ function Circuit({
     start: Point
     pointer: number
     moved: boolean
+    drawing: Drawing
+    canInsert: boolean
   }>()
   const ignoreClick = useRef(false)
   const { live, directions } = inspection
@@ -316,13 +321,23 @@ function Circuit({
     () => routeCircuit(graph.parts, graph.wires, physicalHeight, sheetWidth),
     [graph.parts, graph.wires, physicalHeight, sheetWidth]
   )
-  const physicalRouted = useMemo(
-    () => physicalParts === graph.parts ? settledRoutes
-      : routeCircuit(physicalParts, graph.wires, physicalHeight, sheetWidth, {
-          fast: true, settled: settledRoutes.routes,
-        }),
-    [physicalParts, graph.parts, graph.wires, physicalHeight, sheetWidth, settledRoutes]
+  const physicalPaths = useMemo(
+    () => settledRoutes.routes.map(route => physicalWirePoints(route.points, physicalHeight, sheetWidth)),
+    [settledRoutes, physicalHeight, sheetWidth]
   )
+  const physicalRouted = useMemo(() => {
+    if (physicalParts === graph.parts) {
+      return settledRoutes
+    }
+    if (preview?.canInsert) {
+      // Move the loose part's pins and captions without pushing its drop targets away.
+      const { pins, labels } = routeCircuit(physicalParts, [], physicalHeight, sheetWidth)
+      return { ...settledRoutes, pins, labels }
+    }
+    return routeCircuit(physicalParts, graph.wires, physicalHeight, sheetWidth, {
+      fast: true, settled: settledRoutes.routes,
+    })
+  }, [physicalParts, graph.parts, graph.wires, physicalHeight, sheetWidth, settledRoutes, preview?.canInsert])
   const schematicRouted = useMemo(
     () => isVariantActive
       ? routeCircuit(schematicGraph.parts, schematicGraph.wires, schematicHeight, sheetWidth)
@@ -472,7 +487,7 @@ function Circuit({
   }
   function change(edits: Edit[], record = true) {
     try {
-      commit(applyEdits(graph, edits), record)
+      commit(applyEdits(graph, edits, { pruneDangling: true }), record)
     } catch (e) {
       setFeedback(e instanceof Error ? e.message : String(e))
     }
@@ -483,6 +498,9 @@ function Circuit({
       return
     }
     if (!startPin) {
+      if (selected?.type === 'wire') {
+        select(undefined)
+      }
       setStartPin(pin)
       setFeedback('')
       return
@@ -491,6 +509,16 @@ function Circuit({
       change([{ op: 'connect', from: startPin, to: pin }])
     }
     setStartPin(undefined)
+  }
+  function insert(wire: Wire, hit: WireHit, partId?: string) {
+    try {
+      const next = insertOnWire(graph, wire, hit, partId)
+      commit(next)
+      select({ type: 'part', id: partId ?? next.parts[next.parts.length - 1].id })
+      setStartPin(undefined)
+    } catch (e) {
+      setFeedback(e instanceof Error ? e.message : String(e))
+    }
   }
   function remove() {
     if (!selected) {
@@ -527,6 +555,8 @@ function Circuit({
       start: coords(svg, e.clientX, e.clientY),
       pointer: e.pointerId,
       moved: false,
+      drawing,
+      canInsert: terminals(p).every(pin => !physicalDegree.has(pin)),
     }
     e.currentTarget.setPointerCapture(e.pointerId)
   }
@@ -540,23 +570,41 @@ function Circuit({
     const dx = now.x - gesture.start.x,
       dy = now.y - gesture.start.y
     gesture.moved ||= Math.hypot(dx, dy) > 4
+    const center = { x: gesture.origin.x + dx, y: gesture.origin.y + dy }
     const point = editablePosition(
-      { x: gesture.origin.x + dx, y: gesture.origin.y + dy },
+      center,
       gesture.origin.kind,
       gesture.origin.rotation,
       sheetWidth,
       physicalHeight
     )
+    let target: { wire: Wire; hit: WireHit } | undefined
+    const sheet = drawingAt(now)
+    if (gesture.moved && gesture.canInsert && sheet.name === gesture.drawing) {
+      const pointer = { x: now.x - sheet.x, y: now.y - sheet.y }
+      const radius = 12 / (scale * zoom)
+      for (const [i, route] of settledRoutes.routes.entries()) {
+        const points = sheet.name === 'physical' ? physicalPaths[i] : route.points
+        const hit = nearestWirePoint(points, center, radius) ?? nearestWirePoint(points, pointer, radius)
+        if (hit && (!target || hit.distance < target.hit.distance)) {
+          target = { wire: graph.wires[i], hit }
+        }
+      }
+    }
     if (end) {
       drag.current = undefined
       setPreview(undefined)
       ignoreClick.current = gesture.moved
       if (gesture.moved) {
-        select({ type: 'part', id: gesture.id })
-        change([{ op: 'move', id: gesture.id, ...point }])
+        if (target) {
+          insert(target.wire, target.hit, gesture.id)
+        } else {
+          select({ type: 'part', id: gesture.id })
+          change([{ op: 'move', id: gesture.id, ...point }])
+        }
       }
     } else if (gesture.moved) {
-      setPreview({ id: gesture.id, point })
+      setPreview({ id: gesture.id, point, canInsert: gesture.canInsert, target: target?.wire })
     }
   }
   function activate(p: Piece) {
@@ -1322,6 +1370,14 @@ function Circuit({
                   const route = activeRoutes[i]
                   const path = physical ? route.lead.d : route.full
                   const arrow = physical ? route.lead.arrow : route.arrow
+                  const points = physical ? physicalPaths[i] : route.points
+                  function selectWire(at: Point) {
+                    const hit = nearestWirePoint(points, at)
+                    if (hit) {
+                      select({ type: 'wire', from: a, to: b, drawing, hit })
+                      setStartPin(undefined)
+                    }
+                  }
                   const liveDir = blindTest ? undefined : activeDirections.get(key)
                   const shortDir = blindTest ? undefined : activeShortDirections.get(key)
                   const blockedDir = blindTest ? undefined : activeBlockedDirections.get(key)
@@ -1379,14 +1435,21 @@ function Circuit({
                       data-clue={clueSet.has(key) || undefined}
                       data-changed={changedWire || undefined}
                       data-chosen={chosen}
-                      onClick={() => {
-                        select({ type: 'wire', from: a, to: b, drawing })
-                        setStartPin(undefined)
+                      data-drop-target={(!variantView && drag.current?.drawing === drawing &&
+                        preview?.target === activeGraph.wires[i]) || undefined}
+                      onClick={(e) => {
+                        const svg = e.currentTarget.ownerSVGElement
+                        if (!svg) {
+                          return
+                        }
+                        const at = coords(svg, e.clientX, e.clientY)
+                        selectWire({ x: at.x - x, y: at.y - y })
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
+                        if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault()
-                          select({ type: 'wire', from: a, to: b, drawing })
+                          const a = points[0], b = points[1] ?? a
+                          selectWire(arrow ?? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
                         }
                       }}
                     >
@@ -1800,6 +1863,22 @@ function Circuit({
                       </g>
                     )
                   })}
+                {selected?.type === 'wire' && selected.drawing === drawing && selectedWireContext &&
+                  !variantView && !preview && (
+                    <g>
+                      <circle className={ui.insertPoint} cx={selected.hit.point.x} cy={selected.hit.point.y} r="3.5" />
+                      <foreignObject
+                        x={Math.max(2, Math.min(sheetWidth - 74, selected.hit.point.x - 36))}
+                        y={selected.hit.point.y < 34 ? selected.hit.point.y + 8 : selected.hit.point.y - 32}
+                        width="72" height="26"
+                      >
+                        <button type="button" className={ui.insertButton}
+                          onClick={() => insert([selected.from, selected.to], selected.hit)}>
+                          添加节点
+                        </button>
+                      </foreignObject>
+                    </g>
+                  )}
               </g>
             )
             })}
@@ -1950,7 +2029,7 @@ function Circuit({
               ? '已选 ' +
                 formatPinShort(startPin, graph.parts, graph.wires) +
                 '，请点另一个接线柱完成连线。'
-              : '点两个端子连线，点击元件可切换开关或设置参数，点击导线可查看状态或删除。')}
+              : '点两个端子连线，点元件切换开关或设置参数。点导线可查看状态、加节点或删除导线。将未接线元件拖到高亮导线上，松手即可接入。')}
           {startPin && <button onClick={() => setStartPin(undefined)}>取消接线</button>}
           {!inspectorOpen && selectedPart && selectedPart.kind !== 'junction' && (
             <button type="button" onClick={() => setInspectorOpen(true)}>

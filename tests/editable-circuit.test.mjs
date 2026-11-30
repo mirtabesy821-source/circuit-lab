@@ -14,7 +14,7 @@ const resolver = registerHooks({
     return next(id, context)
   },
 })
-const { applyEdits, emptyGraph, templateWorkspace } =
+const { applyEdits, emptyGraph, templateWorkspace, insertOnWire } =
   await import('../src/features/experiment/editorGraph.ts')
 const { inspectCircuit } = await import('../src/features/experiment/inspectCircuit.ts')
 const { routeCircuit } = await import('../src/features/experiment/wireRoute.ts')
@@ -24,6 +24,94 @@ const connect = (from, to) => ({ op: 'connect', from, to })
 const set = (id, closed) => ({ op: 'set', id, closed })
 const template = (circuit, switchPosition = 'main') =>
   templateWorkspace({ action: 'open_experiment', circuit, switchPosition }).graphs[0]
+
+test('a junction splits the selected wire at the clicked point and accepts a branch', () => {
+  const graph = applyEdits(template('two_lamps_series'), [set('S', true)])
+  const [from, to] = graph.wires[0]
+  const key = [from, to].sort().join('|')
+  graph.currentLabels = { [key]: 'I' }
+  const point = { x: 67, y: 85 }
+  const split = insertOnWire(graph, [from, to], { point, direction: { x: 1, y: 0 } })
+  const junction = split.parts.find(p => !graph.parts.some(old => old.id === p.id))
+  assert.deepEqual([junction.kind, junction.x, junction.y], ['junction', 67, 85])
+  const pin = junction.id + '.a'
+  assert.deepEqual(split.wires.filter(w => w.includes(pin)), [[from, pin], [pin, to]])
+  assert.equal(split.wires.some(w => w.includes(from) && w.includes(to)), false)
+  assert.deepEqual(Object.values(split.currentLabels), ['I'])
+  assert.equal(inspectCircuit(split).live.has('L1'), true)
+  const branched = applyEdits(split, [
+    { op: 'add', kind: 'lamp', id: 'extra', x: 160, y: 200 }, connect(pin, 'extra.a'),
+  ])
+  assert.equal(branched.wires.filter(w => w.includes(pin)).length, 3)
+})
+
+test('dropping a switch on a vertical wire puts its contacts in series and respects orientation', () => {
+  const graph = applyEdits(template('two_lamps_series'), [
+    set('S', true), { op: 'add', kind: 'switch', id: 'K', x: 65, y: 240 },
+  ])
+  const [from, to] = graph.wires.find(w => w.includes('Jleft0.a') && w.includes('Jleft1.a'))
+  const hit = { point: { x: 30, y: 134 }, direction: { x: 0, y: 1 } }
+  const split = insertOnWire(graph, [from, to], hit, 'K')
+  const inserted = split.parts.find(p => p.id === 'K')
+  assert.deepEqual([inserted.x, inserted.y, inserted.rotation], [30, 134, 270])
+  assert.deepEqual(split.wires.filter(w => w.includes('K.a') || w.includes('K.b')),
+    [[from, 'K.b'], ['K.a', to]])
+  assert.equal(inspectCircuit(split).live.has('L1'), false)
+  assert.equal(inspectCircuit(applyEdits(split, [set('K', true)])).live.has('L1'), true)
+  assert.throws(() => insertOnWire(split, split.wires[0], hit, 'K'), /已接线/)
+})
+
+test('canvas deletion follows loose elbows on both sides and stops at a surviving branch', () => {
+  const ids = ['T', 'J1', 'J2', 'J3', 'spare', 'loose']
+  const graph = applyEdits(emptyGraph(), [
+    ...ids.map((id, i) => ({ op: 'add', id, kind: 'junction', x: 65 + 30 * i, y: 90 })),
+    ...['A', 'B', 'C'].map((id, i) => ({ op: 'add', id, kind: 'lamp', x: 90 + 110 * i, y: 180 })),
+    connect('A.a', 'T.a'), connect('B.a', 'T.a'), connect('T.a', 'J1.a'),
+    connect('J1.a', 'J2.a'), connect('J2.a', 'J3.a'), connect('J3.a', 'C.a'),
+    connect('B.b', 'loose.a'),
+  ])
+  const cut = applyEdits(graph, [{ op: 'disconnect', from: 'J1.a', to: 'J2.a' }], { pruneDangling: true })
+  assert.deepEqual(cut.wires, [['A.a', 'T.a'], ['B.a', 'T.a'], ['B.b', 'loose.a']])
+  assert.deepEqual(cut.parts.map(p => p.id), ['T', 'spare', 'loose', 'A', 'B', 'C'])
+  assert.equal(cut.changes.removedWires.length, 4)
+  const removed = applyEdits(graph, [{ op: 'remove', id: 'C' }], { pruneDangling: true })
+  assert.deepEqual(removed.wires, cut.wires)
+})
+
+test('multi-terminal insertions use the wiper, selected throw, winding or coil, and earth uses its single pin', () => {
+  for (const [kind, contacts] of [
+    ['rheostat', ['a', 'd']], ['changeover', ['a', 'c']], ['transformer', ['a', 'b']],
+    ['relay', ['a', 'b']], ['earth', ['a', 'a']],
+  ]) {
+    const graph = applyEdits(emptyGraph(), [
+      { op: 'add', kind: 'lamp', id: 'L1', x: 80, y: 100 },
+      { op: 'add', kind: 'lamp', id: 'L2', x: 400, y: 100 },
+      { op: 'add', kind, id: 'P', x: 200, y: 220, flipped: true },
+      ...(kind === 'changeover' ? [set('P', false)] : []), connect('L1.b', 'L2.a'),
+    ])
+    const next = insertOnWire(graph, graph.wires[0], { point: { x: 240, y: 100 }, direction: { x: 1, y: 0 } }, 'P')
+    const used = next.wires.flat().filter(pin => pin.startsWith('P.')).sort()
+    assert.deepEqual(used, contacts.map(port => 'P.' + port), kind)
+    assert.equal(next.wires.length, 2)
+  }
+})
+
+test('wire edits keep edge junctions on the lead and short-wire insertions clear of neighboring parts', () => {
+  const graph = applyEdits(emptyGraph(), [
+    { op: 'add', kind: 'rheostat', id: 'R1', x: 100, y: 60 },
+    { op: 'add', kind: 'rheostat', id: 'R2', x: 190, y: 60 },
+    { op: 'add', kind: 'resistor', id: 'R3', x: 300, y: 190 },
+    connect('R1.d', 'R2.c'), connect('R1.b', 'R2.a'),
+  ])
+  const direction = { x: 1, y: 0 }
+  const split = insertOnWire(graph, graph.wires[0], { point: { x: 145, y: 18 }, direction })
+  assert.equal(split.parts.find(p => p.kind === 'junction').y, 18)
+  const inline = insertOnWire(graph, graph.wires[1], { point: { x: 145, y: 60 }, direction }, 'R3')
+  const resistor = inline.parts.find(p => p.id === 'R3')
+  assert.ok(Math.abs(resistor.y - 60) > 50)
+  assert.equal(resistor.x, 145)
+  assert.equal(routeCircuit(inline.parts, inline.wires, 300).crowded, false)
+})
 
 // Judge actual exported polylines, independently of the router's own collision score.
 function assertSeparate(routes, wires, pins) {

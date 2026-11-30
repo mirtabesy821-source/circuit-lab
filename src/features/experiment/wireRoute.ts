@@ -12,6 +12,25 @@ const length = (a: Point, b: Point) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y)
 const between = (n: number, a: number, b: number) => n >= Math.min(a, b) && n <= Math.max(a, b)
 const pointAt = (p: Point) => p.x + ' ' + p.y
 
+export function nearestWirePoint(points: Point[], target: Point, radius = Infinity) {
+  let nearest: { point: Point; direction: Point; distance: number } | undefined
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i]
+    const dx = b.x - a.x, dy = b.y - a.y
+    const squared = dx * dx + dy * dy
+    if (!squared) {
+      continue
+    }
+    const t = Math.max(0, Math.min(1, ((target.x - a.x) * dx + (target.y - a.y) * dy) / squared))
+    const point = { x: a.x + t * dx, y: a.y + t * dy }
+    const distance = Math.hypot(target.x - point.x, target.y - point.y)
+    if (distance <= radius && (!nearest || distance < nearest.distance)) {
+      nearest = { point, direction: { x: dx, y: dy }, distance }
+    }
+  }
+  return nearest
+}
+
 function arrowOn(a: Point, b: Point) {
   return {
     x: (a.x + b.x) / 2,
@@ -21,9 +40,8 @@ function arrowOn(a: Point, b: Point) {
 }
 
 // Trim each corner and bow the free span. Both ends stay anchored to the original terminals.
-function physicalLead(points: Point[], height: number, width: number) {
-  let d = 'M' + pointAt(points[0]),
-    longest = 0
+function traceLead(points: Point[], height: number, width: number, curve: (control: Point, end: Point) => void) {
+  let longest = 0
   let arrow
   const inset = (a: Point, b: Point, amount: number) => ({
     x: a.x + Math.sign(b.x - a.x) * amount,
@@ -45,15 +63,39 @@ function physicalLead(points: Point[], height: number, width: number) {
     const dx = p.x === q.x ? (p.x > width / 2 ? -slack : slack) : 0
     const dy = p.y === q.y ? (p.y > height - 20 ? -slack : slack) : 0
     if (i > 1) {
-      d += ' Q' + pointAt(p) + ' ' + pointAt(a)
+      curve(p, a)
     }
-    d += ' Q' + pointAt({ x: center.x + dx, y: center.y + dy }) + ' ' + pointAt(b)
+    curve({ x: center.x + dx, y: center.y + dy }, b)
     if (span > longest && span >= 12) {
       longest = span
       arrow = { ...center, x: center.x + dx / 2, y: center.y + dy / 2 }
     }
   }
+  return arrow
+}
+
+function physicalLead(points: Point[], height: number, width: number) {
+  let d = 'M' + pointAt(points[0])
+  const arrow = traceLead(points, height, width, (control, end) => {
+    d += ' Q' + pointAt(control) + ' ' + pointAt(end)
+  })
   return { d, arrow }
+}
+
+export function physicalWirePoints(points: Point[], height: number, width: number) {
+  const samples = [points[0]]
+  traceLead(points, height, width, (control, end) => {
+    const start = samples[samples.length - 1]
+    // Slack and corner radius are capped at 16 units; four chords track the curve within one unit.
+    for (let i = 1; i <= 4; i++) {
+      const t = i / 4, u = 1 - t
+      samples.push({
+        x: u * u * start.x + 2 * u * t * control.x + t * t * end.x,
+        y: u * u * start.y + 2 * u * t * control.y + t * t * end.y,
+      })
+    }
+  })
+  return samples
 }
 
 // An intersection is a point or a positive length of coincident wire.
