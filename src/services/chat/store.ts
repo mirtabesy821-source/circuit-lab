@@ -94,7 +94,8 @@ const FILE_RETRY_BASE_DELAY = 1000
 const MAX_TOOL_ROUNDS = 6
 const photoReadingPrompt = [
   '你正在转录学生上传的电路题图。先看当前附件，只读图与绘图；各小问、计算和验算留到电路显示后。',
-  '保留原图印刷字母作 id（如 E、S、A、B、L1、R），勿擅自加前缀。先看开关刀片与触点是否有空隙，按图面初态填 openSwitches，不要按题干“闭合开关后”改为闭合。沿长横线走到转角再沿竖线走到接入点；相邻元件可能经跨线连到不同母线。',
+  '若学生指定了题号（如“12题”），只读并只画该题对应的原图，忽略页内其他题目。局部无电源电路（如试触法、局部测电阻图）只抄原图现有元件，用 testPoints 标出 a/b/c 等具名测点，勿编造电源，系统会自动补齐虚线演示回路。',
+  '保留原图印刷字母作 id（如 E、S、A、B、L1、R、Rx），勿擅自加前缀。先看开关刀片与触点是否有空隙，按图面初态填 openSwitches，不要按题干“闭合开关后”改为闭合。沿长横线走到转角再沿竖线走到接入点；相邻元件可能经跨线连到不同母线。',
   '调用 read_uploaded_circuits 填写 diagrams。rows 从上到下、从左到右填元件对象（id、kind）；若各排元件数不等或含竖放元件需与上下排对齐，加填递增列序 col（0 起，如左侧竖放电源 col:0、上下横放元件 col:1、右侧竖放并联支路 col:2,3）。只抄看清的参数。',
   '所有竖放元件均填 aSide: "top" 或 "bottom"（不仅电源/开关，竖放灯/电阻/变阻器也填）；横放元件默认 a 在左、b 在右（电源正极长线和开关固定支点仍须填 aSide）。滑动变阻器(rheostat)必追滑片 P（a/b 为两端，c 靠 a 端、d 靠 b 端）；若滑片连到同侧母线或端头，把该端与 .c/.d 一并填入同一 net，勿漏连。',
   'bridges 填同行跨线的 row、pin 和 above/below；openSwitches 与 bridges 无则填 []。一次交齐即可出图；仅当行序和跨线不足以定位时用 preciseLayout:true。接点有决定性歧义时用 ```circuit 代码块输出 {"action":"clarify","question":"具体的疑点"}。',
@@ -128,12 +129,18 @@ function checkedPhotoGraph(graph: CircuitGraph, compact: boolean) {
         : from.x < to.x ? '向右' : '向左'
     }
   }
+  const hasAuxiliary = graph.parts.some(p => p.auxiliary)
   return {
     title: graph.title,
-    parts: graph.parts.filter(p => !compact || p.kind !== 'junction')
-      .map(({ id, kind, x, y, rotation, flipped, closed, params }) => ({ id, kind, x, y, rotation, flipped, closed, params })),
+    parts: graph.parts.filter(p => !compact || p.kind !== 'junction' || Boolean(p.nodeLabel))
+      .map(({ id, kind, x, y, rotation, flipped, closed, params, auxiliary, nodeLabel }) => ({
+        id, kind, x, y, rotation, flipped, closed, params,
+        ...(auxiliary ? { auxiliary: true } : {}),
+        ...(nodeLabel ? { nodeLabel } : {}),
+      })),
     ...(compact ? { nets: drawingNets(graph) } : { wires: graph.wires }),
     lampDirectionsWithSwitchesClosed,
+    ...(hasAuxiliary ? { auxiliaryNote: '标记 auxiliary:true 的元件与虚线回路为系统自动补齐的外接演示部分，非原题原有元件；讲解时须区分原题电路与补齐部分。' } : {}),
   }
 }
 

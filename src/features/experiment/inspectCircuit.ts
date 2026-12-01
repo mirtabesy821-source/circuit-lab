@@ -733,6 +733,9 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
       ) {
         continue
       }
+      if (p.kind === 'junction' && Boolean(p.nodeLabel) && count === 1) {
+        continue
+      }
       if (count === 0 || (p.kind === 'junction' && count === 1)) {
         hint(
           'loose:' + pin,

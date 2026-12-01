@@ -14,6 +14,7 @@ import {
   emptyWorkspace,
   editablePosition,
   insertOnWire,
+  isAuxiliaryWire,
   partDisplayAliases,
   partInsets,
   markChanges,
@@ -205,6 +206,8 @@ function Circuit({
   const inquiryCardKey = `${inquiryEpoch}:${schoolStage}:${topologyKey}:${graph.inquiry?.question ?? ''}`
   const showInquiry =
     inquiryMode && dismissedInquiryKey !== inquiryCardKey && Boolean(effectiveInquiry)
+  const hasAuxiliary =
+    graph.parts.some((p) => p.auxiliary) || Boolean(graph.auxiliaryWires?.length)
   const predictionLocked = Boolean(
     showInquiry && effectiveInquiry?.lockControls && !effectiveInquiry.prediction
   )
@@ -1025,6 +1028,8 @@ function Circuit({
                               flipped: orig ? orig.flipped : p.flipped,
                               closed: orig?.closed ?? p.kind !== 'switch',
                               setting: orig?.setting,
+                              ...(orig?.auxiliary ?? p.auxiliary ? { auxiliary: orig?.auxiliary ?? p.auxiliary } : {}),
+                              ...(orig?.nodeLabel ?? p.nodeLabel ? { nodeLabel: orig?.nodeLabel ?? p.nodeLabel } : {}),
                             }
                             if (orig?.params) {
                               next.params = orig.params
@@ -1124,8 +1129,41 @@ function Circuit({
           </div>
         </div>
       </div>
-      {(legendOpen || Boolean(graph.realLab) || showInquiry) && (
+      {(legendOpen || Boolean(graph.realLab) || showInquiry || hasAuxiliary) && (
         <div className={styles.stageMeta}>
+          {hasAuxiliary && (
+            <div className={styles.auxBanner} role="note" aria-label="补齐演示回路说明">
+              <span className={styles.auxBannerItem}>
+                <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
+                  <line
+                    x1="1"
+                    y1="5"
+                    x2="24"
+                    y2="5"
+                    stroke="var(--wire)"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                实线：原题电路
+              </span>
+              <span className={`${styles.auxBannerItem} ${styles.auxBannerNote}`}>
+                <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
+                  <line
+                    x1="1"
+                    y1="5"
+                    x2="24"
+                    y2="5"
+                    stroke="var(--aux-color)"
+                    strokeWidth="2"
+                    strokeDasharray="5 3"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                虚线蓝：程序自动补齐（非原题，可点击补齐开关/电源通电演示）
+              </span>
+            </div>
+          )}
           {legendOpen && (
             <div className={styles.legendBar} role="note" aria-label="电流状态颜色图例">
               <div className={styles.legendItems}>
@@ -1223,6 +1261,23 @@ function Circuit({
                       />
                     </svg>
                     本次修改
+                  </span>
+                )}
+                {hasAuxiliary && (
+                  <span className={styles.legendItem}>
+                    <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
+                      <line
+                        x1="1"
+                        y1="5"
+                        x2="24"
+                        y2="5"
+                        stroke="var(--aux-color)"
+                        strokeWidth="2"
+                        strokeDasharray="5 3"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                    自动补齐（非原题）
                   </span>
                 )}
               </div>
@@ -1455,12 +1510,14 @@ function Circuit({
                       : flowKind === 'blocked'
                         ? '，探路电流到达断点方向从 '
                         : '，电流从 '
+                  const auxWire = isAuxiliaryWire([a, b], activeParts, activeGraph.auxiliaryWires)
                   return (
                     <g
                       key={key}
                       tabIndex={0}
                       role="button"
                       aria-label={
+                        (auxWire ? '程序自动补齐导线（非原题） · ' : '') +
                         '导线 ' +
                         fromLabel +
                         ' 到 ' +
@@ -1473,6 +1530,7 @@ function Circuit({
                       }
                       aria-pressed={chosen}
                       className={ui.wire}
+                      data-auxiliary={auxWire || undefined}
                       data-live={!blindTest && activeLive.has(key)}
                       data-flow={flowKind}
                       data-clue={clueSet.has(key) || undefined}
@@ -1617,9 +1675,22 @@ function Circuit({
                       key={p.id}
                       transform={`translate(${p.x} ${p.y})`}
                       className={ui.component}
+                      data-auxiliary={p.auxiliary || undefined}
                       data-chosen={chosen}
                       data-joining={Boolean(startPin)}
                     >
+                      {p.auxiliary && !junction && (
+                        <rect
+                          className={ui.auxRing}
+                          x="-36"
+                          y={Math.min(-28, hitTop) - 2}
+                          width="72"
+                          height={hitBottom - Math.min(-28, hitTop) + 4}
+                          rx="9"
+                        >
+                          <title>程序自动补齐（非原题） · {displayId}</title>
+                        </rect>
+                      )}
                       {clueSet.has(p.id) && (
                         <rect
                           className={ui.clueRing}
@@ -1690,6 +1761,7 @@ function Circuit({
                         >
                           <title>
                             {p.id} · {name}
+                            {p.auxiliary ? ' · 程序自动补齐（非原题）' : ''}
                           </title>
                           <rect
                             className={styles.hitbox}
@@ -1734,6 +1806,7 @@ function Circuit({
                           {caption && label && (
                             <text
                               className={styles.partLabel}
+                              data-auxiliary={p.auxiliary || undefined}
                               x={caption.x - p.x}
                               y={caption.y - p.y}
                               style={{fontSize: caption.fontSize}}
@@ -1767,7 +1840,10 @@ function Circuit({
                             data-joined={connectedPins[i]}
                             data-spare={!connectedPins[i] && (i < 2 ? limitedRheostat : hideUnusedRheostatWiper)}
                             data-junction={junction}
-                            data-dot={(activeDegree.get(pin) ?? 0) >= (junction ? 3 : 2)}
+                            data-dot={
+                              Boolean(p.nodeLabel) ||
+                              (activeDegree.get(pin) ?? 0) >= (junction ? 3 : 2)
+                            }
                             onClick={() => connect(pin, drawing)}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' || e.key === ' ') {
@@ -1806,6 +1882,49 @@ function Circuit({
                                 {badge.text}
                               </text>
                             )}
+                            {junction && p.nodeLabel && (() => {
+                              let hasLeft = false
+                              let hasRight = false
+                              let hasUp = false
+                              let hasDown = false
+                              for (const [wa, wb] of activeGraph.wires) {
+                                if (wa !== pin && wb !== pin) {
+                                  continue
+                                }
+                                const otherPos = activePins.get(wa === pin ? wb : wa)
+                                if (!otherPos) {
+                                  continue
+                                }
+                                if (otherPos.x < point.x - 2) {
+                                  hasLeft = true
+                                } else if (otherPos.x > point.x + 2) {
+                                  hasRight = true
+                                }
+                                if (otherPos.y < point.y - 2) {
+                                  hasUp = true
+                                } else if (otherPos.y > point.y + 2) {
+                                  hasDown = true
+                                }
+                              }
+                              const tagOffset = !hasDown
+                                ? { dx: 0, dy: 16 }
+                                : !hasUp
+                                  ? { dx: 0, dy: -10 }
+                                  : !hasRight
+                                    ? { dx: 12, dy: 4 }
+                                    : !hasLeft
+                                      ? { dx: -12, dy: 4 }
+                                      : { dx: -11, dy: 15 }
+                              return (
+                                <text
+                                  className={styles.nodeTag}
+                                  x={x + tagOffset.dx}
+                                  y={tagOffset.dy}
+                                >
+                                  {p.nodeLabel}
+                                </text>
+                              )
+                            })()}
                           </g>
                         )
                       })}

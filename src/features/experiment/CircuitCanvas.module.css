@@ -7,6 +7,7 @@
   --blocked-color: #d97706;
   --blocked-pulse: #fde68a;
   --change-color: #7541ae;
+  --aux-color: #4f6bed;
   display: grid;
   align-content: start;
   gap: 10px;
@@ -69,6 +70,7 @@ body[data-ds-dark-theme] .circuit {
   --blocked-color: #f59f00;
   --blocked-pulse: #ffe066;
   --change-color: #d0a1ff;
+  --aux-color: #7b93ff;
 }
 .heading {
   display: flex;
@@ -491,4 +493,34 @@ body[data-ds-dark-theme] .circuit {
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
   line-height: 1.6;
+}
+.auxBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 6px 11px;
+  border-radius: 9px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+  background: color-mix(in srgb, var(--aux-color) 7%, var(--dsw-alias-bg-base));
+  border: 1px dashed color-mix(in srgb, var(--aux-color) 42%, transparent);
+}
+.auxBannerItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.auxBannerNote {
+  color: var(--aux-color);
+  font-weight: 500;
+}
+.nodeTag {
+  text-anchor: middle;
+  font: italic 700 13px Georgia, serif;
+  fill: var(--dsw-alias-label-primary);
+  stroke: var(--dsw-alias-bg-base);
+  stroke-width: 3px;
+  paint-order: stroke;
+  pointer-events: none;
 }

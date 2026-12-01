@@ -42,6 +42,8 @@ export type Piece = Point & {
   flipped?: boolean
   setting?: number
   params?: PartParams
+  auxiliary?: boolean
+  nodeLabel?: string
 }
 export type Wire = [string, string]
 export type InquiryPrediction = {
@@ -89,6 +91,7 @@ export type CircuitGraph = {
   parts: Piece[]
   wires: Wire[]
   currentLabels?: Record<string, string>
+  auxiliaryWires?: string[]
   checked: boolean
   changes?: { parts: string[]; wires: string[]; removedParts: string[]; removedWires: Wire[] }
   focus?: string
@@ -107,6 +110,17 @@ export const emptyWorkspace = (): Workspace => ({ active: 0, version: 0, graphs:
 export const isSupply = (p: Piece) => p.kind === 'ac' || p.kind === 'cell'
 export const terminals = (p: Piece) => portsFor(p.kind).map((_, i) => p.id + '.' + 'abcde'[i])
 export const pairKey = (a: string, b: string) => [a, b].sort().join('|')
+export function isAuxiliaryWire(
+  wire: Wire,
+  parts: readonly Piece[],
+  auxiliaryWires?: readonly string[]
+): boolean {
+  if (auxiliaryWires?.includes(pairKey(wire[0], wire[1]))) {
+    return true
+  }
+  const auxIds = new Set(parts.filter((p) => p.auxiliary).map((p) => p.id))
+  return auxIds.has(wire[0].split('.')[0]) || auxIds.has(wire[1].split('.')[0])
+}
 export function labelsOnWires(labels: CircuitGraph['currentLabels'], wires: Wire[]) {
   if (!labels) {
     return undefined

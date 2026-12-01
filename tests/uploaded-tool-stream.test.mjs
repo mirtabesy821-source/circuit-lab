@@ -405,6 +405,7 @@ test('a compact first reading draws from the recorded rows and nets, then restor
   assert.deepEqual(read.tools.map(tool => tool.name), ['read_uploaded_circuits'])
   const schema = read.tools[0].input_schema.properties
   assert.equal(schema.drawing, undefined)
+  assert.ok(schema.diagrams.items.properties.testPoints)
   const componentSchema = schema.diagrams.items.properties.rows.items.items.properties
   for (const key of ['id', 'kind', 'aSide', 'col']) assert.ok(componentSchema[key])
   assert.ok(read.system.length > 0 && read.system.length < 1500)

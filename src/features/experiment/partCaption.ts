@@ -73,7 +73,8 @@ export function planPartCaptions(parts: Piece[], width: number) {
     for (const p of parts) {
       if (
         p.kind === 'junction' ||
-        (!physical &&
+        (!p.auxiliary &&
+          !physical &&
           measurement &&
           counts.get(p.kind) === 1 &&
           ['ammeter', 'voltmeter'].includes(p.kind))
@@ -81,20 +82,22 @@ export function planPartCaptions(parts: Piece[], width: number) {
         continue
       }
       const symbol = (aliases.get(p.id) ?? p.id).replace(/\d/g, (n) => '₀₁₂₃₄₅₆₇₈₉'[Number(n)])
-      const title =
-        !physical && p.kind === 'cell' && p.name === '电池' && !usesBenchSupply(p, parts)
+      const title = p.auxiliary
+        ? p.name
+        : !physical && p.kind === 'cell' && p.name === '电池' && !usesBenchSupply(p, parts)
           ? symbol
           : isSupply(p) || (physical && Object.hasOwn(applianceNames, p.kind))
             ? displayPartName(p, parts)
             : symbol
-      const description =
-        !physical || isSupply(p) || title === p.name
+      const description = p.auxiliary
+        ? p.name
+        : !physical || isSupply(p) || title === p.name
           ? title
           : p.name.includes(p.id)
             ? p.name.replace(p.id, symbol)
             : p.name + ' ' + symbol
       const fontSize = physical ? 13 : 14
-      const withState = physical && !isSupply(p) && p.kind !== 'earth'
+      const withState = !p.auxiliary && physical && !isSupply(p) && p.kind !== 'earth'
       const reserve = !withState
         ? ''
         : p.kind === 'capacitor'

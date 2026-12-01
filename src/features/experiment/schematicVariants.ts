@@ -656,7 +656,11 @@ export function generateSchematicVariants(graph: CircuitGraph): SchematicVariant
       graph,
     },
   ]
-  if (graph.parts.filter((p) => p.kind !== 'junction').length < 2 || graph.wires.length < 2) {
+  if (
+    graph.parts.some((p) => p.auxiliary) ||
+    graph.parts.filter((p) => p.kind !== 'junction').length < 2 ||
+    graph.wires.length < 2
+  ) {
     return variants
   }
   const seen = new Set<string>([visualSignature(graph)])

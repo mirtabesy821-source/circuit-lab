@@ -1,5 +1,5 @@
 import type { ClientToolDefinition } from '../../services/api/types.js'
-import { terminals, type CircuitGraph } from './editorGraph.js'
+import { isAuxiliaryWire, terminals, type CircuitGraph } from './editorGraph.js'
 import { wireNodeGroups } from './inspectCircuit.js'
 import { terminalFields } from './terminalCircuit.js'
 import type { PhotoDrawingCheck } from './checkPrintedWiring.js'
@@ -12,7 +12,7 @@ type ASide = typeof aSides[number]
 const readSource: ClientToolDefinition = {
   name: 'read_uploaded_circuits',
   description:
-    '看整页，一次抄完每幅原图的元件、物理接线和跨线。单幅图立即绘制。图形选项逐幅登记并保留错接；仪表读数图和文字选项不单列。无法辨认关键接点或朝向时向学生追问。',
+    '若学生指定了题号（如“12题”“第2题”），只抄该题对应的原图，忽略页内其他题目；未指定时再看整页。一次抄完目标题目的元件、物理接线、跨线与测试点（a/b/c等）。单幅图立即绘制；无电源的局部电路按原图现有元件如实抄录，勿编造电源。图形选项逐幅登记并保留错接；仪表读数图和文字选项不单列。',
   input_schema: {
     type: 'object',
     required: ['choice', 'diagrams'],
@@ -59,6 +59,7 @@ const readSource: ClientToolDefinition = {
               description: '原图中断开的普通开关 ID；没有则留空数组。',
             },
             bridges: terminalFields.bridges,
+            testPoints: terminalFields.testPoints,
             preciseLayout: { type: 'boolean', description: '仅当行序和跨线不足以表达几何位置时填 true，下一步用 edit_circuit 指定接点和转角。' },
           },
         },
@@ -100,7 +101,7 @@ const answerOptions: ClientToolDefinition = {
 
 export function visualRows(graph: CircuitGraph): string[][] {
   const parts = graph.parts
-    .filter((p) => p.kind !== 'junction')
+    .filter((p) => p.kind !== 'junction' && !p.auxiliary)
     .sort((a, b) => a.y - b.y || a.x - b.x || a.id.localeCompare(b.id))
   const rows: (typeof parts)[] = []
   for (const p of parts) {
@@ -150,6 +151,7 @@ type Diagram = {
   openSwitches: string[]
   components?: ReturnType<typeof observedComponent>[]
   bridges?: unknown
+  testPoints?: unknown
   rowGapRatio?: number
   preciseLayout?: boolean
 }
@@ -162,9 +164,13 @@ function netSignature(groups: string[][]) {
 }
 
 export function drawingNets(graph: CircuitGraph) {
-  const devicePins = new Set(graph.parts.filter((p) => p.kind !== 'junction').flatMap(terminals))
+  const originalParts = graph.parts.filter((p) => !p.auxiliary)
+  const originalWires = graph.wires.filter(
+    (wire) => !isAuxiliaryWire(wire, graph.parts, graph.auxiliaryWires)
+  )
+  const devicePins = new Set(originalParts.filter((p) => p.kind !== 'junction').flatMap(terminals))
   const nets = new Map<string, string[]>()
-  for (const [pin, node] of wireNodeGroups(graph)) {
+  for (const [pin, node] of wireNodeGroups({ ...graph, parts: originalParts, wires: originalWires })) {
     if (!devicePins.has(pin)) {
       continue
     }
@@ -189,6 +195,9 @@ export class UploadedCircuits {
     this.inquiry = inquiry
   }
 
+  get isChoice() {
+    return this.choice
+  }
   get needsAnswer() {
     return this.choice && this.drawn && !this.inquiry
   }
@@ -304,6 +313,7 @@ export class UploadedCircuits {
       return {
         label: d.label.trim(), rows, nets: d.nets, openSwitches,
         ...(components && { components, bridges: d.bridges, preciseLayout: d.preciseLayout === true }),
+        ...(d.testPoints !== undefined && { testPoints: d.testPoints }),
         ...(this.photoCheck && diagrams.length === 1 && typeof d.rowGapRatio === 'number' && { rowGapRatio: d.rowGapRatio }),
       }
     })

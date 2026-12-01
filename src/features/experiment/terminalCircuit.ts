@@ -69,6 +69,19 @@ export const terminalFields = {
       },
     },
   },
+  testPoints: {
+    type: 'array',
+    maxItems: 12,
+    description: '可选：原图导线或端头上标出的具名测试点/活动触头（如试触法的 a、b、c），填 { label, pin }，pin 为对应元件端子（如 Rx.b、A.b、V.b）。',
+    items: {
+      type: 'object',
+      required: ['label', 'pin'],
+      properties: {
+        label: { type: 'string' },
+        pin: { type: 'string' },
+      },
+    },
+  },
 }
 
 export function terminalNames(parts: Piece[]) {
@@ -102,6 +115,7 @@ type PinInfo = { x: number; y: number; side: number; vertDir: number; row: numbe
 type Anchor = { pin: string; x: number; y: number; row: number; col: number; rowLen: number; side: number; vertDir: number; isRail?: boolean; isBus?: boolean }
 type BridgeSide = 'above' | 'below'
 type BridgeHint = { row: number; netIdx: number; pin: string; side: BridgeSide; heightRatio?: number }
+type TestPointHint = { label: string; pin: string }
 type BridgeTask = { netIdx: number; row: number; a: Anchor; b: Anchor; minX: number; maxX: number; side?: BridgeSide; preferredSide?: BridgeSide; heightRatio?: number }
 type RailSegment = { netIdx: number; x: number; points: { y: number; pin: string }[] }
 
@@ -238,6 +252,29 @@ function readBridgeHints(raw: unknown, names: Map<string, string>, nets: string[
   })
 }
 
+function readTestPoints(raw: unknown, names: Map<string, string>): TestPointHint[] {
+  if (raw === undefined) {
+    return []
+  }
+  if (!Array.isArray(raw) || raw.length > 12) {
+    throw new Error('测试点 testPoints 最多登记 12 项')
+  }
+  return raw.map((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error('每个 testPoints 项需要 label 与 pin')
+    }
+    const { label, pin: rawPin } = item as { label?: unknown; pin?: unknown }
+    if (typeof label !== 'string' || !label.trim() || label.trim().length > 8 || typeof rawPin !== 'string') {
+      throw new Error('测试点需要 1–8 个字符的 label 与有效端子 pin')
+    }
+    const pin = names.get(rawPin)
+    if (!pin) {
+      throw new Error('未知测试点端子 ' + rawPin)
+    }
+    return { label: label.trim(), pin }
+  })
+}
+
 /** Validate and resolve all net terminal names into canonical pin IDs. */
 function resolveNets(rawNets: unknown[], names: Map<string, string>): string[][] {
   const used = new Set<string>()
@@ -362,6 +399,7 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
   const names = terminalNames(preGraph.parts)
   const parsedNets = resolveNets(raw.nets, names)
   const hints = readBridgeHints(raw.bridges, names, parsedNets)
+  const testPointHints = readTestPoints(raw.testPoints, names)
   if (hints.length && !lines.every(line => line.every(item => item.row !== undefined))) {
     throw new Error('指定跨线时需要登记每个元件的原图行号')
   }
@@ -1074,5 +1112,89 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
     }
   }
 
-  return { ...applyEdits(graph, wiring), changes: undefined }
+  let builtGraph: CircuitGraph = { ...applyEdits(graph, wiring), changes: undefined }
+  if (testPointHints.length > 0) {
+    const parts = builtGraph.parts.map((p) => ({ ...p }))
+    let wires = [...builtGraph.wires]
+    const usedIds = new Set(parts.map((p) => p.id))
+    let ptSerial = 0
+    const nextPointId = () => {
+      let id: string
+      do {
+        id = 'Jpt' + ++ptSerial
+      } while (usedIds.has(id))
+      usedIds.add(id)
+      return id
+    }
+    const resolvePinCoord = (pinId: string) => {
+      const owner = parts.find((p) => p.id === pinOwnerId(pinId))
+      if (!owner) {
+        return { x: 0, y: 0 }
+      }
+      const idx = Math.max(0, terminals(owner).indexOf(pinId))
+      const offset = portsFor(owner.kind, owner.rotation, owner.flipped)[idx] ?? { x: 0, y: 0 }
+      return { x: owner.x + offset.x, y: owner.y + offset.y }
+    }
+    for (const { label, pin } of testPointHints) {
+      const directWires = wires
+        .map((w, idx) => ({ w, idx }))
+        .filter(({ w }) => w[0] === pin || w[1] === pin)
+      if (directWires.length === 0) {
+        if (parts.length >= 80) {
+          continue
+        }
+        const info = positions[pin]
+        const dx = info?.side ? info.side * 34 : info?.vertDir ? 0 : 34
+        const dy = info?.vertDir ? info.vertDir * 34 : 0
+        const pos = resolvePinCoord(pin)
+        const jId = nextPointId()
+        parts.push({
+          id: jId,
+          kind: 'junction',
+          name: '接线点',
+          x: pos.x + dx,
+          y: pos.y + dy,
+          closed: true,
+          nodeLabel: label,
+        })
+        wires.push([pin, jId + '.a'])
+        continue
+      }
+      let taggedExisting = false
+      for (const { w } of directWires) {
+        const other = w[0] === pin ? w[1] : w[0]
+        const jPart = parts.find((p) => p.kind === 'junction' && p.id + '.a' === other)
+        if (jPart && !jPart.nodeLabel) {
+          jPart.nodeLabel = label
+          taggedExisting = true
+          break
+        }
+      }
+      if (taggedExisting || parts.length >= 80) {
+        continue
+      }
+      const firstWire = directWires[0]
+      const otherPin = firstWire.w[0] === pin ? firstWire.w[1] : firstWire.w[0]
+      const p1 = resolvePinCoord(pin)
+      const p2 = resolvePinCoord(otherPin)
+      const jId = nextPointId()
+      parts.push({
+        id: jId,
+        kind: 'junction',
+        name: '接线点',
+        x: Math.round((p1.x + p2.x) / 2),
+        y: Math.round((p1.y + p2.y) / 2),
+        closed: true,
+        nodeLabel: label,
+      })
+      wires = [
+        ...wires.slice(0, firstWire.idx),
+        [pin, jId + '.a'],
+        [jId + '.a', otherPin],
+        ...wires.slice(firstWire.idx + 1),
+      ]
+    }
+    builtGraph = { ...builtGraph, parts, wires }
+  }
+  return builtGraph
 }

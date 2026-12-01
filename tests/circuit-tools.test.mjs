@@ -27,7 +27,7 @@ const resolver = registerHooks({
 
 const { readMessageEvent } = await import('../src/services/api/parseEvent.ts')
 const { useSettings } = await import('../src/services/settings.ts')
-const { applyEdits, emptyWorkspace } = await import('../src/features/experiment/editorGraph.ts')
+const { applyEdits, emptyWorkspace, isAuxiliaryWire } = await import('../src/features/experiment/editorGraph.ts')
 const { inspectCircuit, wireNodeGroups } = await import('../src/features/experiment/inspectCircuit.ts')
 const { routeCircuit } = await import('../src/features/experiment/wireRoute.ts')
 const { composeCircuit, executeCircuitTool, getCircuitClientTools } =
@@ -1104,4 +1104,144 @@ test('mixed vertical and horizontal rows route clean elbows without crossings or
   const ebIdx = graph.wires.findIndex(w => w.includes('E.b') && w.includes('A.a'))
   assert.ok(ebIdx >= 0)
   assert.ok(routed.routes[ebIdx].points.every(pt => pt.y >= cellE.y))
+})
+
+test('sourceless trial-touch partial circuit auto-completes with distinct auxiliary parts and labeled test points', () => {
+  const opts = { upload: new UploadedCircuits(false) }
+  const rows = [
+    [{ id: 'V', kind: 'voltmeter', col: 0, params: { internalResistance: 100 } }],
+    [
+      { id: 'Rx', kind: 'resistor', col: 0, params: { resistance: 5 } },
+      { id: 'A', kind: 'ammeter', col: 1, params: { internalResistance: 1 } },
+    ],
+  ]
+  const nets = [['V.a', 'Rx.a'], ['Rx.b', 'A.a']]
+  const testPoints = [
+    { label: 'a', pin: 'Rx.b' },
+    { label: 'b', pin: 'A.b' },
+    { label: 'c', pin: 'V.b' },
+  ]
+  const res = executeCircuitTool(
+    'read_uploaded_circuits',
+    { choice: false, diagrams: [{ label: '第12题 试触法', rows, nets, openSwitches: [], bridges: [], testPoints }] },
+    emptyWorkspace(),
+    opts
+  )
+  assert.equal(res.isError, false, res.output)
+  const report = JSON.parse(res.output)
+  assert.deepEqual(report.autoCompleted.auxiliaryPartIds.sort(), ['Eaux', 'Saux'])
+  assert.equal(report.layoutQuality.crossingGaps, 0)
+  assert.equal(report.layoutQuality.crowded, false)
+
+  const graph = res.workspace.graphs[0]
+  assert.equal(graph.parts.find(p => p.id === 'V').auxiliary, undefined)
+  assert.equal(graph.parts.find(p => p.id === 'Rx').auxiliary, undefined)
+  assert.equal(graph.parts.find(p => p.id === 'A').auxiliary, undefined)
+  assert.equal(graph.parts.find(p => p.id === 'Eaux').auxiliary, true)
+  assert.equal(graph.parts.find(p => p.id === 'Saux').auxiliary, true)
+
+  const labels = graph.parts.filter(p => p.nodeLabel).map(p => p.nodeLabel).sort()
+  assert.deepEqual(labels, ['a', 'b', 'c'])
+
+  for (const w of graph.wires) {
+    const touchesAux = w[0].startsWith('Eaux.') || w[1].startsWith('Eaux.') ||
+      w[0].startsWith('Saux.') || w[1].startsWith('Saux.')
+    if (touchesAux) {
+      assert.equal(isAuxiliaryWire(w, graph.parts, graph.auxiliaryWires), true)
+    }
+    const origPins = ['V.a', 'Rx.a', 'Rx.b', 'A.a', 'A.b', 'V.b']
+    if (origPins.includes(w[0]) && origPins.includes(w[1])) {
+      assert.equal(isAuxiliaryWire(w, graph.parts, graph.auxiliaryWires), false)
+    }
+  }
+
+  const outerRes = inspectCircuit(graph)
+  assert.ok(!outerRes.findings.some(f => f.id.startsWith('supply-count') || f.id.startsWith('polarity:') || f.id.startsWith('loose:')))
+  assert.ok(outerRes.live.has('Rx') && outerRes.live.has('A'))
+  assert.equal(outerRes.meters.get('V'), '有电压')
+  assert.equal(outerRes.meters.get('A'), '正向偏转')
+
+  const innerRes = inspectCircuit(applyEdits(graph, [{ op: 'set', id: 'Saux', closed: false }]))
+  assert.ok(innerRes.live.has('Rx') && innerRes.live.has('A'))
+  assert.equal(innerRes.meters.get('V'), '有电压')
+  assert.equal(innerRes.meters.get('A'), '正向偏转')
+  assert.ok(innerRes.metrics.get('V').voltage > outerRes.metrics.get('V').voltage)
+  assert.ok(innerRes.metrics.get('A').current < outerRes.metrics.get('A').current)
+})
+
+test('sourceless trial-touch circuit without col or testPoints still auto-completes cleanly without crossings', () => {
+  const opts = { upload: new UploadedCircuits(false) }
+  const rows = [
+    [{ id: 'V', kind: 'voltmeter' }],
+    [{ id: 'Rx', kind: 'resistor' }, { id: 'A', kind: 'ammeter' }],
+  ]
+  const res = executeCircuitTool(
+    'read_uploaded_circuits',
+    { choice: false, diagrams: [{ label: '无testPoints试触', rows, nets: [['V.a', 'Rx.a'], ['Rx.b', 'A.a']], openSwitches: [], bridges: [] }] },
+    emptyWorkspace(),
+    opts
+  )
+  assert.equal(res.isError, false, res.output)
+  const report = JSON.parse(res.output)
+  assert.deepEqual(report.autoCompleted.auxiliaryPartIds.sort(), ['Eaux', 'Saux'])
+  assert.equal(report.layoutQuality.crossingGaps, 0)
+  assert.equal(report.layoutQuality.crowded, false)
+  const resCheck = inspectCircuit(res.workspace.graphs[0])
+  assert.ok(!resCheck.findings.some(f => f.id.startsWith('supply-count') || f.id.startsWith('polarity:')))
+})
+
+test('general sourceless parallel network auto-completes with auxiliary cell only and choice questions keep missing supply', () => {
+  const opts = { upload: new UploadedCircuits(false) }
+  const res = executeCircuitTool(
+    'read_uploaded_circuits',
+    {
+      choice: false,
+      diagrams: [{
+        label: '无源并联局部图',
+        rows: [[{ id: 'R1', kind: 'resistor' }], [{ id: 'R2', kind: 'resistor' }]],
+        nets: [['R1.a', 'R2.a'], ['R1.b', 'R2.b']],
+        openSwitches: [],
+        bridges: [],
+      }],
+    },
+    emptyWorkspace(),
+    opts
+  )
+  assert.equal(res.isError, false, res.output)
+  const report = JSON.parse(res.output)
+  assert.deepEqual(report.autoCompleted.auxiliaryPartIds, ['Eaux'])
+  assert.equal(report.layoutQuality.crossingGaps, 0)
+  assert.equal(report.layoutQuality.crowded, false)
+  const inspected = inspectCircuit(res.workspace.graphs[0])
+  assert.ok(inspected.live.has('R1') && inspected.live.has('R2'))
+
+  const choiceOpts = { upload: new UploadedCircuits(false) }
+  const runChoice = (name, input) => executeCircuitTool(name, input, emptyWorkspace(), choiceOpts)
+  const choiceRows = [['R1', 'R2']]
+  const choiceRead = runChoice('read_uploaded_circuits', {
+    choice: true,
+    diagrams: [
+      { label: 'A', rows: choiceRows, nets: [['R1.b', 'R2.a']], openSwitches: [] },
+      { label: 'B', rows: [['E', 'R1', 'R2']], nets: [['E.a', 'R1.a'], ['R1.b', 'R2.a'], ['R2.b', 'E.b']], openSwitches: [] },
+    ],
+  })
+  assert.equal(choiceRead.isError, false, choiceRead.output)
+  const composed = runChoice('compose_circuits', {
+    circuits: [
+      {
+        title: 'A',
+        components: [{ id: 'R1', kind: 'resistor', row: 0 }, { id: 'R2', kind: 'resistor', row: 0 }],
+        nets: [['R1.b', 'R2.a']],
+      },
+      {
+        title: 'B',
+        components: [{ id: 'E', kind: 'cell', row: 0 }, { id: 'R1', kind: 'resistor', row: 0 }, { id: 'R2', kind: 'resistor', row: 0 }],
+        nets: [['E.a', 'R1.a'], ['R1.b', 'R2.a'], ['R2.b', 'E.b']],
+      },
+    ],
+  })
+  assert.equal(composed.isError, false, composed.output)
+  assert.equal(composed.workspace.graphs[0].parts.some(p => p.auxiliary), false)
+  const summaryA = JSON.parse(composed.output).graphs[0]
+  assert.ok(summaryA.whenAllSwitchesClosed.findings.some(f => f.id === 'supply-count'))
 })

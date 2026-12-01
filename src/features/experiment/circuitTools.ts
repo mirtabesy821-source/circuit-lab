@@ -29,6 +29,7 @@ import { adjustmentFor } from './teachingParts.js'
 import { compactCircuitLayout, layoutTextbookCircuit } from './textbookLayout.js'
 import { routeCircuit } from './wireRoute.js'
 import { composeTerminals, terminalFields } from './terminalCircuit.js'
+import { completePartialCircuit } from './completePartialCircuit.js'
 import { questionCases, verifyQuestion } from './questionChecks.js'
 import { visualRows, type UploadedCircuits } from './uploadedCircuits.js'
 
@@ -1112,12 +1113,23 @@ function inspectSingleGraphForTool(
   )
   const verification = cases === undefined ? undefined : verifyQuestion(graph, cases)
   const needsReview = activeFindings.length > 0 || routed.crowded || (verification !== undefined && verification.status !== 'pass')
-  return {
-    summary: {
-      ...(index !== undefined ? { index } : {}),
-      title: graph.title,
-      ...(preserveUploadedLayout ? { visualRows: visualRows(graph).map((row, i) => `第${i}行: ${row.join(', ')}`) } : {}),
-      ...(verification && { verification }),
+    const hasAuxiliary = graph.parts.some((p) => p.auxiliary)
+    return {
+      summary: {
+        ...(index !== undefined ? { index } : {}),
+        title: graph.title,
+        ...(preserveUploadedLayout ? { visualRows: visualRows(graph).map((row, i) => `第${i}行: ${row.join(', ')}`) } : {}),
+        ...(hasAuxiliary
+          ? {
+              autoCompleted: {
+                auxiliaryPartIds: graph.parts
+                  .filter((p) => p.auxiliary && p.kind !== 'junction')
+                  .map((p) => p.id),
+                note: '原图无电源，画布已自动用虚线蓝补齐外接演示回路（非原题部分）。请先按原题电路解析，再区分说明补齐部分可供交互体验。',
+              },
+            }
+          : {}),
+        ...(verification && { verification }),
       partIds: graph.parts.filter((p) => p.kind !== 'junction').map((p) => p.id),
       wires: graph.wires,
       wireCount: graph.wires.length,
@@ -1227,7 +1239,13 @@ export function executeCircuitTool(
       const [diagram] = observation.diagrams
       const automatic = observation.diagrams.length === 1 && diagram.components && !diagram.preciseLayout
       const drawing: unknown = automatic
-        ? { title: diagram.label, components: diagram.components, bridges: diagram.bridges, rowGapRatio: diagram.rowGapRatio }
+        ? {
+            title: diagram.label,
+            components: diagram.components,
+            bridges: diagram.bridges,
+            rowGapRatio: diagram.rowGapRatio,
+            ...(diagram.testPoints !== undefined ? { testPoints: diagram.testPoints } : {}),
+          }
         : input.drawing
       if (drawing === undefined) {
         return { workspace, output: JSON.stringify(observation), isError: false, readOnly: true }
@@ -1374,6 +1392,7 @@ export function executeCircuitTool(
         }
       }
       const graph = composeCircuit(input)
+      const shouldAutoComplete = Boolean(upload?.awaitingDrawing && !upload.isChoice && !options?.realLabMode)
       let next: Workspace
       if (input.mode === 'append') {
         if (workspace.graphs.length >= 6) {
@@ -1400,8 +1419,14 @@ export function executeCircuitTool(
           graphs: [graph],
         }
       }
-      const output = JSON.stringify(inspectWorkspaceForTool(next, new Map([[next.active, input.cases]]), preserve))
       upload?.acceptDrawing(next.graphs)
+      if (shouldAutoComplete && next.graphs.length === 1) {
+        const completed = completePartialCircuit(next.graphs[0])
+        if (completed !== next.graphs[0]) {
+          next = { ...next, graphs: [completed] }
+        }
+      }
+      const output = JSON.stringify(inspectWorkspaceForTool(next, new Map([[next.active, input.cases]]), preserve))
       return {
         workspace: next,
         output,
@@ -1522,11 +1547,18 @@ export function executeCircuitTool(
           drawing = { ...drawing, checked: true, focus: short.id }
         }
       }
-      const next = upload?.awaitingDrawing
+      const shouldAutoComplete = Boolean(upload?.awaitingDrawing && !upload.isChoice && !options?.realLabMode)
+      let next = upload?.awaitingDrawing
         ? { active: 0, version: workspace.version + 1, graphs: [drawing] }
         : editGraph(workspace, targetIndex, drawing)
-      const output = JSON.stringify(inspectWorkspaceForTool(next, new Map([[upload?.awaitingDrawing ? 0 : targetIndex, input.cases]]), preserve))
       upload?.acceptDrawing(next.graphs)
+      if (shouldAutoComplete && next.graphs.length === 1) {
+        const completed = completePartialCircuit(next.graphs[0])
+        if (completed !== next.graphs[0]) {
+          next = { ...next, graphs: [completed] }
+        }
+      }
+      const output = JSON.stringify(inspectWorkspaceForTool(next, new Map([[upload?.awaitingDrawing ? 0 : targetIndex, input.cases]]), preserve))
       return {
         workspace: next,
         output,
