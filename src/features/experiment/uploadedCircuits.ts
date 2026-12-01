@@ -2,6 +2,7 @@ import type { ClientToolDefinition } from '../../services/api/types.js'
 import { terminals, type CircuitGraph } from './editorGraph.js'
 import { wireNodeGroups } from './inspectCircuit.js'
 import { terminalFields } from './terminalCircuit.js'
+import type { PhotoDrawingCheck } from './checkPrintedWiring.js'
 
 const componentFields = terminalFields.components.items.properties
 const visibleKinds = componentFields.kind.enum.filter(kind => kind !== 'junction')
@@ -177,6 +178,7 @@ export class UploadedCircuits {
   private choice = false
   private drawn = false
   private readonly inquiry: boolean
+  photoCheck?: PhotoDrawingCheck
   constructor(inquiry: boolean) {
     this.inquiry = inquiry
   }
@@ -343,6 +345,14 @@ export class UploadedCircuits {
         )
       }
     })
+    if (graphs.length === 1 && this.photoCheck) {
+      try {
+        this.photoCheck(graphs[0])
+      } catch (error) {
+        if (!this.drawn) this.discardRejectedReading()
+        throw error
+      }
+    }
     this.drawn = true
   }
 

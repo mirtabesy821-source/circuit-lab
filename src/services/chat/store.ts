@@ -30,6 +30,7 @@ import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
 import { uploadedToolStream } from '../api/uploadedToolStream.js'
+import { createPhotoDrawingCheck } from '../photoDrawingCheck.js'
 import type {
   AssistantBlockParam,
   ChatModel,
@@ -91,6 +92,7 @@ const FILE_RETRY_BASE_DELAY = 1000
 const MAX_TOOL_ROUNDS = 6
 const photoReadingPrompt = [
   '你正在转录学生上传的电路题图。先看当前附件，只读图与绘图；各小问、计算和验算留到电路显示后。',
+  '先辨认刀片与触点之间是否有空隙，图中初态与题干假设的操作分开。沿每条长横线走到转角，再沿竖线走到接入点。相邻的灯泡可能被跨线连到不同母线，不能仅凭排成一行判断。',
   '调用 read_uploaded_circuits，按图号逐幅填写 diagrams。rows 从上到下、从左到右填写元件对象（id、kind），nets 沿导线记录共点端子，openSwitches 填断开的开关。表盘和文字选项不单独画。',
   '在元件 aSide 填电池长极板（正极 a）或开关刀片固定支点 a 的真实方位 left/right/top/bottom；默认普通灯的 a 在左、b 在右。参数只抄看清的题设。',
   '在同一 diagram 的 bridges 中填同行跨线的 row、所在节点的一个 pin 和 side（above 或 below）。openSwitches 和 bridges 没有时填 []。一次交齐即可出图。确实需要指定更多拐点才用 preciseLayout:true。',
@@ -1387,6 +1389,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const upload = !resumedDrawing && request.question.files.length > 0 && !realLabMode ? new UploadedCircuits(inquiryMode) : undefined
   const newPhoto = !request.prefix && request.question.files.some(file => file.isImage)
   const readCurrentPhoto = Boolean(upload && newPhoto)
+  const singlePhoto = readCurrentPhoto && request.question.files.length === 1 ? request.question.files[0] : undefined
+  const sourceBlob = singlePhoto && pendingFiles.get(sessionId)?.find(f => f.id === singlePhoto.id)?.blob
   const publishDrawing = () => {
     throwIfAborted(controller.signal)
     const current = drawingFor(sessionId)?.workspace
@@ -1435,6 +1439,11 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         return completeCanvasReply(settled, base, Boolean(upload))
       }
       try {
+        if (attempt === 0 && singlePhoto && upload && typeof createImageBitmap === 'function') {
+          const blob = sourceBlob ?? await db.loadFile(singlePhoto.id)
+          if (blob) upload.photoCheck = await createPhotoDrawingCheck(blob, controller.signal)
+          throwIfAborted(controller.signal)
+        }
         const prepared = await prepareFiles(sessionId, requestWithFiles, controller.signal)
         preparing = false
         // 附件就绪后获取本轮信息；续写沿用原回答快照，重新生成的快照独立保存。
@@ -1520,7 +1529,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             }
           }
           const allowClientTools = round < MAX_TOOL_ROUNDS && !prepared.prefix
-          const clientTools = allowClientTools ? getCircuitClientTools(toolOptions) : []
+          const checkedSingle = Boolean(publishedWorkspace && upload?.photoCheck && !inquiryMode && !upload.needsAnswer && publishedWorkspace.graphs.length === 1)
+          const clientTools = !allowClientTools ? [] : getCircuitClientTools(toolOptions).filter(tool =>
+            !checkedSingle || tool.name === 'verify_circuit' || tool.name === 'explain_fault')
           const readingMessages = upload && (upload.awaitingRead || upload.awaitingDrawing) ? photoMessages : undefined
           let contextMessages = readingMessages
           let system = photoReadingPrompt
@@ -1532,7 +1543,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               reply = { ...reply, prefix: true, blocks: [] }
               roundStart = 0
             }
-            answerPrompt ??= await loadAnswerPrompt()
+            answerPrompt ??= checkedSingle
+              ? '你是物理老师。学段：' + schoolStage + '。根据原题逐问给出简明答案和必要计算。你的电路已按照片逐线核对，按原图和已核接线回答。画布给出了闭合后跨电源各灯的常规电流方向。区分开关初态和题设操作；参数缺失时保留符号。“剪断”位置有歧义时指出不同线段的后果。只在需要额外测量时使用验图工具。'
+              : await loadAnswerPrompt()
             system = answerPrompt
             answerMessages ??= messagesForAnswer(photoMessages && request.history.length > 0
               ? await prepareFiles(sessionId, requestWithFiles, controller.signal)
@@ -1549,6 +1562,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               system,
               messages: [...contextMessages, ...loopMessages],
               thinking: { type: initial.thinking && !readingMessages ? 'enabled' : 'disabled' },
+              ...(checkedSingle && initial.thinking ? { output_config: { effort: 'low' as const } } : {}),
               safety_check: SAFETY_CHECK,
               tools: requestTools,
               ...(!readingMessages && titleRequests.has(controller) ? { title: { enabled: true } } : {}),
