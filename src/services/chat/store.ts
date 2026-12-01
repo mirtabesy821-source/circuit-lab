@@ -30,6 +30,7 @@ import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
 import { uploadedToolStream } from '../api/uploadedToolStream.js'
+import { PhotoReadingFormatError, photoReadingStream } from '../api/photoReadingStream.js'
 import { createPhotoDrawingCheck } from '../photoDrawingCheck.js'
 import type {
   AssistantBlockParam,
@@ -97,6 +98,13 @@ const photoReadingPrompt = [
   '在元件 aSide 填电池长极板（正极 a）或开关刀片固定支点 a 的真实方位 left/right/top/bottom；默认普通灯的 a 在左、b 在右。参数只抄看清的题设。',
   '在同一 diagram 的 bridges 中填同行跨线的 row、所在节点的一个 pin 和 side（above 或 below）。openSwitches 和 bridges 没有时填 []。一次交齐即可出图。确实需要指定更多拐点才用 preciseLayout:true。',
   '已经登记后就调用当前提供的绘图工具。接点有决定性歧义时用 ```circuit 代码块输出 {"action":"clarify","question":"具体的疑点"}。不要猜测或提前答题。',
+].join('\n')
+
+const singlePhotoPrompt = [
+  '你是电路抄图员。直接看原照片，只返回一个 JSON 对象，稍后另行解题。',
+  '字段 label 为图名，rows 为从上到下的元件行，每行从左到右填对象 {id,kind,aSide?,params?}。kind 用 cell、switch 或 lamp。电池正极 a 在长极板侧，开关 a 在刀片固定支点侧，用 aSide 标 left/right/top/bottom。灯默认 a 左 b 右。params 只填看清的 voltage 或 resistance。',
+  'nets 是端子组的数组。沿照片中每条连续导线走过所有转角和支接点，直到元件端子；把同一导线接到的所有 id.a/id.b 放入同一组。元件内部不连入 nets。逐条追踪跨过中间元件的长横线，不能把每对相邻元件简单分为一组。',
+  'openSwitches 填照片中断开的开关 ID。bridges 逐条登记跨线，用 {row,pin,side} 标明跨过的元件行（从 0 起）、该导线上一个已登记端子、所在侧 above/below。没有时填 []。图中初态以照片为准。无法辨认关键接点时只返回 {"question":"具体疑点"}。',
 ].join('\n')
 
 function checkedPhotoGraph(graph: CircuitGraph) {
@@ -1513,6 +1521,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
 
         let correctedStep: ReturnType<typeof pendingStep>
         let previousToolFailure: string | undefined
+        let retriedPhotoFormat = false
         for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
           let roundStart = reply.blocks.length
           if (round > 0) {
@@ -1533,8 +1542,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           const clientTools = !allowClientTools ? [] : getCircuitClientTools(toolOptions).filter(tool =>
             !checkedSingle || tool.name === 'verify_circuit' || tool.name === 'explain_fault')
           const readingMessages = upload && (upload.awaitingRead || upload.awaitingDrawing) ? photoMessages : undefined
+          const jsonReading = readingMessages && upload?.awaitingRead && allowClientTools ? upload.photoCheck : undefined
           let contextMessages = readingMessages
-          let system = photoReadingPrompt
+          let system = jsonReading ? singlePhotoPrompt + '\n原图核对提示：' + jsonReading.landmarks : photoReadingPrompt
           if (!contextMessages) {
             requestWithFiles = request
             if (photoMessages && !answerMessages) {
@@ -1552,7 +1562,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               : prepared)
             contextMessages = answerMessages
           }
-          const requestTools = readingMessages ? clientTools : [...serverTools(initial.search ?? false), ...clientTools]
+          const requestTools = jsonReading ? [] : readingMessages ? clientTools : [...serverTools(initial.search ?? false), ...clientTools]
           requestCount++
           firstRequestMs ??= Math.round(performance.now() - startedAt)
           const events = streamMessage(
@@ -1561,8 +1571,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               model: readCurrentPhoto || resumedDrawing ? MODEL : initial.model ?? MODEL,
               system,
               messages: [...contextMessages, ...loopMessages],
-              thinking: { type: initial.thinking && !readingMessages ? 'enabled' : 'disabled' },
-              ...(checkedSingle && initial.thinking ? { output_config: { effort: 'low' as const } } : {}),
+              thinking: { type: initial.thinking && (!readingMessages || jsonReading) ? 'enabled' : 'disabled' },
+              ...((checkedSingle || jsonReading) && initial.thinking ? { output_config: { effort: 'low' as const } } : {}),
               safety_check: SAFETY_CHECK,
               tools: requestTools,
               ...(!readingMessages && titleRequests.has(controller) ? { title: { enabled: true } } : {}),
@@ -1571,72 +1581,81 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           )
           const blockIndexes = new Map<number, number>()
           const roundBlocks = new Map<number, RoundBlock>()
-          for await (const event of prepared.question.files.length ? uploadedToolStream(events, clientTools) : events) {
-            if (event.type === 'message_start' && firstResponseMs === undefined) {
-              firstResponseMs = Math.round(performance.now() - startedAt)
-              if (reply.photoTiming) reply = { ...reply, photoTiming: { ...reply.photoTiming, firstRequestMs, firstResponseMs } }
-            }
-            receivedContent ||= event.type === 'content_block_start'
-            if (event.type === 'content_block_start') {
-              const b = event.content_block
-              if (b.type === 'thinking') {
-                roundBlocks.set(event.index, {
-                  type: 'thinking',
-                  thinking: b.thinking,
-                  signature: b.signature,
-                })
-              } else if (b.type === 'text') {
-                roundBlocks.set(event.index, { type: 'text', text: b.text })
-              } else if (b.type === 'tool_use') {
-                roundBlocks.set(event.index, {
-                  type: 'tool_use',
-                  id: b.id,
-                  name: b.name,
-                  initialInput:
-                    typeof b.input === 'object' && b.input !== null && !Array.isArray(b.input)
-                      ? (b.input as Record<string, unknown>)
-                      : {},
-                  jsonChunks: [],
-                })
+          const stream = jsonReading ? photoReadingStream(events) : prepared.question.files.length ? uploadedToolStream(events, clientTools) : events
+          try {
+            for await (const event of stream) {
+              if (event.type === 'message_start' && firstResponseMs === undefined) {
+                firstResponseMs = Math.round(performance.now() - startedAt)
+                if (reply.photoTiming) reply = { ...reply, photoTiming: { ...reply.photoTiming, firstRequestMs, firstResponseMs } }
               }
-            } else if (event.type === 'content_block_delta') {
-              const tracked = roundBlocks.get(event.index)
-              if (tracked) {
-                if (tracked.type === 'thinking' && event.delta.type === 'thinking_delta') {
-                  tracked.thinking += event.delta.thinking
-                } else if (
-                  tracked.type === 'thinking' &&
-                  event.delta.type === 'signature_delta'
-                ) {
-                  tracked.signature += event.delta.signature
-                } else if (tracked.type === 'text' && event.delta.type === 'text_delta') {
-                  tracked.text += event.delta.text
-                } else if (
-                  tracked.type === 'tool_use' &&
-                  event.delta.type === 'input_json_delta'
-                ) {
-                  tracked.jsonChunks.push(event.delta.partial_json)
+              receivedContent ||= event.type === 'content_block_start'
+              if (event.type === 'content_block_start') {
+                const b = event.content_block
+                if (b.type === 'thinking') {
+                  roundBlocks.set(event.index, {
+                    type: 'thinking',
+                    thinking: b.thinking,
+                    signature: b.signature,
+                  })
+                } else if (b.type === 'text') {
+                  roundBlocks.set(event.index, { type: 'text', text: b.text })
+                } else if (b.type === 'tool_use') {
+                  roundBlocks.set(event.index, {
+                    type: 'tool_use',
+                    id: b.id,
+                    name: b.name,
+                    initialInput:
+                      typeof b.input === 'object' && b.input !== null && !Array.isArray(b.input)
+                        ? (b.input as Record<string, unknown>)
+                        : {},
+                    jsonChunks: [],
+                  })
+                }
+              } else if (event.type === 'content_block_delta') {
+                const tracked = roundBlocks.get(event.index)
+                if (tracked) {
+                  if (tracked.type === 'thinking' && event.delta.type === 'thinking_delta') {
+                    tracked.thinking += event.delta.thinking
+                  } else if (
+                    tracked.type === 'thinking' &&
+                    event.delta.type === 'signature_delta'
+                  ) {
+                    tracked.signature += event.delta.signature
+                  } else if (tracked.type === 'text' && event.delta.type === 'text_delta') {
+                    tracked.text += event.delta.text
+                  } else if (
+                    tracked.type === 'tool_use' &&
+                    event.delta.type === 'input_json_delta'
+                  ) {
+                    tracked.jsonChunks.push(event.delta.partial_json)
+                  }
                 }
               }
+              if (
+                event.type === 'message_delta' &&
+                (event.delta.stop_reason === 'end_turn' || event.delta.stop_reason === 'max_tokens') &&
+                event.delta.title?.trim() &&
+                titleRequests.has(controller) &&
+                !controller.signal.aborted &&
+                !get().importingHistory
+              ) {
+                const title = event.delta.title.trim()
+                updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
+                titleRequests.delete(controller)
+              }
+              reply = applyEvent(reply, event, Date.now(), blockIndexes)
+              if (document.visibilityState === 'hidden') {
+                flush()
+              } else {
+                frame ||= requestAnimationFrame(flush)
+              }
             }
-            if (
-              event.type === 'message_delta' &&
-              (event.delta.stop_reason === 'end_turn' || event.delta.stop_reason === 'max_tokens') &&
-              event.delta.title?.trim() &&
-              titleRequests.has(controller) &&
-              !controller.signal.aborted &&
-              !get().importingHistory
-            ) {
-              const title = event.delta.title.trim()
-              updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
-              titleRequests.delete(controller)
-            }
-            reply = applyEvent(reply, event, Date.now(), blockIndexes)
-            if (document.visibilityState === 'hidden') {
-              flush()
-            } else {
-              frame ||= requestAnimationFrame(flush)
-            }
+          } catch (error) {
+            if (!jsonReading || !(error instanceof PhotoReadingFormatError) || retriedPhotoFormat || round >= MAX_TOOL_ROUNDS - 1) throw error
+            retriedPhotoFormat = true
+            loopMessages.push({ role: 'user', content: '请对照原图重新提交完整 JSON。' + error.message })
+            reply = { ...reply, blocks: reply.blocks.slice(0, roundStart), stopReason: undefined }
+            continue
           }
           const toolCalls = [...roundBlocks.entries()]
             .sort(([a], [b]) => a - b)
@@ -1709,7 +1728,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
                 parseError = '工具参数 JSON 格式错误：' + (err instanceof Error ? err.message : String(err))
               }
             }
-            if (upload && !requestTools?.some(tool => tool.name === call.name)) {
+            if (upload && !(jsonReading ? call.name === 'read_uploaded_circuits' : requestTools.some(tool => tool.name === call.name))) {
               parseError = '请使用本轮提供的工具，先核对读图或验图结果，再进行下一步。'
             }
             if (parseError) {
@@ -1756,10 +1775,19 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           } else {
             previousToolFailure = undefined
           }
-          loopMessages.push(
-            { role: 'assistant', content: roundAssistantContent },
-            { role: 'user', content: toolResults }
-          )
+          if (jsonReading) {
+            loopMessages.length = 0
+            if (toolResults.some(result => result.is_error)) {
+              const feedback = toolResults.map(result => JSON.parse(result.content).error).join('\n')
+              loopMessages.push({ role: 'user', content: '上一版读图为 ' + JSON.stringify(toolCalls[0].initialInput) +
+                '\n核对原图时发现：' + feedback + '\n请沿这些导线追到另一端，并返回修正后的完整 JSON。' })
+            }
+          } else {
+            loopMessages.push(
+              { role: 'assistant', content: roundAssistantContent },
+              { role: 'user', content: toolResults }
+            )
+          }
           reply = { ...reply, stopReason: undefined }
         }
         if (!publishedWorkspace && drawingFor(sessionId)?.workspace !== base) {

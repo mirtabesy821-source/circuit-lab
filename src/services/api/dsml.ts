@@ -1,13 +1,13 @@
-const markerHeads = ['<｜DSML｜', '</｜DSML｜']
+const markerHeads = ['<｜DSML｜', '</｜DSML｜', '<｜｜DSML｜｜', '</｜｜DSML｜｜']
 const unsafeKeys = new Set(['__proto__', 'constructor', 'prototype'])
 
 export function dsmlStart(text: string): number {
-  return text.search(/<\/?｜DSML｜/)
+  return text.search(/<\/?(?:｜DSML｜|｜｜DSML｜｜)/)
 }
 
 export function dsmlPrefixLength(text: string): number {
   const start = text.lastIndexOf('<')
-  if (start < 0 || text.length - start >= markerHeads[1].length) {
+  if (start < 0 || text.length - start >= markerHeads[3].length) {
     return 0
   }
   const tail = text.slice(start)
@@ -16,7 +16,7 @@ export function dsmlPrefixLength(text: string): number {
     : 0
 }
 
-function parseArgumentJson(source: string): unknown {
+export function parseArgumentJson(source: string): unknown {
   let value: unknown
   try {
     value = JSON.parse(source)
@@ -49,7 +49,7 @@ export function parseDsmlCalls(
   text: string,
   allowed: ReadonlySet<string>
 ): { name: string; input: Record<string, unknown> }[] | undefined {
-  const source = text.trim()
+  const source = text.trim().replace(/(<\/?)(｜｜DSML｜｜)(?= ?(?:calls|tool_calls|invoke|parameter)\b)/g, '$1｜DSML｜')
   const envelope = /^<(｜DSML｜(?: ?calls|tool_calls))>/.exec(source)
   if (!envelope) {
     return undefined

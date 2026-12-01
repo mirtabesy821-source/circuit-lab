@@ -347,7 +347,7 @@ export class UploadedCircuits {
     })
     if (graphs.length === 1 && this.photoCheck) {
       try {
-        this.photoCheck(graphs[0])
+        this.photoCheck.verify(graphs[0])
       } catch (error) {
         if (!this.drawn) this.discardRejectedReading()
         throw error

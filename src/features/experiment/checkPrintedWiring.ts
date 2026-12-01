@@ -283,7 +283,7 @@ function unions(n: number) {
 }
 
 type Contact = Dot & { h: number; v: number; ambiguous: boolean }
-export type PhotoDrawingCheck = (graph: CircuitGraph) => void
+export type PhotoDrawingCheck = { landmarks: string; verify(graph: CircuitGraph): void }
 
 function traceDiagram(
   m: Mask,
@@ -457,7 +457,7 @@ function traceDiagram(
   rows.forEach((row) => row.sort((a, b) => a.x - b.x))
 
   // Only evaluate a drawing supplied by the model. No pixel coordinates or wires are exported.
-  return (graph) => {
+  function verify(graph: CircuitGraph) {
     const aiRows = visualRows(graph)
     if (aiRows.length !== rows.length || rows.some((row, i) => row.length !== aiRows[i].length)) {
       throw new Error('元件行列与纸面不符。请按原图从上到下、从左到右核对每行元件。')
@@ -549,6 +549,23 @@ function traceDiagram(
           '。沿各跨线核定两端，用实际行序、nets、openSwitches 与 bridges 重新提交。'
       )
   }
+  const landmarks = rows.flatMap((row, i) => row.flatMap((part, j) => {
+    const side = part.flipped ? '右' : '左'
+    if (part.kind === 'cell') return [`第${i + 1}排第${j + 1}个元件长极板在${side}`]
+    if (part.kind === 'switch') return [`第${i + 1}排第${j + 1}个元件刀片断开，支点在${side}`]
+    return []
+  }))
+  for (const row of rows.filter(parts => parts.some(p => p.kind === 'lamp'))) {
+    for (const above of [true, false]) {
+      const crosses = lines.some(i => {
+        const line = allLines[i]
+        return line.h && (line.at < row[0].y) === above && !rows.some(other => Math.abs(line.at - other[0].y) <= r) &&
+          row.some(p => p.kind === 'lamp' && p.x - r > line.lo && p.x + r < line.hi)
+      })
+      if (crosses) landmarks.push(`灯泡排${above ? '上方' : '下方'}有跨过灯泡的长横线，请从原图核对两端接点`)
+    }
+  }
+  return { verify, landmarks: landmarks.join('。') }
 }
 
 /** Recognize a single, axis-aligned printed schematic made of crossed-circle lamps,

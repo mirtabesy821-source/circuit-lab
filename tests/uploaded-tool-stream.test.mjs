@@ -140,6 +140,7 @@ async function sendPhoto(t, responseBlocks, firstResponse = stream([native('read
 const nativeCompose = native('compose_circuit', circuit)
 for (const [name, blocks] of [
   ['an uploaded image draws the recorded circuit from a tool call streamed in text', [envelope]],
+  ['double-bar tool markers are consumed without leaking protocol text', [envelope.replaceAll('｜DSML｜', '｜｜DSML｜｜')]],
   ['a native call and its streamed text duplicate draw only once', [envelope, nativeCompose]],
   ['an ordinary native tool call still draws an uploaded image', [nativeCompose]],
 ]) {
