@@ -1073,3 +1073,35 @@ test('composeCircuit validates explicit col range and strict left-to-right order
     nets: [['E.a', 'S.a']],
   }), /严格递增/)
 })
+
+test('mixed vertical and horizontal rows route clean elbows without crossings or duplicate junctions', () => {
+  const graph = composeCircuit({
+    title: '混合行竖放电路',
+    components: [
+      { id: 'S', kind: 'switch', row: 0, col: 1, closed: false },
+      { id: 'B', kind: 'lamp', row: 0, col: 2 },
+      { id: 'R', kind: 'rheostat', row: 0, col: 3, flipped: true, rotation: 270, setting: 30 },
+      { id: 'E', kind: 'cell', row: 1, col: 0, flipped: true, rotation: 270 },
+      { id: 'A', kind: 'lamp', row: 1, col: 1 },
+    ],
+    nets: [
+      ['E.a', 'S.a'],
+      ['S.b', 'B.a', 'R.a', 'R.c'],
+      ['E.b', 'A.a'],
+      ['A.b', 'B.b', 'R.b'],
+    ],
+  })
+  const junctions = graph.parts.filter(p => p.kind === 'junction')
+  const coords = new Set(junctions.map(j => `${j.x},${j.y}`))
+  assert.equal(coords.size, junctions.length)
+
+  const cellE = graph.parts.find(p => p.id === 'E')
+  const maxY = graph.parts.reduce((m, p) => Math.max(m, p.y + 70), 320)
+  const maxX = Math.max(460, ...graph.parts.map(p => p.x + 80))
+  const routed = routeCircuit(graph.parts, graph.wires, maxY, maxX)
+  assert.equal(routed.crowded, false)
+  assert.equal(routed.routes.filter(r => r.visible !== r.full).length, 0)
+  const ebIdx = graph.wires.findIndex(w => w.includes('E.b') && w.includes('A.a'))
+  assert.ok(ebIdx >= 0)
+  assert.ok(routed.routes[ebIdx].points.every(pt => pt.y >= cellE.y))
+})

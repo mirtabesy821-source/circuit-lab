@@ -29,7 +29,7 @@ const readSource: ClientToolDefinition = {
             label: { type: 'string', description: '原题图号，如 A、乙。没有图号时按顺序命名。' },
             rows: {
               type: 'array',
-              description: '从上到下逐行抄元件，每行从左到右；导线接点不列为元件。',
+              description: '从上到下逐行抄元件，每行从左到右；导线接点不列为元件。若含竖放电源/支路或上下行元件数不等，请填 col（0 起递增）保持各行列位对齐。',
               items: {
                 type: 'array',
                 items: {
@@ -51,7 +51,7 @@ const readSource: ClientToolDefinition = {
               type: 'array',
               items: { type: 'array', minItems: 2, items: { type: 'string' } },
               description:
-                '从原图沿导线追踪，用 ID.a/b/c/d/e 抄录每组直接共点的物理端子。开关即使闭合也分别记录两端，悬空端省略；保留短接和反接。',
+                '从原图沿导线追踪，用 ID.a/b/c/d/e 抄录每组直接共点的物理端子（滑动变阻器 a/b 为电阻丝两端，c/d 接滑片 P，滑片若接上/下母线须与对应端头同组）。开关即使闭合也分别记录两端，悬空端省略；保留短接和反接。',
             },
             openSwitches: {
               type: 'array',

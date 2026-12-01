@@ -99,10 +99,10 @@ type RawComponent = {
 
 type Placement = { row: number; col: number; rowLen: number }
 type PinInfo = { x: number; y: number; side: number; vertDir: number; row: number; col: number; rowLen: number }
-type Anchor = { pin: string; x: number; y: number; row: number; col: number; rowLen: number; side: number; vertDir: number; isRail?: boolean }
+type Anchor = { pin: string; x: number; y: number; row: number; col: number; rowLen: number; side: number; vertDir: number; isRail?: boolean; isBus?: boolean }
 type BridgeSide = 'above' | 'below'
 type BridgeHint = { row: number; netIdx: number; pin: string; side: BridgeSide; heightRatio?: number }
-type BridgeTask = { netIdx: number; row: number; a: Anchor; b: Anchor; minX: number; maxX: number; side?: BridgeSide; heightRatio?: number }
+type BridgeTask = { netIdx: number; row: number; a: Anchor; b: Anchor; minX: number; maxX: number; side?: BridgeSide; preferredSide?: BridgeSide; heightRatio?: number }
 type RailSegment = { netIdx: number; x: number; points: { y: number; pin: string }[] }
 
 function pinOwnerId(pin: string): string {
@@ -545,6 +545,8 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
 
   const wiring: Edit[] = []
   const partIds = new Set(graph.parts.map((p) => p.id))
+  const junctionCoords = new Set<string>()
+  const hasJunctionAt = (x: number, y: number) => junctionCoords.has(`${x},${y}`)
   let serial = 0
   const nextJunctionId = () => {
     let id: string
@@ -559,6 +561,7 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
       return undefined
     }
     const id = nextJunctionId()
+    junctionCoords.add(`${x},${y}`)
     wiring.push({ op: 'add', kind: 'junction', id, x, y })
     return id + '.a'
   }
@@ -756,7 +759,12 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
               uf.union(vIdx, existing.idx)
               continue
             }
-            if (!adjParts.every((p) => Math.abs(v.x - p.x) >= 42)) {
+            const clearOfParts = adjParts.every((p) => Math.abs(v.x - p.x) >= 42)
+            const reachableHoriz = adjHorizIndices.some((hIdx) => {
+              const hx = anchors[hIdx].x
+              return adjParts.every((p) => !(p.x > Math.min(v.x, hx) + 2 && p.x < Math.max(v.x, hx) - 2))
+            })
+            if (!clearOfParts || hasJunctionAt(v.x, busY) || !reachableHoriz) {
               continue
             }
             const jPin = addJunction(v.x, busY)
@@ -774,7 +782,14 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
               side: 0,
               vertDir: 0,
             })
-            connect(v.pin, jPin)
+            railSegments.push({
+              netIdx,
+              x: v.x,
+              points: [
+                { y: v.y, pin: v.pin },
+                { y: busY, pin: jPin },
+              ].sort((p, q) => p.y - q.y),
+            })
             uf.union(vIdx, jIdx)
             busPoints.push({ idx: jIdx, pin: jPin, x: v.x })
           }
@@ -817,9 +832,17 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
               col: v.col,
               rowLen: v.rowLen,
               side: 0,
-              vertDir: 0,
+              vertDir: dir,
+              isBus: true,
             })
-            connect(v.pin, jPin)
+            railSegments.push({
+              netIdx,
+              x: v.x,
+              points: [
+                { y: v.y, pin: v.pin },
+                { y: busY, pin: jPin },
+              ].sort((p, q) => p.y - q.y),
+            })
             uf.union(vIdx, jIdx)
             if (prevJIdx !== undefined && prevJPin !== undefined) {
               connect(prevJPin, jPin)
@@ -842,10 +865,11 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
     })
     for (const [r, indices] of rowAnchorIndices) {
       const repByComp = new Map<number, number>()
+      const preferAnchor = (anchor: Anchor) => Boolean(anchor.isRail || anchor.isBus)
       for (const idx of indices) {
         const root = uf.find(idx)
         const prev = repByComp.get(root)
-        if (prev === undefined || (anchors[idx].isRail && !anchors[prev].isRail)) {
+        if (prev === undefined || (preferAnchor(anchors[idx]) && !preferAnchor(anchors[prev]))) {
           repByComp.set(root, idx)
         }
       }
@@ -860,7 +884,67 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
           uf.union(ia, ib)
           continue
         }
+        if (Boolean(a.isBus) !== Boolean(b.isBus)) {
+          const bus = a.isBus ? a : b
+          const other = a.isBus ? b : a
+          if (!hasJunctionAt(other.x, bus.y)) {
+            const jc = addJunction(other.x, bus.y)
+            if (jc) {
+              connect(other.pin, jc)
+              connect(jc, bus.pin)
+              uf.union(ia, ib)
+              continue
+            }
+          }
+        }
+        const oneVertical = (a.vertDir !== 0) !== (b.vertDir !== 0)
+        const rowParts = rowPartsByRow[r]
+        const spanClear = rowParts.every(
+          (p) => !(p.x > Math.min(a.x, b.x) + 2 && p.x < Math.max(a.x, b.x) - 2)
+        )
+        if (oneVertical && Math.abs(a.y - b.y) > 4 && spanClear) {
+          const v = a.vertDir !== 0 ? a : b
+          const h = a.vertDir !== 0 ? b : a
+          const elbowY = v.y + v.vertDir * 22
+          const matchingSeg = railSegments.find(
+            (s) =>
+              s.netIdx === netIdx &&
+              s.x === v.x &&
+              elbowY > s.points[0].y &&
+              elbowY < s.points[s.points.length - 1].y
+          )
+          const ownerId = pinOwnerId(v.pin)
+          const siblingBlocked = Object.entries(positions).some(
+            ([pin, pos]) =>
+              pinOwnerId(pin) === ownerId &&
+              pin !== v.pin &&
+              Math.abs(pos.y - v.y) <= 4 &&
+              pos.x > Math.min(v.x, h.x) - 6 &&
+              pos.x < Math.max(v.x, h.x) + 6
+          )
+          if (matchingSeg || siblingBlocked) {
+            if (!hasJunctionAt(v.x, elbowY)) {
+              const jTap = addJunction(v.x, elbowY)
+              if (jTap) {
+                if (matchingSeg) {
+                  matchingSeg.points.push({ y: elbowY, pin: jTap })
+                  matchingSeg.points.sort((p, q) => p.y - q.y)
+                } else {
+                  connect(v.pin, jTap)
+                }
+                connect(jTap, h.pin)
+                uf.union(ia, ib)
+                continue
+              }
+            }
+          } else {
+            connect(v.pin, h.pin)
+            uf.union(ia, ib)
+            continue
+          }
+        }
         uf.union(ia, ib)
+        const dirHint = a.vertDir || b.vertDir
         const list = bridgesByRow.get(r) ?? []
         list.push({
           netIdx,
@@ -869,6 +953,7 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
           b,
           minX: Math.min(a.x, b.x),
           maxX: Math.max(a.x, b.x),
+          ...(dirHint ? { preferredSide: dirHint > 0 ? ('below' as const) : ('above' as const) } : {}),
         })
         bridgesByRow.set(r, list)
       }
@@ -914,7 +999,12 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
     for (const task of tasks) {
       let placed = false
       for (let lane = 0; lane < 8 && !placed; lane++) {
-        for (const side of task.side ? [task.side] : ['above', 'below']) {
+        const sides: BridgeSide[] = task.side
+          ? [task.side]
+          : task.preferredSide === 'below'
+            ? ['below', 'above']
+            : ['above', 'below']
+        for (const side of sides) {
           const key = `${side}:${lane}`
           const spans = occupied.get(key) ?? []
           if (spans.some((s) => task.minX <= s.maxX && s.minX <= task.maxX)) {
