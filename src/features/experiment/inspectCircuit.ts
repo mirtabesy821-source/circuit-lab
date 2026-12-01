@@ -82,8 +82,8 @@ function tracedPath(from: string, to: string, parents: Map<string, string>) {
   return pins
 }
 
-export function wireNodeGroups(graph: CircuitGraph) {
-  const neighbors = adjacency(graph.wires.map(([a, b]) => ({ a, b })))
+function nodeGroups(graph: CircuitGraph, edges: Pick<Edge, 'a' | 'b'>[]) {
+  const neighbors = adjacency(edges)
   const groups = new Map<string, string>()
   for (const pin of graph.parts.flatMap(terminals)) {
     if (!groups.has(pin)) {
@@ -93,6 +93,20 @@ export function wireNodeGroups(graph: CircuitGraph) {
     }
   }
   return groups
+}
+
+export function wireNodeGroups(graph: CircuitGraph) {
+  return nodeGroups(graph, graph.wires.map(([a, b]) => ({ a, b })))
+}
+
+export function conductiveNodeGroups(
+  graph: CircuitGraph, inspection: ReturnType<typeof inspectCircuit>, excludePartId?: string
+) {
+  const interruptions = new Set(graph.parts.filter(p =>
+    inspection.metrics.get(p.id)?.operatingState === 'blown' ||
+    (p.kind === 'inductor' && inspection.schematic.has(p.id))
+  ).map(p => p.id))
+  return nodeGroups(graph, metalEdges(graph).filter(edge => edge.key !== excludePartId && !interruptions.has(edge.key)))
 }
 
 // 解稳态节点电势与支路电流。使用部分主元高斯消元，兼容从毫欧到兆欧的参数跨度。

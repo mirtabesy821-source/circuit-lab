@@ -14,6 +14,9 @@
   --blocked-color: #d97706;
   --blocked-pulse: #fde68a;
   --aux-color: #4f6bed;
+  --probe-positive: #c54032;
+  --probe-negative: #2165b5;
+  --probe-branch: #08796d;
   display: grid;
   align-content: start;
   gap: 10px;
@@ -121,6 +124,100 @@ body[data-ds-dark-theme] .circuit {
   --blocked-color: #f59f00;
   --blocked-pulse: #ffe066;
   --aux-color: #7b93ff;
+  --probe-positive: #ff907e;
+  --probe-negative: #81baff;
+  --probe-branch: #75d9bc;
+}
+.circuit [data-trace='positive'] { --trace-color: var(--probe-positive); }
+.circuit [data-trace='negative'] { --trace-color: var(--probe-negative); }
+.circuit :is([data-trace='branch'], [data-trace='common']) { --trace-color: var(--probe-branch); }
+.traceWire, .tracePin, .measuredPart {
+  pointer-events: none;
+}
+.traceWire {
+  fill: none;
+  stroke: var(--trace-color);
+  stroke-width: 9;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  opacity: .55;
+}
+.traceWire[data-trace='negative'] {
+  stroke-dasharray: 5 8;
+  stroke-linecap: butt;
+}
+.tracePin {
+  fill: var(--dsw-alias-bg-base);
+  stroke: var(--trace-color);
+  stroke-width: 2;
+}
+.tracePin[data-trace='negative'] {
+  stroke-dasharray: 5 2;
+}
+.measuredPart {
+  fill: color-mix(in srgb, var(--probe-branch) 7%, transparent);
+  stroke: var(--probe-branch);
+  stroke-width: 1.5;
+}
+.measuredPart[data-meter] {
+  fill: none;
+  stroke-width: 2.4;
+}
+.meterCard {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  padding: 8px 12px;
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-inline-start: 3px solid var(--probe-branch);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.meterStatus {
+  flex: 1 1 250px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.meterHeading, .meterKey, .meterActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.meterValue {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--probe-branch);
+}
+.meterStatus p {
+  margin: 2px 0 0;
+  line-height: 1.45;
+}
+.meterKey, .meterActions {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+.meterKey span::before {
+  content: '';
+  display: inline-block;
+  width: 16px;
+  margin-inline-end: 4px;
+  vertical-align: middle;
+  border-top: 3px solid var(--trace-color);
+}
+.meterKey [data-trace='negative']::before {
+  border-top-style: dashed;
+}
+.meterActions button {
+  padding: 4px 6px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 5px;
+  font: inherit;
+  cursor: pointer;
 }
 .heading {
   display: flex;

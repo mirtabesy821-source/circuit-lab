@@ -8,6 +8,7 @@ import { useDismiss } from '../../components/base/anchored.js'
 import { CircuitSymbol } from './CircuitSymbols.js'
 import { VIEW_WIDTH, VIEW_GAP, type Point } from './board.js'
 import { PartInspector } from './PartInspector.js'
+import { measureOnCanvas, MeterTraceCard } from './MeterTrace.js'
 import { displayPartName, hasCustomParams, partSummaryTag, resolvedParams, usesBenchSupply } from './partParams.js'
 import {
   applyEdits,
@@ -197,6 +198,7 @@ function Circuit({
   const [editBounds, setEditBounds] = useState({ width: 0, height: 0 })
   const initial = useRef(graph)
   const [selected, select] = useState<Selection>()
+  const [meterId, setMeterId] = useState<string>()
   const [startPin, setStartPin] = useState<string>()
   const [preview, setPreview] = useState<{ id: string; point: Point; canInsert: boolean; target?: Wire }>()
   const [undo, setUndo] = useState<CircuitGraph[]>([])
@@ -243,6 +245,13 @@ function Circuit({
     () => (isVariantActive ? inspectCircuit(schematicGraph) : inspection),
     [isVariantActive, schematicGraph, inspection]
   )
+  const observedMeter = blindTest || overview ? undefined : meterId
+  const trace = useMemo(() => measureOnCanvas(graph, inspection, observedMeter, displayAliases),
+    [graph, inspection, observedMeter, displayAliases])
+  const schematicTrace = useMemo(() => isVariantActive
+    ? measureOnCanvas(schematicGraph, schematicInspection, observedMeter, displayAliases) : trace,
+    [isVariantActive, schematicGraph, schematicInspection, observedMeter, displayAliases, trace])
+  const visibleTrace = view === 'schematic' ? schematicTrace : trace
   const noteId = useId()
   const activeMarker = useRef<SVGGElement>(null)
   const sceneRef = useRef<SVGSVGElement>(null)
@@ -251,6 +260,7 @@ function Circuit({
   const viewportRef = useRef<HTMLDivElement>(null)
   const stageMetaRef = useRef<HTMLDivElement>(null)
   const dockRef = useRef<HTMLDivElement>(null)
+  const meterCardRef = useRef<HTMLDivElement>(null)
   const pendingCenter = useRef<{ point: Point; drawing: Drawing }>()
   const drag = useRef<{
     id: string
@@ -428,8 +438,11 @@ function Circuit({
     if (dock) {
       observer.observe(dock)
     }
+    if (meterCardRef.current) {
+      observer.observe(meterCardRef.current)
+    }
     return () => observer.disconnect()
-  }, [overview, workspace.graphs.length])
+  }, [overview, workspace.graphs.length, Boolean(visibleTrace)])
   function drawingAt(point: Point) {
     const second = drawings[1]
     return second &&
@@ -682,7 +695,19 @@ function Circuit({
   function activate(p: Piece) {
     const realPart = graph.parts.find((item) => item.id === p.id) ?? p
     select({ type: 'part', id: realPart.id })
-    if (['switch', 'lamp', 'changeover', 'fuse'].includes(realPart.kind)) {
+    if (['voltmeter', 'ammeter', 'galvanometer'].includes(realPart.kind)) {
+      if (blindTest) {
+        setInspectorOpen(false)
+        setFeedback('盲测中，退出盲测后可查看电表测量状态。')
+        return
+      }
+      if (overview) {
+        openOption?.()
+      }
+      setMeterId(realPart.id)
+      setInspectorOpen(false)
+      setStartPin(undefined)
+    } else if (['switch', 'lamp', 'changeover', 'fuse'].includes(realPart.kind)) {
       if (predictionLocked) {
         setFeedback('探究模式：请先在上方预测卡选择你的预测，再操作开关或灯泡验证！')
         setPulseLocked(false)
@@ -811,6 +836,7 @@ function Circuit({
         if (e.key === 'Escape') {
           setStartPin(undefined)
           select(undefined)
+          setMeterId(undefined)
         }
         if ((e.key === 'Delete' || e.key === 'Backspace') && selected) {
           e.preventDefault()
@@ -1376,6 +1402,17 @@ function Circuit({
           )}
         </div>
       )}
+      {visibleTrace && (
+        <div ref={meterCardRef}>
+          <MeterTraceCard trace={visibleTrace}
+            onClose={() => setMeterId(undefined)}
+            onSettings={() => {
+              select({ type: 'part', id: visibleTrace.id })
+              openInspector()
+            }}
+          />
+        </div>
+      )}
       <div
         className={styles.viewport}
         ref={viewportRef}
@@ -1410,6 +1447,7 @@ function Circuit({
               if (e.target === e.currentTarget) {
                 select(undefined)
                 setStartPin(undefined)
+                setMeterId(undefined)
               }
             }}
             onDragOver={(e) => {
@@ -1464,6 +1502,7 @@ function Circuit({
               const activeGraph = variantView ? schematicGraph : graph
               const activeParts = physical ? physicalParts : schematicParts
               const activeInspection = variantView ? schematicInspection : inspection
+              const activeTrace = variantView ? schematicTrace : trace
               const activeRouted = physical ? physicalRouted : schematicRouted
               const activeHeight = physical ? physicalHeight : schematicHeight
               const activeDegree = physical ? physicalDegree : schematicDegree
@@ -1595,6 +1634,10 @@ function Circuit({
                       }}
                     >
                       <path d={path} stroke="transparent" strokeWidth="13" />
+                      {activeTrace?.wires.has(key) && (
+                        <path d={physical ? path : route.visible} data-trace={activeTrace.wires.get(key)}
+                          className={styles.traceWire} aria-hidden="true" />
+                      )}
                       <path d={physical ? path : route.visible} className={ui.wireHalo} />
                       {changedWire && flowKind && (
                         <path d={physical ? path : route.visible} className={ui.changeHalo} />
@@ -1719,6 +1762,14 @@ function Circuit({
                       data-chosen={chosen}
                       data-joining={Boolean(startPin)}
                     >
+                      {(activeTrace?.id === p.id || activeTrace?.measured.has(p.id)) && (
+                        <rect className={styles.measuredPart}
+                          data-measured-part={p.id}
+                          data-meter={activeTrace.id === p.id || undefined}
+                          x={p.rotation ? -22 : -31} y={p.rotation ? -31 : -22}
+                          width={p.rotation ? 44 : 62} height={p.rotation ? 62 : 44}
+                          rx="9" aria-hidden="true" />
+                      )}
                       {p.auxiliary && !junction && (
                         <rect
                           className={ui.auxRing}
@@ -1760,6 +1811,7 @@ function Circuit({
                           role="button"
                           tabIndex={0}
                           aria-label={name}
+                          aria-description={isMeter && !blindTest ? '查看测量对象和读数' : undefined}
                           aria-pressed={
                             p.kind === 'switch' || p.kind === 'lamp' || p.kind === 'changeover'
                               ? p.closed
@@ -1801,6 +1853,7 @@ function Circuit({
                         >
                           <title>
                             {p.id} · {name}
+                            {isMeter && !blindTest ? ' · 点击查看测量对象和读数' : ''}
                             {p.auxiliary ? ' · 程序自动补齐（非原题）' : ''}
                           </title>
                           <rect
@@ -1900,6 +1953,10 @@ function Circuit({
                               fill="transparent"
                             />
                             <circle className={ui.socket} cx={x} r={junction ? 3.4 : 3.6} />
+                            {activeTrace?.pins.has(pin) && (
+                              <circle className={styles.tracePin} data-trace={activeTrace.pins.get(pin)}
+                                cx={x} r={junction ? 4 : 5} aria-hidden="true" />
+                            )}
                             {!variantView && disconnectedPins.has(pin) && (
                               <circle className={ui.changeRing} cx={x} r="6" />
                             )}
