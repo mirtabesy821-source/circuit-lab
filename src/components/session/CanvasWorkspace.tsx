@@ -142,7 +142,7 @@ export const CanvasWorkspace = ({
           }
         }}
       >
-        <CircuitConversation key={session?.id ?? 'new'} session={session} />
+        <CircuitConversation key={session?.id ?? 'new'} session={session} open={chatOpen} />
         <div className={styles.composer}>
           <div role="status" className={styles.status}>
             {streaming

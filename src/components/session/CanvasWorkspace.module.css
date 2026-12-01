@@ -294,6 +294,11 @@
 .turn[data-student='false']:last-child {
   border-bottom: 0;
 }
+.turn[data-latest-reply] {
+  box-sizing: border-box;
+  min-height: 100%;
+  align-content: start;
+}
 .aiHeader {
   display: flex;
   align-items: center;
