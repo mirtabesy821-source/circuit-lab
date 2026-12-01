@@ -346,6 +346,64 @@ test('moving one of many parallel loads keeps the two shared terminal blocks in 
   }
 })
 
+test('the two three-way junctions follow the middle lamp when its branch changes row', () => {
+  const graph = applyEdits(emptyGraph(), [
+    { op: 'add', id: 'A', kind: 'junction', x: 95, y: 155 },
+    { op: 'add', id: 'B', kind: 'junction', x: 325, y: 155 },
+    ...[75, 155, 310].flatMap((y, i) => [
+      { op: 'add', id: 'L' + i, kind: 'lamp', x: 210, y },
+      { op: 'connect', from: 'L' + i + '.a', to: 'A.a' },
+      { op: 'connect', from: 'L' + i + '.b', to: 'B.a' },
+    ]),
+  ])
+  const moved = { ...graph.parts.find(p => p.id === 'L1'), x: 230, y: 230 }
+  const previous = routeCircuit(graph.parts, graph.wires, 400, 460)
+  for (const preview of [true, false]) {
+    const parts = layoutWireDrag(graph.parts, graph.wires, moved, 400, 460, { preview, previous })
+    const dots = parts.filter(p => p.kind === 'junction')
+    assert.deepEqual(dots.map(p => p.y), [230, 230])
+    const routed = routeCircuit(parts, graph.wires, 400, 460)
+    assert.equal(routed.crowded, false)
+    assert.ok(routed.routes.every(r => r.full === r.visible))
+    assert.deepEqual(connectedPinGroups({ ...graph, parts }, graph), connectedPinGroups(graph, graph))
+  }
+})
+
+test('dragging a lamp in a saved three-lamp drawing releases branch dots behind wire elbows', () => {
+  const graph = applyEdits(emptyGraph(), [
+    ...[
+      ['cell', 'E', 570, 66], ['switch', 'S', 358, 119],
+      ['lamp', 'L1', 140, 213], ['lamp', 'L2', 104, 327], ['lamp', 'L3', 445, 72],
+      ['junction', 'A', 56, 201], ['junction', 'B', 358, 276],
+      ['junction', 'C', 58, 66], ['junction', 'D', 390, 260],
+    ].map(([kind, id, x, y]) => ({ op: 'add', kind, id, x, y })),
+    ...[
+      ['A.a', 'C.a'], ['C.a', 'E.a'], ['A.a', 'L1.a'], ['A.a', 'L3.b'],
+      ['B.a', 'L2.b'], ['B.a', 'S.b'], ['B.a', 'D.a'], ['D.a', 'L3.a'],
+      ['S.a', 'E.b'], ['L1.b', 'L2.a'],
+    ].map(([from, to]) => ({ op: 'connect', from, to })),
+  ])
+  const moved = { ...graph.parts.find(p => p.id === 'L3'), x: 435, y: 79 }
+  const fixed = graph.parts.map(p => p.id === moved.id ? moved : p)
+  const previous = routeCircuit(graph.parts, graph.wires, 415, 650)
+  const bends = ({ routes }) => routes.reduce((n, r) => n + r.points.length - 2, 0)
+  for (const preview of [true, false]) {
+    const parts = layoutWireDrag(graph.parts, graph.wires, moved, 415, 650, { preview, previous })
+    for (const id of ['A', 'B']) {
+      assert.notDeepEqual(parts.find(p => p.id === id), fixed.find(p => p.id === id))
+    }
+    const options = preview ? { fast: true, settled: previous.routes } : undefined
+    const routed = routeCircuit(parts, graph.wires, 415, 650, options)
+    assert.equal(routed.crowded, false)
+    assert.ok(bends(routed) < bends(routeCircuit(fixed, graph.wires, 415, 650, options)))
+    if (!preview) {
+      assert.ok(routed.routes.every(r => r.full === r.visible))
+    }
+    assert.deepEqual(parts.filter(p => p.kind !== 'junction'), fixed.filter(p => p.kind !== 'junction'))
+    assert.deepEqual(connectedPinGroups({ ...graph, parts }, graph), connectedPinGroups(graph, graph))
+  }
+})
+
 test('inline bridge-wire three-lamp parallel diagram keeps original first and offers standard layered variant', () => {
   const inlineBridgeParallel = inlineBridgeCircuit()
   const variants = assertVariantsValid(inlineBridgeParallel, 4, 5)

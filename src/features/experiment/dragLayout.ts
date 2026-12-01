@@ -76,6 +76,21 @@ function connectedPins(parts: Piece[], wires: Wire[]) {
   return pins
 }
 
+function branchEnds(id: string, pins: Record<string, Pin>) {
+  return pins[id].neighbors.map((next) => {
+    let from = id
+    let end = next
+    // Follow the wire through its saved elbows to the next terminal or branch.
+    while (pins[end].part.kind === 'junction' && pins[end].neighbors.length === 2) {
+      const [a, b] = pins[end].neighbors
+      const following = a === from ? b : a
+      from = end
+      end = following
+    }
+    return pins[end]
+  })
+}
+
 function branchPositions(pin: Pin, anchors: Pin[], moved: Piece, height: number, width: number) {
   const choices: Point[] = []
   for (const anchor of anchors) {
@@ -94,7 +109,21 @@ function branchPositions(pin: Pin, anchors: Pin[], moved: Piece, height: number,
     const reach = previousReach >= 10 ? Math.min(previousReach, portReach) : portReach
     choices.push({ ...terminal, [axis]: terminal[axis] + direction * reach })
   }
-  return choices.filter((p) => p.x >= 3 && p.x <= width - 3 && p.y >= 3 && p.y <= height - 3)
+  if (anchors.length >= 3) {
+    // The coordinate medians minimize the total orthogonal length of a star.
+    // Also try a partial slide in case a device occupies that intersection.
+    const median = (axis: 'x' | 'y') => {
+      const values = anchors
+        .map((p) => p.part.id === moved.id ? moved[axis] + p.offset[axis] : p[axis])
+        .sort((a, b) => a - b)
+      const middle = (values.length - 1) / 2
+      return Math.round((values[Math.floor(middle)] + values[Math.ceil(middle)]) / 2)
+    }
+    const center = { x: median('x'), y: median('y') }
+    choices.push(center, { x: Math.round((center.x + pin.x) / 2), y: Math.round((center.y + pin.y) / 2) })
+  }
+  return choices.filter((p, i) => p.x >= 3 && p.x <= width - 3 && p.y >= 3 && p.y <= height - 3 &&
+    choices.findIndex((q) => p.x === q.x && p.y === q.y) === i)
 }
 
 function collectChains(
@@ -173,6 +202,7 @@ export function layoutWireDrag(
       )
     })
   const taps: { part: Piece; choices: Point[] }[] = []
+  const aligned = new Map<string, Point>()
   const rails = new Map<string, Point>()
   for (const id of affected) {
     const pin = pins[id]
@@ -183,17 +213,26 @@ export function layoutWireDrag(
       flexible.add(id)
       continue
     }
-    const anchors = pin.neighbors.map((k) => pins[k]).filter((p) => p.part.kind !== 'junction')
-    // A shared terminal block feeding several devices stays in place when one lead moves.
-    if (
-      pin.neighbors.length < 3 ||
-      anchors.length > 2 ||
-      !anchors.length ||
-      (!repair && !anchors.some((p) => p.part.id === moved.id))
-    ) {
+    // A planar junction has up to four wire directions. High-fanout terminal
+    // blocks serve many stationary loads and stay in place during a single drag.
+    if (pin.neighbors.length < 3 || pin.neighbors.length > 4) {
+      continue
+    }
+    const ends = branchEnds(id, pins)
+    // On a shared rail, follow its directly attached device and keep the other
+    // rail taps independent. An isolated branch serves all its terminal leads.
+    const rail = ends.some((p) => p.part.kind === 'junction')
+    const anchors = rail ? pin.neighbors.map((k) => pins[k]).filter((p) => p.part.kind !== 'junction') : ends
+    if (!anchors.length || (!repair && !anchors.some((p) => p.part.id === moved.id))) {
       continue
     }
     const choices = branchPositions(pin, anchors, moved, height, width)
+    if (!rail) {
+      const following = branchPositions(pin, anchors.filter((p) => p.part.id === moved.id), moved, height, width)
+      if (following.length) {
+        aligned.set(pin.part.id, following[0])
+      }
+    }
     if (anchors.length === 1 && choices.length) {
       // When untangling saved wiring, keep the rails of stationary devices
       // anchored and let the intervening wire corners find a new route.
@@ -229,8 +268,8 @@ export function layoutWireDrag(
     .filter((p) => !rerouted.has(p.id))
     .map((p) => (rails.has(p.id) ? { ...p, ...rails.get(p.id) } : p))
   const links = chains.map((c) => c.ends)
-  function sketch(layout: Piece[]) {
-    const result = routeCircuit(layout, links, height, width, { fast: true })
+  function sketch(layout: Piece[], quick = true) {
+    const result = routeCircuit(layout, links, height, width, { fast: quick })
     return { cost: routeCost(result), ...result }
   }
   let layout = fixed,
@@ -246,9 +285,26 @@ export function layoutWireDrag(
       }
     }
   }
+  // Moving both ends of a branch together can clear a crossing that moving either
+  // junction alone would keep. Refine just these two layouts on pointer release.
+  let refined = false
+  if (aligned.size && (best.crowded || best.routes.some((r) => r.full !== r.visible))) {
+    const following = layout.map((p) => aligned.has(p.id) ? { ...p, ...aligned.get(p.id) } : p)
+    if (following.some((p, i) => p.x !== layout[i].x || p.y !== layout[i].y)) {
+      if (!preview) {
+        best = sketch(layout, false)
+        refined = true
+      }
+      const alternative = sketch(following, preview)
+      if (alternative.cost < best.cost) {
+        best = alternative
+        layout = following
+      }
+    }
+  }
   const positions: Record<string, Piece> = Object.fromEntries(layout.map((p) => [p.id, p]))
   const stretched = { ...positions }
-  const resolved = preview || !rerouted.size ? best : routeCircuit(layout, links, height, width)
+  const resolved = preview || !rerouted.size || refined ? best : routeCircuit(layout, links, height, width)
   for (const [i, chain] of chains.entries()) {
     if (!chain.corners.length) {
       continue
@@ -291,5 +347,6 @@ export function layoutWireDrag(
       score = relaxedCost
     }
   }
-  return routeCost(basicRoutes) <= score ? basic : result
+  const basicCost = !preview && aligned.size ? cost(basic) : routeCost(basicRoutes)
+  return basicCost <= score ? basic : result
 }
