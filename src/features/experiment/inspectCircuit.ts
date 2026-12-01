@@ -1026,19 +1026,34 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
               : 0
         const wiredA = degree.has(p.id + '.a')
         const wiredB = degree.has(p.id + '.b')
-        const usedR = wiredA && !wiredB ? leftR : wiredB && !wiredA ? rightR : maxR
-        const activeV =
+        const shortedA = wiredA && wiredB && node(p.id + '.a') === node(p.id + '.c')
+        const shortedB = wiredA && wiredB && node(p.id + '.b') === node(p.id + '.c')
+        const usedR =
           wiredA && !wiredB
+            ? leftR
+            : wiredB && !wiredA
+              ? rightR
+              : shortedA && shortedB
+                ? 0
+                : shortedA
+                  ? rightR
+                  : shortedB
+                    ? leftR
+                    : maxR
+        const activeV =
+          (wiredA && !wiredB) || (shortedB && !shortedA)
             ? va !== undefined && vc !== undefined
               ? Math.abs(va - vc)
               : 0
-            : wiredB && !wiredA
+            : (wiredB && !wiredA) || (shortedA && !shortedB)
               ? vb !== undefined && vc !== undefined
                 ? Math.abs(vc - vb)
                 : 0
-              : va !== undefined && vb !== undefined
-                ? Math.abs(va - vb)
-                : 0
+              : shortedA && shortedB
+                ? 0
+                : va !== undefined && vb !== undefined
+                  ? Math.abs(va - vb)
+                  : 0
         const power = iLeft * iLeft * leftR + iRight * iRight * rightR
         metrics.set(p.id, {
           voltage: activeV,

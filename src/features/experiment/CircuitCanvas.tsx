@@ -1570,6 +1570,11 @@ function Circuit({
                     p.kind === 'rheostat' &&
                     connectedPins[0] !== connectedPins[1] &&
                     connectedPins[2] !== connectedPins[3]
+                  const hideUnusedRheostatWiper =
+                    drawing === 'schematic' &&
+                    p.kind === 'rheostat' &&
+                    (connectedPins[0] || connectedPins[1]) &&
+                    connectedPins[2] !== connectedPins[3]
                   const isMeter = ['voltmeter', 'ammeter', 'galvanometer'].includes(p.kind)
                   const badgeText = !physical && state === '被短接' ? state :
                     p.kind === 'junction'
@@ -1760,7 +1765,7 @@ function Circuit({
                             className={ui.pin}
                             data-joining={Boolean(startPin)}
                             data-joined={connectedPins[i]}
-                            data-spare={limitedRheostat && !connectedPins[i]}
+                            data-spare={!connectedPins[i] && (i < 2 ? limitedRheostat : hideUnusedRheostatWiper)}
                             data-junction={junction}
                             data-dot={(activeDegree.get(pin) ?? 0) >= (junction ? 3 : 2)}
                             onClick={() => connect(pin, drawing)}
@@ -1786,7 +1791,7 @@ function Circuit({
                               <text
                                 className={ui.pinLabel}
                                 data-edit-detail={(!physical && connectedPins[i] &&
-                                  ['cell', 'switch', 'lamp', 'resistor'].includes(p.kind)) || undefined}
+                                  ['cell', 'switch', 'lamp', 'resistor', 'rheostat'].includes(p.kind)) || undefined}
                                 data-polarity={badge.polarity}
                                 textAnchor={p.rotation === 270 ? 'start' : 'middle'}
                                 x={p.rotation === 270 ? x + 6 : x}

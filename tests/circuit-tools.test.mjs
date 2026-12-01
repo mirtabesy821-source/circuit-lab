@@ -27,7 +27,7 @@ const resolver = registerHooks({
 
 const { readMessageEvent } = await import('../src/services/api/parseEvent.ts')
 const { useSettings } = await import('../src/services/settings.ts')
-const { emptyWorkspace } = await import('../src/features/experiment/editorGraph.ts')
+const { applyEdits, emptyWorkspace } = await import('../src/features/experiment/editorGraph.ts')
 const { inspectCircuit, wireNodeGroups } = await import('../src/features/experiment/inspectCircuit.ts')
 const { routeCircuit } = await import('../src/features/experiment/wireRoute.ts')
 const { composeCircuit, executeCircuitTool, getCircuitClientTools } =
@@ -969,4 +969,107 @@ test('preserveUploadedLayout gates tool schema and rejects equivalent branches/t
   assert.equal(editPreserved.isError, false, editPreserved.output)
   const editReport = JSON.parse(editPreserved.output)
   assert.deepEqual(editReport.visualRows, ['第0行: S, E', '第1行: L1, L2, L3'])
+})
+
+test('vertical cell/rheostat circuit with explicit col aligns cleanly with zero crossings and accurate physics', () => {
+  const opts = { upload: new UploadedCircuits(false) }
+  const rows = [
+    [{ id: 'S', kind: 'switch', aSide: 'left', col: 1 }],
+    [
+      { id: 'E', kind: 'cell', aSide: 'top', col: 0, params: { voltage: 12, internalResistance: 2 } },
+      { id: 'B', kind: 'lamp', aSide: 'top', col: 2, params: { ratedVoltage: 12 } },
+      { id: 'R', kind: 'rheostat', aSide: 'top', col: 3, setting: 30, params: { maxResistance: 20 } },
+    ],
+    [{ id: 'A', kind: 'lamp', aSide: 'left', col: 1, params: { ratedVoltage: 12 } }],
+  ]
+  const nets = [
+    ['E.a', 'S.a'],
+    ['S.b', 'B.a', 'R.a', 'R.c'],
+    ['E.b', 'A.a'],
+    ['A.b', 'B.b', 'R.b'],
+  ]
+  const res = executeCircuitTool(
+    'read_uploaded_circuits',
+    {
+      choice: false,
+      diagrams: [{ label: '动路图', rows, nets, openSwitches: ['S'], bridges: [] }],
+    },
+    emptyWorkspace(),
+    opts
+  )
+  assert.equal(res.isError, false, res.output)
+  const report = JSON.parse(res.output)
+  assert.equal(report.layoutQuality.crossingGaps, 0)
+  assert.equal(report.layoutQuality.crowded, false)
+  assert.equal(report.layoutQuality.maxBends, 0)
+  assert.deepEqual(report.initialState.openSwitches, ['S'])
+  assert.deepEqual(report.initialState.liveParts, [])
+
+  const graph = res.workspace.graphs[0]
+  const partById = new Map(graph.parts.map(p => [p.id, p]))
+  assert.ok(partById.get('E').x < partById.get('S').x)
+  assert.equal(partById.get('S').x, partById.get('A').x)
+  assert.ok(partById.get('S').x < partById.get('B').x)
+  assert.ok(partById.get('B').x < partById.get('R').x)
+
+  const inspectWithSetting = (setting) => inspectCircuit(applyEdits(graph, [
+    { op: 'set', id: 'S', closed: true },
+    { op: 'adjust', id: 'R', value: setting },
+  ]))
+  const at30 = inspectWithSetting(30)
+  const at70 = inspectWithSetting(70)
+  assert.ok(Math.abs(at30.metrics.get('R').resistance - 14) < 1e-6)
+  assert.ok(Math.abs(at70.metrics.get('R').resistance - 6) < 1e-6)
+  assert.ok(at70.metrics.get('A').current > at30.metrics.get('A').current)
+  assert.ok(at70.metrics.get('A').power > at30.metrics.get('A').power)
+  assert.ok(at70.metrics.get('B').voltage < at30.metrics.get('B').voltage)
+  assert.ok(at70.metrics.get('B').power < at30.metrics.get('B').power)
+})
+
+test('vertical parallel circuit without explicit col still auto-aligns single-element top/bottom rows cleanly', () => {
+  const graph = composeCircuit({
+    title: '无 col 自动对齐',
+    components: [
+      { id: 'S', kind: 'switch', row: 0, closed: false },
+      { id: 'E', kind: 'cell', row: 1, flipped: true, rotation: 270 },
+      { id: 'B', kind: 'lamp', row: 1, flipped: true, rotation: 270 },
+      { id: 'R', kind: 'rheostat', row: 1, flipped: true, rotation: 270, setting: 30 },
+      { id: 'A', kind: 'lamp', row: 2 },
+    ],
+    nets: [
+      ['E.a', 'S.a'],
+      ['S.b', 'B.a', 'R.a', 'R.c'],
+      ['E.b', 'A.a'],
+      ['A.b', 'B.b', 'R.b'],
+    ],
+  })
+  const partById = new Map(graph.parts.map(p => [p.id, p]))
+  assert.ok(partById.get('E').x < partById.get('S').x && partById.get('S').x < partById.get('B').x)
+  assert.equal(partById.get('S').x, partById.get('A').x)
+  const maxY = graph.parts.reduce((m, p) => Math.max(m, p.y + 70), 320)
+  const maxX = Math.max(460, ...graph.parts.map(p => p.x + 80))
+  const routed = routeCircuit(graph.parts, graph.wires, maxY, maxX)
+  assert.equal(routed.crowded, false)
+  assert.equal(routed.routes.filter(r => r.visible !== r.full).length, 0)
+})
+
+test('composeCircuit validates explicit col range and strict left-to-right ordering', () => {
+  assert.throws(() => composeCircuit({
+    title: '负列号',
+    components: [{ id: 'E', kind: 'cell', row: 0, col: -1 }],
+    nets: [],
+  }), /0–15/)
+  assert.throws(() => composeCircuit({
+    title: '越界列号',
+    components: [{ id: 'E', kind: 'cell', row: 0, col: 16 }],
+    nets: [],
+  }), /0–15/)
+  assert.throws(() => composeCircuit({
+    title: '非递增列号',
+    components: [
+      { id: 'E', kind: 'cell', row: 0, col: 2 },
+      { id: 'S', kind: 'switch', row: 0, col: 2 },
+    ],
+    nets: [['E.a', 'S.a']],
+  }), /严格递增/)
 })

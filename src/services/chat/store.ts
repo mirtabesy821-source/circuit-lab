@@ -94,11 +94,10 @@ const FILE_RETRY_BASE_DELAY = 1000
 const MAX_TOOL_ROUNDS = 6
 const photoReadingPrompt = [
   '你正在转录学生上传的电路题图。先看当前附件，只读图与绘图；各小问、计算和验算留到电路显示后。',
-  '先辨认刀片与触点之间是否有空隙，图中初态与题干假设的操作分开。沿每条长横线走到转角，再沿竖线走到接入点。相邻的灯泡可能被跨线连到不同母线，不能仅凭排成一行判断。',
-  '调用 read_uploaded_circuits，按图号逐幅填写 diagrams。rows 从上到下、从左到右填写元件对象（id、kind），nets 沿导线记录共点端子，openSwitches 填断开的开关。表盘和文字选项不单独画。',
-  '在元件 aSide 填电池长极板（正极 a）或开关刀片固定支点 a 的真实方位 left/right/top/bottom；默认普通灯的 a 在左、b 在右。参数只抄看清的题设。',
-  '在同一 diagram 的 bridges 中填同行跨线的 row、所在节点的一个 pin 和 side（above 或 below）。openSwitches 和 bridges 没有时填 []。一次交齐即可出图。确实需要指定更多拐点才用 preciseLayout:true。',
-  '已经登记后就调用当前提供的绘图工具。接点有决定性歧义时用 ```circuit 代码块输出 {"action":"clarify","question":"具体的疑点"}。不要猜测或提前答题。',
+  '保留原图印刷字母作 id（如 E、S、A、B、L1、R），勿擅自加前缀。先看开关刀片与触点是否有空隙，按图面初态填 openSwitches，不要按题干“闭合开关后”改为闭合。沿长横线走到转角再沿竖线走到接入点；相邻元件可能经跨线连到不同母线。',
+  '调用 read_uploaded_circuits 填写 diagrams。rows 从上到下、从左到右填元件对象（id、kind）；若各排元件数不等或含竖放元件需与上下排对齐，加填递增列序 col（0 起，如左侧竖放电源 col:0、上下横放元件 col:1、右侧竖放并联支路 col:2,3）。只抄看清的参数。',
+  '所有竖放元件均填 aSide: "top" 或 "bottom"（不仅电源/开关，竖放灯/电阻/变阻器也填）；横放元件默认 a 在左、b 在右（电源正极长线和开关固定支点仍须填 aSide）。滑动变阻器(rheostat)必追滑片 P（a/b 为两端，c 靠 a 端、d 靠 b 端）；若滑片连到同侧母线或端头，把该端与 .c/.d 一并填入同一 net，勿漏连。',
+  'bridges 填同行跨线的 row、pin 和 above/below；openSwitches 与 bridges 无则填 []。一次交齐即可出图；仅当行序和跨线不足以定位时用 preciseLayout:true。接点有决定性歧义时用 ```circuit 代码块输出 {"action":"clarify","question":"具体的疑点"}。',
 ].join('\n')
 
 const singlePhotoPrompt = [
@@ -1561,7 +1560,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             !checkedSingle || tool.name === 'verify_circuit' || tool.name === 'explain_fault')
           const readingMessages = upload && (upload.awaitingRead || upload.awaitingDrawing) ? photoMessages : undefined
           const jsonReading = readingMessages && upload?.awaitingRead && allowClientTools ? upload.photoCheck : undefined
-          const useThinking = Boolean(initial.thinking && !readingMessages)
+          const complexPhotoReading = Boolean(readingMessages && !upload?.photoCheck)
+          const useThinking = Boolean(initial.thinking && (!readingMessages || complexPhotoReading))
           let contextMessages = readingMessages
           let system = jsonReading
             ? singlePhotoPrompt +
@@ -1601,7 +1601,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               system,
               messages: [...contextMessages, ...loopMessages],
               thinking: { type: useThinking ? 'enabled' : 'disabled' },
-              ...(checkedSingle && useThinking ? { output_config: { effort: 'low' as const } } : {}),
+              ...((checkedSingle || complexPhotoReading) && useThinking ? { output_config: { effort: 'low' as const } } : {}),
               safety_check: SAFETY_CHECK,
               tools: requestTools,
               ...(!readingMessages && titleRequests.has(controller) ? { title: { enabled: true } } : {}),

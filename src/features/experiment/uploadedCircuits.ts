@@ -38,7 +38,8 @@ const readSource: ClientToolDefinition = {
                   properties: {
                     id: componentFields.id,
                     kind: { type: 'string', enum: visibleKinds },
-                    aSide: { type: 'string', enum: [...aSides], description: '物理 a 端在纸面的方位。电池必填长线正极所在侧，普通开关必填刀片固定支点所在侧。' },
+                    aSide: { type: 'string', enum: [...aSides], description: '物理 a 端在纸面的方位。电池必填长线正极所在侧，普通开关必填刀片固定支点所在侧，竖放元件均应标注 top 或 bottom。' },
+                    col: componentFields.col,
                     name: componentFields.name,
                     params: { type: 'object', description: '仅填写照片标明的参数，如 voltage、resistance。值缺失或模糊时省略。' },
                     setting: componentFields.setting,
@@ -122,10 +123,13 @@ function observedComponent(raw: unknown) {
   if (!record(raw) || typeof raw.id !== 'string' || typeof raw.kind !== 'string' || !visibleKinds.includes(raw.kind)) {
     throw new Error('rows 中每个元件都需要 ID 和有效的 kind。')
   }
-  const { id, kind, aSide, name, params, setting } = raw
+  const { id, kind, aSide, col, name, params, setting } = raw
   const landmark = kind === 'cell' ? '电池长线正极' : kind === 'switch' ? '开关刀片固定支点' : '物理 a 端'
   if ((aSide !== undefined || kind === 'cell' || kind === 'switch') && !aSides.includes(aSide as ASide)) {
     throw new Error(`${id} 请按原图填写 ${landmark} 的 aSide：left、right、top 或 bottom。无法辨认请向学生追问。`)
+  }
+  if (col !== undefined && (!Number.isInteger(col) || (col as number) < 0 || (col as number) > 15)) {
+    throw new Error(`${id} 的 col 须为 0–15 的整数。`)
   }
   if ((name !== undefined && typeof name !== 'string') || (params !== undefined && !record(params)) ||
       (setting !== undefined && !Number.isInteger(setting))) {
@@ -133,6 +137,7 @@ function observedComponent(raw: unknown) {
   }
   return {
     id, kind, aSide: aSide as ASide | undefined, name, params, setting,
+    ...(col !== undefined ? { col: col as number } : {}),
     ...(aSide === 'right' || aSide === 'top' ? { flipped: true } : {}),
     ...(aSide === 'top' || aSide === 'bottom' ? { rotation: 270 as const } : {}),
   }

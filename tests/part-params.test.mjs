@@ -483,3 +483,43 @@ test('setApiKey safely ignores localStorage write failures', () => {
     }
   }
 })
+
+test('inspectCircuit reports accurate resistance and voltage for shorted-end and voltage-divider rheostats', () => {
+  const buildAndInspect = (nets, setting) => {
+    const g = composeCircuit({
+      title: '变阻器读数',
+      components: [
+        { id: 'E', kind: 'cell', row: 0, params: { voltage: 12, internalResistance: 0 } },
+        { id: 'R0', kind: 'resistor', row: 0, params: { resistance: 10 } },
+        { id: 'Rp', kind: 'rheostat', row: 1, setting, params: { maxResistance: 20 } },
+      ],
+      nets,
+    })
+    return inspectCircuit(g).metrics.get('Rp')
+  }
+
+  for (const [setting, expectedR] of [[0, 20], [30, 14], [70, 6], [100, 0]]) {
+    const m = buildAndInspect([['E.a', 'R0.a'], ['R0.b', 'Rp.a', 'Rp.c'], ['E.b', 'Rp.b']], setting)
+    approx(m.resistance, expectedR)
+    approx(m.voltage, (12 * expectedR) / (10 + expectedR))
+  }
+
+  for (const [setting, expectedR] of [[0, 0], [30, 6], [70, 14], [100, 20]]) {
+    const m = buildAndInspect([['E.a', 'R0.a'], ['R0.b', 'Rp.a'], ['E.b', 'Rp.b', 'Rp.c']], setting)
+    approx(m.resistance, expectedR)
+    approx(m.voltage, (12 * expectedR) / (10 + expectedR))
+  }
+
+  for (const setting of [0, 50, 100]) {
+    const g = composeCircuit({
+      title: '分压接法',
+      components: [
+        { id: 'E', kind: 'cell', row: 0, params: { voltage: 10, internalResistance: 0 } },
+        { id: 'Rp', kind: 'rheostat', row: 1, setting, params: { maxResistance: 20 } },
+        { id: 'R1', kind: 'resistor', row: 2, params: { resistance: 20 } },
+      ],
+      nets: [['E.a', 'Rp.a'], ['Rp.c', 'R1.a'], ['E.b', 'Rp.b', 'R1.b']],
+    })
+    approx(inspectCircuit(g).metrics.get('Rp').resistance, 20)
+  }
+})

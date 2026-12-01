@@ -406,12 +406,12 @@ test('a compact first reading draws from the recorded rows and nets, then restor
   const schema = read.tools[0].input_schema.properties
   assert.equal(schema.drawing, undefined)
   const componentSchema = schema.diagrams.items.properties.rows.items.items.properties
-  for (const key of ['id', 'kind', 'aSide']) assert.ok(componentSchema[key])
+  for (const key of ['id', 'kind', 'aSide', 'col']) assert.ok(componentSchema[key])
   assert.ok(read.system.length > 0 && read.system.length < 1500)
   assert.ok(!read.system.includes(cloudInstructions))
   assert.ok(!JSON.stringify(read.messages).includes('graphTitles'))
-  assert.deepEqual(read.thinking, { type: 'disabled' })
-  assert.equal(read.output_config, undefined)
+  assert.deepEqual(read.thinking, { type: 'enabled' })
+  assert.deepEqual(read.output_config, { effort: 'low' })
   assert.equal(read.title, undefined)
   assert.ok(answer.system.includes(cloudInstructions))
   assert.deepEqual(answer.thinking, { type: 'enabled' })
@@ -428,12 +428,22 @@ test('a compact drawing with a conflicting explicit row can be corrected using t
   }
   const { requests, reply, drawingsAtRequest } = await sendPhoto(t,
     round => round === 2 ? [nativeCompose] : [finalText], readWithDrawing(wrongRow))
-  assert.deepEqual(requests[1].thinking, { type: 'disabled' })
-  assert.equal(requests[1].output_config, undefined)
+  assert.deepEqual(requests[1].thinking, { type: 'enabled' })
+  assert.deepEqual(requests[1].output_config, { effort: 'low' })
   assert.ok(requests[1].messages.at(-1).content[0].is_error)
   assert.equal(drawingsAtRequest[1], undefined)
   assert.equal(drawingsAtRequest[2]?.graphs[0].title, circuit.title)
   assert.equal(reply.status, 'done', reply.error?.message)
+})
+
+test('complex photo reading respects disabled thinking setting', async t => {
+  const { thinking } = useSettings.getState()
+  useSettings.setState({ thinking: false })
+  t.after(() => useSettings.setState({ thinking }))
+  const { requests, reply } = await sendPhoto(t, () => [finalText], readWithDrawing(circuit))
+  assert.equal(reply.status, 'done', reply.error?.message)
+  assert.deepEqual(requests[0].thinking, { type: 'disabled' })
+  assert.equal(requests[0].output_config, undefined)
 })
 
 test('a truncated independent photo answer continues with only its signed answer prefix', async t => {

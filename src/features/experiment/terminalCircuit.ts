@@ -41,6 +41,12 @@ export const terminalFields = {
           maximum: 15,
           description: '原图排布行序（0 最上方，依次 1, 2...；复原上传原图时务必填写以保留原排布）',
         },
+        col: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 15,
+          description: '可选：原图网格列序（从 0 自左向右）。当各行元件数量不等或有竖放元件需要与上下行左/右对齐时填写，同一行内从左到右递增。',
+        },
       },
     },
   },
@@ -88,11 +94,12 @@ type RawComponent = {
   flipped?: boolean
   rotation?: 270
   row?: number
+  col?: number
 }
 
 type Placement = { row: number; col: number; rowLen: number }
-type PinInfo = { x: number; y: number; side: number; row: number; col: number; rowLen: number }
-type Anchor = { pin: string; x: number; y: number; row: number; col: number; rowLen: number; side: number; isRail?: boolean }
+type PinInfo = { x: number; y: number; side: number; vertDir: number; row: number; col: number; rowLen: number }
+type Anchor = { pin: string; x: number; y: number; row: number; col: number; rowLen: number; side: number; vertDir: number; isRail?: boolean }
 type BridgeSide = 'above' | 'below'
 type BridgeHint = { row: number; netIdx: number; pin: string; side: BridgeSide; heightRatio?: number }
 type BridgeTask = { netIdx: number; row: number; a: Anchor; b: Anchor; minX: number; maxX: number; side?: BridgeSide; heightRatio?: number }
@@ -106,8 +113,15 @@ function pinOwnerId(pin: string): string {
 function createDisjointSet(size: number) {
   const parent = Array.from({ length: size }, (_, i) => i)
   const find = (i: number): number => {
+    if (parent[i] === undefined) {
+      parent[i] = i
+    }
     while (parent[i] !== i) {
-      parent[i] = parent[parent[i]]
+      const p = parent[i]
+      if (parent[p] === undefined) {
+        parent[p] = p
+      }
+      parent[i] = parent[p]
       i = parent[i]
     }
     return i
@@ -150,7 +164,11 @@ function computeExplicitRowYs(
   for (const [netIdx, pins] of parsedNets.entries()) {
     const byRow = new Map<number, { col: number; side: number }[]>()
     for (const pin of pins) {
-      const place = placement.get(pinOwnerId(pin))
+      const ownerId = pinOwnerId(pin)
+      if (orientations.get(ownerId)?.rotation === 270) {
+        continue
+      }
+      const place = placement.get(ownerId)
       if (!place) {
         continue
       }
@@ -193,9 +211,12 @@ function computeExplicitRowYs(
     return { above: jumps.length ? 1 : 0, below: overlap ? 1 : 0 }
   })
   const clearance = (count: number) => count ? 40 + 24 * (count - 1) : 0
-  const rowYs = [lanes[0].above ? 76 + clearance(lanes[0].above) : 84]
+  const hasVertical = (row: RawComponent[]) => row.some((c) => c.rotation === 270)
+  const firstY = lanes[0].above ? 76 + clearance(lanes[0].above) : 84
+  const rowYs = [hasVertical(lines[0]) ? Math.max(firstY, 106) : firstY]
   for (let r = 1; r < lines.length; r++) {
-    rowYs.push(rowYs[r - 1] + 116 + clearance(lanes[r - 1].below) + clearance(lanes[r].above))
+    const baseGap = hasVertical(lines[r - 1]) && hasVertical(lines[r]) ? 148 : 116
+    rowYs.push(rowYs[r - 1] + baseGap + clearance(lanes[r - 1].below) + clearance(lanes[r].above))
   }
   return rowYs
 }
@@ -278,6 +299,9 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
     if (item.flipped !== undefined && typeof item.flipped !== 'boolean') {
       throw new Error('元件翻转标记无效')
     }
+    if (item.col !== undefined && (!Number.isInteger(item.col) || item.col < 0 || item.col > 15)) {
+      throw new Error('元件排版列必须为 0–15')
+    }
     const defaultRow =
       item.kind === 'voltmeter'
         ? 0
@@ -305,10 +329,22 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
 
   const placement = new Map<string, Placement>()
   const orientations = new Map<string, { rotation?: 270; flipped?: boolean }>()
+  const gridCols = new Map<string, number>()
+  const hasExplicitCols = hasExplicitRows && lines.some((row) => row.some((item) => item.col !== undefined))
   lines.forEach((row, r) => {
+    const rowHasCols = row.some((item) => item.col !== undefined)
+    let prevCol: number | undefined
     row.forEach((item, i) => {
       placement.set(item.id, { row: r, col: i, rowLen: row.length })
       orientations.set(item.id, { rotation: item.rotation, flipped: item.flipped })
+      if (rowHasCols) {
+        if (item.col !== undefined && prevCol !== undefined && item.col <= prevCol) {
+          throw new Error('同一行元件的 col 必须从左到右严格递增')
+        }
+        const resolved = prevCol === undefined ? (item.col ?? 0) : (item.col ?? prevCol + 1)
+        prevCol = resolved
+        gridCols.set(item.id, resolved)
+      }
     })
   })
 
@@ -335,14 +371,107 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
     : lines.map((_, r) => 84 + r * 116)
 
   const columnPitch = 144
-  const width = Math.max(460, Math.max(...lines.map((row) => row.length)) * columnPitch + 104)
-  const itemX = (rowLen: number, col: number) =>
-    Math.round(width / 2 + (col - (rowLen - 1) / 2) * columnPitch)
+  const maxGridCols = hasExplicitCols
+    ? Math.max(...lines.map((row) => row.length), ...Array.from(gridCols.values(), (c) => c + 1))
+    : Math.max(...lines.map((row) => row.length))
+  const width = Math.max(460, maxGridCols * columnPitch + 104)
+  const partX = new Map<string, number>()
+  for (const row of lines) {
+    row.forEach((item, col) => {
+      const explicitCol = gridCols.get(item.id)
+      const x = explicitCol !== undefined
+        ? Math.round(width / 2 + (explicitCol - (maxGridCols - 1) / 2) * columnPitch)
+        : Math.round(width / 2 + (col - (row.length - 1) / 2) * columnPitch)
+      partX.set(item.id, x)
+    })
+  }
+  // Safe implicit X-alignment fallback when vertical branch rows border a shorter horizontal row without col.
+  if (hasExplicitRows && !hasExplicitCols) {
+    const netByPin = new Map<string, number>()
+    parsedNets.forEach((pins, idx) => {
+      for (const pin of pins) {
+        netByPin.set(pin, idx)
+      }
+    })
+    const partById = new Map(lines.flat().map((item) => [item.id, item]))
+    for (let r = 0; r < lines.length; r++) {
+      const row = lines[r]
+      if (row.some((item) => item.rotation === 270)) {
+        continue
+      }
+      const adjRows = [r - 1, r + 1].filter((ar) => ar >= 0 && ar < lines.length && lines[ar].some((c) => c.rotation === 270))
+      if (!adjRows.length) {
+        continue
+      }
+      const proposed = row.map((item) => {
+        const curX = partX.get(item.id) ?? Math.round(width / 2)
+        const ports = portsFor(item.kind, item.rotation, item.flipped)
+        const itemNets = { left: new Set<number>(), right: new Set<number>() }
+        ports.forEach((port, idx) => {
+          if (port.y !== 0) {
+            return
+          }
+          const pin = `${item.id}.${String.fromCharCode(97 + idx)}`
+          const netIdx = netByPin.get(pin)
+          if (netIdx === undefined) {
+            return
+          }
+          if (port.x < 0) {
+            itemNets.left.add(netIdx)
+          } else if (port.x > 0) {
+            itemNets.right.add(netIdx)
+          }
+        })
+        const leftCandidates: number[] = []
+        const rightCandidates: number[] = []
+        for (const ar of adjRows) {
+          for (const adjItem of lines[ar]) {
+            if (adjItem.rotation !== 270) {
+              continue
+            }
+            const adjX = partX.get(adjItem.id)
+            if (adjX === undefined) {
+              continue
+            }
+            const adjPorts = portsFor(adjItem.kind, adjItem.rotation, adjItem.flipped)
+            adjPorts.forEach((port, idx) => {
+              const adjPin = `${adjItem.id}.${String.fromCharCode(97 + idx)}`
+              const netIdx = netByPin.get(adjPin)
+              if (netIdx === undefined) {
+                return
+              }
+              const xPos = adjX + port.x
+              if (itemNets.left.has(netIdx)) {
+                leftCandidates.push(xPos)
+              }
+              if (itemNets.right.has(netIdx)) {
+                rightCandidates.push(xPos)
+              }
+            })
+          }
+        }
+        if (leftCandidates.length && rightCandidates.length) {
+          const leftX = Math.max(...leftCandidates)
+          const rightX = Math.min(...rightCandidates)
+          if (rightX - leftX >= 100) {
+            return Math.round((leftX + rightX) / 2)
+          }
+        }
+        return curX
+      })
+      const validOrder = proposed.every((x, i) => i === 0 || x - proposed[i - 1] >= 110)
+      if (validOrder && proposed.some((x, i) => x !== partX.get(row[i].id) && partById.has(row[i].id))) {
+        row.forEach((item, i) => {
+          partX.set(item.id, proposed[i])
+        })
+      }
+    }
+  }
   const leftEdgeXs: number[] = []
   const rightEdgeXs: number[] = []
   for (const row of lines) {
     row.forEach((item, col) => {
-      const x = itemX(row.length, col)
+      const x = partX.get(item.id) ?? Math.round(width / 2)
       for (const offset of portsFor(item.kind, item.rotation, item.flipped)) {
         const side = Math.sign(offset.x)
         if (col === 0 && side < 0) {
@@ -371,8 +500,8 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
   }
   const edits: Edit[] = []
   lines.forEach((row, r) => {
-    row.forEach((item, i) => {
-      const x = itemX(row.length, i)
+    row.forEach((item) => {
+      const x = partX.get(item.id) ?? Math.round(width / 2)
       edits.push({
         op: 'add',
         id: item.id,
@@ -404,6 +533,7 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
             x: p.x + offset.x,
             y: p.y + offset.y,
             side: Math.sign(offset.x),
+            vertDir: p.rotation === 270 ? Math.sign(offset.y) : 0,
             row: place.row,
             col: place.col,
             rowLen: place.rowLen,
@@ -475,10 +605,13 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
     return layoutTextbookCircuit(built)
   }
 
-  // Explicit row mode: preserve visual rows and route outer rails + zero-crossing bypass corridors.
+  // Explicit row mode: preserve visual rows and route outer rails + horizontal buses + zero-crossing bypass corridors.
   const netStates: { anchors: Anchor[]; uf: ReturnType<typeof createDisjointSet> }[] = []
   const bridgesByRow = new Map<number, BridgeTask[]>()
   const railSegments: RailSegment[] = []
+  const rowPartsByRow = lines.map((row) =>
+    row.map((item) => ({ id: item.id, x: partX.get(item.id) ?? Math.round(width / 2) }))
+  )
 
   for (const [netIdx, pins] of parsedNets.entries()) {
     const rawAnchors: Anchor[] = pins.map((pin) => {
@@ -516,6 +649,7 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
                 col: cur.col,
                 rowLen: cur.rowLen,
                 side: 0,
+                vertDir: 0,
               })
             } else {
               connect(cur.pin, next.pin)
@@ -563,6 +697,7 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
           col: railSide < 0 ? -1 : anchors[indices[0]].rowLen,
           rowLen: anchors[indices[0]].rowLen,
           side: 0,
+          vertDir: 0,
           isRail: true,
         }
         const railIdx = anchors.length
@@ -580,6 +715,121 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
       }
       for (let k = 1; k < railPoints.length; k++) {
         railSegments.push({ netIdx, x: railX, points: [railPoints[k - 1], railPoints[k]] })
+      }
+    }
+
+    // Step B2: route vertical-part top/bottom pins onto clean horizontal buses on adjacent rows or shared rails.
+    for (let r = 0; r < lines.length; r++) {
+      for (const dir of [-1, 1] as const) {
+        const vertIndices: number[] = []
+        anchors.forEach((a, idx) => {
+          if (a.row === r && a.vertDir === dir) {
+            vertIndices.push(idx)
+          }
+        })
+        if (!vertIndices.length) {
+          continue
+        }
+        const adjRow = r + dir
+        const hasAdj = adjRow >= 0 && adjRow < lines.length
+        const adjHorizIndices: number[] = []
+        if (hasAdj) {
+          anchors.forEach((a, idx) => {
+            if (a.row === adjRow && a.vertDir === 0) {
+              adjHorizIndices.push(idx)
+            }
+          })
+        }
+        if (hasAdj && adjHorizIndices.length > 0) {
+          const busY = rowYs[adjRow]
+          const busPoints: { idx: number; pin: string; x: number }[] = adjHorizIndices.map((idx) => ({
+            idx,
+            pin: anchors[idx].pin,
+            x: anchors[idx].x,
+          }))
+          const adjParts = rowPartsByRow[adjRow]
+          for (const vIdx of vertIndices) {
+            const v = anchors[vIdx]
+            const existing = busPoints.find((pt) => Math.abs(pt.x - v.x) <= 2)
+            if (existing) {
+              connect(v.pin, existing.pin)
+              uf.union(vIdx, existing.idx)
+              continue
+            }
+            if (!adjParts.every((p) => Math.abs(v.x - p.x) >= 42)) {
+              continue
+            }
+            const jPin = addJunction(v.x, busY)
+            if (!jPin) {
+              continue
+            }
+            const jIdx = anchors.length
+            anchors.push({
+              pin: jPin,
+              x: v.x,
+              y: busY,
+              row: adjRow,
+              col: v.col,
+              rowLen: v.rowLen,
+              side: 0,
+              vertDir: 0,
+            })
+            connect(v.pin, jPin)
+            uf.union(vIdx, jIdx)
+            busPoints.push({ idx: jIdx, pin: jPin, x: v.x })
+          }
+          busPoints.sort((a, b) => a.x - b.x)
+          for (let k = 1; k < busPoints.length; k++) {
+            const leftPt = busPoints[k - 1]
+            const rightPt = busPoints[k]
+            if (uf.find(leftPt.idx) === uf.find(rightPt.idx)) {
+              continue
+            }
+            const blocked = adjParts.some((p) => p.x > leftPt.x + 2 && p.x < rightPt.x - 2)
+            if (!blocked) {
+              connect(leftPt.pin, rightPt.pin)
+              uf.union(leftPt.idx, rightPt.idx)
+            }
+          }
+        } else if (vertIndices.length >= 2) {
+          const busY = hasAdj ? rowYs[r] + dir * 58 : Math.max(24, rowYs[r] + dir * 66)
+          const sortedVert = [...vertIndices].sort((ia, ib) => anchors[ia].x - anchors[ib].x)
+          let prevJIdx: number | undefined
+          let prevJPin: string | undefined
+          let prevX: number | undefined
+          for (const vIdx of sortedVert) {
+            const v = anchors[vIdx]
+            if (prevJIdx !== undefined && prevJPin !== undefined && prevX !== undefined && Math.abs(v.x - prevX) <= 2) {
+              connect(v.pin, prevJPin)
+              uf.union(vIdx, prevJIdx)
+              continue
+            }
+            const jPin = addJunction(v.x, busY)
+            if (!jPin) {
+              continue
+            }
+            const jIdx = anchors.length
+            anchors.push({
+              pin: jPin,
+              x: v.x,
+              y: busY,
+              row: r,
+              col: v.col,
+              rowLen: v.rowLen,
+              side: 0,
+              vertDir: 0,
+            })
+            connect(v.pin, jPin)
+            uf.union(vIdx, jIdx)
+            if (prevJIdx !== undefined && prevJPin !== undefined) {
+              connect(prevJPin, jPin)
+              uf.union(prevJIdx, jIdx)
+            }
+            prevJIdx = jIdx
+            prevJPin = jPin
+            prevX = v.x
+          }
+        }
       }
     }
 

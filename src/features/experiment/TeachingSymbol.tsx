@@ -328,6 +328,7 @@ export function TeachingSymbol({
     case 'rheostat': {
       const [leftFixed, rightFixed, leftWiper, rightWiper] = connectedPins ?? []
       const limiter = leftFixed !== rightFixed && leftWiper !== rightWiper
+      const hideUnusedWiper = Boolean(leftFixed || rightFixed) && leftWiper !== rightWiper
       const leads = [
         'M-38 0 H-24',
         'M24 0 H38',
@@ -340,7 +341,11 @@ export function TeachingSymbol({
             <path
               key={i}
               d={d}
-              className={limiter && !connectedPins?.[i] ? ui.symbolEditDetail : undefined}
+              className={
+                !connectedPins?.[i] && (i < 2 ? limiter : hideUnusedWiper)
+                  ? ui.symbolEditDetail
+                  : undefined
+              }
             />
           ))}
           <rect x="-24" y="-6" width="48" height="12" />
