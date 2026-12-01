@@ -25,10 +25,11 @@ export function measureOnCanvas(
   const names = (ids: string[]) => ids.map(id => labels[id]).join('、')
   const pins = new Map<string, TraceMark>(), wires = new Map<string, TraceMark>()
   const voltage = meter.kind === 'voltmeter'
-  const measured = new Set<string>()
+  const measured = new Map<string, 'direct' | 'series' | 'branch'>()
+  const voltageTargets: string[] = []
   const schematic = inspection.schematic.has(meter.id)
   let reading = schematic ? '仅检查接线' : inspection.metrics.get(meter.id)?.meterDisplay ?? '待测'
-  let description: string
+  let description: string | undefined
   if (voltage) {
     const result = voltageMeasurement(graph, meter, inspection)
     for (const pin of result.positivePins) {
@@ -44,8 +45,15 @@ export function measureOnCanvas(
       }
     }
     const direct = result.targetIds
-    for (const target of [...direct, ...result.seriesGroups.flat()]) {
-      measured.add(target)
+    for (const target of direct) {
+      measured.set(target, 'direct')
+      voltageTargets.push(labels[target])
+    }
+    for (const group of result.seriesGroups) {
+      for (const member of group) {
+        measured.set(member, 'series')
+      }
+      voltageTargets.push(names(group) + '（串联整段）')
     }
     if (result.state === 'disconnected') {
       const loose = result.missing.length === 2 ? '两个接线柱均' : result.missing[0] === 'a' ? '正接线柱' : '负接线柱'
@@ -57,14 +65,7 @@ export function measureOnCanvas(
         reading = '0 V'
       }
     } else {
-      const statements: string[] = []
-      if (direct.length) {
-        statements.push('测量' + names(direct) + (direct.length === 1 ? ' 两端的电压。' : ' 各自两端的电压。'))
-      }
-      for (const group of result.seriesGroups) {
-        statements.push('两表笔跨在' + names(group) + ' 串联整段的两端。')
-      }
-      if (!statements.length) {
+      if (!voltageTargets.length) {
         const endpoint = (node: Set<string>, fallback: string) => {
           for (const pin of node) {
             const p = parts.get(pin.split('.')[0])
@@ -77,10 +78,9 @@ export function measureOnCanvas(
           }
           return fallback
         }
-        statements.push('测量' + endpoint(result.positivePins, '正表笔所在节点') + '与' +
-          endpoint(result.negativePins, '负表笔所在节点') + '之间的电压。')
+        description = '测量' + endpoint(result.positivePins, '正表笔所在节点') + '与' +
+          endpoint(result.negativePins, '负表笔所在节点') + '之间的电压。'
       }
-      description = statements.join('')
       if (!schematic && (!inspection.pinPotentials.has(meter.id + '.a') ||
           !inspection.pinPotentials.has(meter.id + '.b'))) {
         reading = '电势未确定'
@@ -95,7 +95,7 @@ export function measureOnCanvas(
       wires.set(key, 'branch')
     }
     for (const target of branch.targets) {
-      measured.add(target)
+      measured.set(target, 'branch')
     }
     switch (branch.kind) {
       case 'series':
@@ -126,7 +126,7 @@ export function measureOnCanvas(
       description += names(branch.interrupted) + ' 处断开。'
     }
   }
-  return { id: meter.id, title: labels[meter.id], voltage, pins, wires, measured, reading, description }
+  return { id: meter.id, title: labels[meter.id], voltage, pins, wires, measured, voltageTargets, reading, description }
 }
 
 type MeterTrace = NonNullable<ReturnType<typeof measureOnCanvas>>
@@ -137,13 +137,20 @@ export function MeterTraceCard({ trace, onClose, onSettings }: {
   onSettings: () => void
 }) {
   return (
-    <section className={styles.meterCard} aria-label="电表测量状态">
+    <section className={styles.meterCard} data-has-targets={trace.voltageTargets.length > 0 || undefined} aria-label="电表测量状态">
       <div className={styles.meterStatus} role="status">
+        {trace.voltageTargets.length > 0 && (
+          <div className={styles.meterTargets}>
+            <strong>测量对象</strong>
+            {trace.voltageTargets.map(target => <span key={target}>{target}</span>)}
+          </div>
+        )}
         <div className={styles.meterHeading}>
           <strong>{trace.title}</strong>
+          {trace.voltageTargets.length > 0 && <span>两端电压</span>}
           <span className={styles.meterValue}>{trace.reading}</span>
         </div>
-        <p>{trace.description}</p>
+        {trace.description && <p>{trace.description}</p>}
       </div>
       <div className={styles.meterKey}>
         {trace.voltage ? trace.pins.get(trace.id + '.a') === 'common' ? (

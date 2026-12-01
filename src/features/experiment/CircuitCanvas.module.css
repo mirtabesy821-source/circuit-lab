@@ -17,6 +17,9 @@
   --probe-positive: #c54032;
   --probe-negative: #2165b5;
   --probe-branch: #08796d;
+  --target-edge: #985500;
+  --target-fill: #fff0bd;
+  --target-ink: #553100;
   display: grid;
   align-content: start;
   gap: 10px;
@@ -127,6 +130,9 @@ body[data-ds-dark-theme] .circuit {
   --probe-positive: #ff907e;
   --probe-negative: #81baff;
   --probe-branch: #75d9bc;
+  --target-edge: #ffcc61;
+  --target-fill: #513c19;
+  --target-ink: #ffe29a;
 }
 .circuit [data-trace='positive'] { --trace-color: var(--probe-positive); }
 .circuit [data-trace='negative'] { --trace-color: var(--probe-negative); }
@@ -163,6 +169,37 @@ body[data-ds-dark-theme] .circuit {
   fill: none;
   stroke-width: 2.4;
 }
+.measuredPart[data-voltmeter] {
+  stroke: var(--dsw-alias-label-secondary);
+  stroke-width: 1.6;
+  stroke-dasharray: 4 3;
+}
+[data-voltage-target] > .measuredPart {
+  fill: var(--target-fill);
+  fill-opacity: .85;
+  stroke: var(--target-edge);
+  stroke-width: 2.6;
+}
+[data-voltage-target] .partLabel {
+  font-weight: 750;
+}
+.voltageTag {
+  pointer-events: none;
+}
+.voltageTag rect {
+  fill: var(--target-edge);
+  stroke: var(--dsw-alias-bg-base);
+  stroke-width: 1;
+}
+.voltageTag text {
+  text-anchor: middle;
+  fill: white;
+  stroke: none;
+  font: 700 12px var(--dsw-font-family, sans-serif);
+}
+body[data-ds-dark-theme] .voltageTag text {
+  fill: #362100;
+}
 .meterCard {
   display: flex;
   align-items: center;
@@ -179,6 +216,30 @@ body[data-ds-dark-theme] .circuit {
   flex: 1 1 250px;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.meterCard[data-has-targets] {
+  border-inline-start-color: var(--target-edge);
+}
+.meterTargets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-block-end: 5px;
+}
+.meterTargets strong {
+  margin-inline-end: 3px;
+  font-size: 14px;
+}
+.meterTargets span {
+  background: var(--target-fill);
+  color: var(--target-ink);
+  border: 1px solid var(--target-edge);
+  border-radius: 5px;
+  padding: 1px 7px;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.45;
 }
 .meterHeading, .meterKey, .meterActions {
   display: flex;

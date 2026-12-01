@@ -310,6 +310,7 @@ function Circuit({
   // Stacked drawings on a narrow canvas share the full width and scroll vertically together.
   const compareScale = sideBySide ? sideScale : Math.min(singleScale, Math.max(0.55, stackScale))
   const scale = view === 'compare' && stageWidth >= 680 ? compareScale : singleScale
+  const tagScale = Math.min(1.75, Math.max(1, 0.92 / (scale * zoom)))
   const sheetWidth =
     view === 'compare' ? naturalSheetWidth : Math.max(singleTargetWidth, naturalSheetWidth)
   const height = view === 'schematic' ? schematicHeight : physicalHeight
@@ -1678,6 +1679,9 @@ function Circuit({
                   const chosen = selected?.type === 'part' && selected.id === p.id
                   const partName = displayPartName(p, activeParts)
                   const displayId = displayAliases.get(p.id) ?? p.id
+                  const measuredAs = activeTrace?.measured.get(p.id)
+                  const voltageTag = measuredAs === 'direct' ? '被测' : measuredAs === 'series' ? '串联段' : undefined
+                  const tagWidth = voltageTag ? voltageTag.length * 12 + 8 : 0
                   const name = [partName.includes(p.id) ? partName.replace(p.id, displayId) : partName + ' ' + displayId, state]
                     .filter(Boolean)
                     .join(' · ')
@@ -1735,6 +1739,12 @@ function Circuit({
                     }
                     return { x: 0, y: -19 }
                   })()
+                  // On vertical symbols the probes sit above and below; on horizontal symbols they sit at the sides.
+                  const scaledTagWidth = tagWidth * tagScale
+                  const tagOnRight = p.x < scaledTagWidth + 10 || (badgeText && badgeOffset.x < 0)
+                  const tagX = p.rotation ? (tagOnRight ? 8 : -scaledTagWidth - 8) : -scaledTagWidth / 2
+                  const tagTop = p.kind === 'rheostat' ? -72 : badgeText ? -48 : -35
+                  const tagY = Math.max(2 - p.y, (p.rotation ? -32 : tagTop) - 17 * (tagScale - 1))
                   return (
                     <g
                       key={p.id}
@@ -1743,11 +1753,13 @@ function Circuit({
                       data-auxiliary={p.auxiliary || undefined}
                       data-chosen={chosen}
                       data-joining={Boolean(startPin)}
+                      data-voltage-target={voltageTag && measuredAs}
                     >
-                      {(activeTrace?.id === p.id || activeTrace?.measured.has(p.id)) && (
+                      {(activeTrace?.id === p.id || measuredAs) && (
                         <rect className={styles.measuredPart}
                           data-measured-part={p.id}
-                          data-meter={activeTrace.id === p.id || undefined}
+                          data-meter={activeTrace?.id === p.id || undefined}
+                          data-voltmeter={activeTrace?.voltage && activeTrace.id === p.id || undefined}
                           x={p.rotation ? -22 : -31} y={p.rotation ? -31 : -22}
                           width={p.rotation ? 44 : 62} height={p.rotation ? 62 : 44}
                           rx="9" aria-hidden="true" />
@@ -1793,7 +1805,8 @@ function Circuit({
                           role="button"
                           tabIndex={0}
                           aria-label={name}
-                          aria-description={isMeter && !blindTest ? '查看测量对象和读数' : undefined}
+                          aria-description={voltageTag ? (measuredAs === 'series' ? '电压表测量的串联段中的元件' : '电压表正在测量此元件两端的电压') :
+                            isMeter && !blindTest ? '查看测量对象和读数' : undefined}
                           aria-pressed={
                             p.kind === 'switch' || p.kind === 'lamp' || p.kind === 'changeover'
                               ? p.closed
@@ -1892,6 +1905,13 @@ function Circuit({
                               {label.text}
                             </text>
                           )}
+                        </g>
+                      )}
+                      {voltageTag && (
+                        <g className={styles.voltageTag} aria-hidden="true"
+                          transform={`translate(${Math.min(tagX, activeSheet.width - p.x - scaledTagWidth - 2)} ${tagY}) scale(${tagScale})`}>
+                          <rect width={tagWidth} height="17" rx="4" />
+                          <text x={tagWidth / 2} y="12.5">{voltageTag}</text>
                         </g>
                       )}
                       {partPins.map((pin, i) => {
