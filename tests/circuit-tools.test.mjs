@@ -1142,6 +1142,9 @@ test('sourceless trial-touch partial circuit auto-completes with distinct auxili
 
   const labels = graph.parts.filter(p => p.nodeLabel).map(p => p.nodeLabel).sort()
   assert.deepEqual(labels, ['a', 'b', 'c'])
+  const jb = graph.parts.find(p => p.nodeLabel === 'b')
+  assert.ok(jb)
+  assert.ok(graph.parts.every(p => p === jb || p.kind !== 'junction' || Math.hypot(p.x - jb.x, p.y - jb.y) >= 24))
 
   for (const w of graph.wires) {
     const touchesAux = w[0].startsWith('Eaux.') || w[1].startsWith('Eaux.') ||

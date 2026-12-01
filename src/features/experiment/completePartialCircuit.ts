@@ -296,12 +296,19 @@ export function completePartialCircuit(graph: CircuitGraph): CircuitGraph {
 
   let leftCornerTop: string | undefined
   let rightCornerTop: string | undefined
+  const findSlidableStub = (pin: string) =>
+    parts.find((p) => p.kind === 'junction' && `${p.id}.a` === pin && (degree.get(pin) ?? 0) === 1)
   const ensureSideTopCorner = (side: 'left' | 'right'): string => {
     if (side === 'left') {
       if (leftCornerTop) {
         return leftCornerTop
       }
-      if (Math.abs(leftPinPos.x - leftAuxX) > 2) {
+      const stub = findSlidableStub(leftPin)
+      if (stub && Math.abs(leftPinPos.x - leftAuxX) > 2 && stub.x > leftAuxX && stub.y === leftPinPos.y) {
+        stub.x = leftAuxX
+        pinPos.set(leftPin, { ...leftPinPos, x: leftAuxX })
+        leftCornerTop = leftPin
+      } else if (Math.abs(leftPinPos.x - leftAuxX) > 2) {
         leftCornerTop = addAuxJunction(leftAuxX, leftPinPos.y)
         addAuxWire(leftPin, leftCornerTop)
       } else {
@@ -312,7 +319,12 @@ export function completePartialCircuit(graph: CircuitGraph): CircuitGraph {
     if (rightCornerTop) {
       return rightCornerTop
     }
-    if (Math.abs(rightPinPos.x - rightAuxX) > 2) {
+    const stub = findSlidableStub(rightPin)
+    if (stub && Math.abs(rightPinPos.x - rightAuxX) > 2 && stub.x < rightAuxX && stub.y === rightPinPos.y) {
+      stub.x = rightAuxX
+      pinPos.set(rightPin, { ...rightPinPos, x: rightAuxX })
+      rightCornerTop = rightPin
+    } else if (Math.abs(rightPinPos.x - rightAuxX) > 2) {
       rightCornerTop = addAuxJunction(rightAuxX, rightPinPos.y)
       addAuxWire(rightPin, rightCornerTop)
     } else {
@@ -417,7 +429,6 @@ export function completePartialCircuit(graph: CircuitGraph): CircuitGraph {
     y: auxY,
     closed: true,
     auxiliary: true,
-    params: { voltage: 3 },
     ...(flipSupply ? { flipped: true } : {}),
   })
 

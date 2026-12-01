@@ -1682,11 +1682,11 @@ function Circuit({
                       {p.auxiliary && !junction && (
                         <rect
                           className={ui.auxRing}
-                          x="-36"
-                          y={Math.min(-28, hitTop) - 2}
-                          width="72"
-                          height={hitBottom - Math.min(-28, hitTop) + 4}
-                          rx="9"
+                          x={p.rotation === 270 ? -24 : -34}
+                          y={p.rotation === 270 ? -36 : -24}
+                          width={p.rotation === 270 ? 48 : 68}
+                          height={p.rotation === 270 ? 72 : 48}
+                          rx="8"
                         >
                           <title>程序自动补齐（非原题） · {displayId}</title>
                         </rect>
@@ -1703,7 +1703,7 @@ function Circuit({
                           <title>探究线索 · {displayId}</title>
                         </rect>
                       )}
-                      {graph.changes?.parts.includes(p.id) && (
+                      {!p.auxiliary && graph.changes?.parts.includes(p.id) && (
                         <rect
                           className={ui.changeRing}
                           x={junction ? -7 : -34}
@@ -1864,10 +1864,15 @@ function Circuit({
                               <circle className={ui.changeRing} cx={x} r="6" />
                             )}
                             {!junction && Boolean(badge.text) && (
-                              <text
+                                <text
                                 className={ui.pinLabel}
-                                data-edit-detail={(!physical && connectedPins[i] &&
-                                  ['cell', 'switch', 'lamp', 'resistor', 'rheostat'].includes(p.kind)) || undefined}
+                                data-edit-detail={
+                                  (!physical &&
+                                    (p.auxiliary ||
+                                      (connectedPins[i] &&
+                                        ['cell', 'switch', 'lamp', 'resistor', 'rheostat', 'changeover'].includes(p.kind)))) ||
+                                  undefined
+                                }
                                 data-polarity={badge.polarity}
                                 textAnchor={p.rotation === 270 ? 'start' : 'middle'}
                                 x={p.rotation === 270 ? x + 6 : x}
