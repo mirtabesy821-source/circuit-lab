@@ -10,8 +10,6 @@ import styles from './CanvasWorkspace.module.css'
 
 const assistantText = (message: AssistantMessage) =>
   conversationText(message) || describeReply(message)?.text || ''
-const seconds = (ms?: number) => ms === undefined ? '—' : (ms / 1000).toFixed(1)
-const roundLabels = { read: 'photoReadRound', draw: 'photoDrawRound', correct: 'photoCorrectRound', answer: 'photoAnswerRound' } as const
 
 const Turn = memo(function Turn({
   message,
@@ -23,7 +21,8 @@ const Turn = memo(function Turn({
   const t = useTranslate()
   const student = message.role === 'user'
   const text = student ? message.content : (latestReplyText ?? assistantText(message))
-  if (!text && (student ? message.files.length === 0 : !message.photoTiming)) {
+  const showLocalWiring = !student && message.photoTiming?.requestsToDrawing === 0 && message.stopReason !== 'refusal'
+  if (!text && (student ? message.files.length === 0 : !showLocalWiring)) {
     return null
   }
   if (student) {
@@ -40,10 +39,6 @@ const Turn = memo(function Turn({
       </article>
     )
   }
-  const timings = message.photoTiming
-  const requestTimes = timings && t('photoRequestTimes', {
-    start: seconds(timings.firstRequestMs), response: seconds(timings.firstResponseMs), rounds: timings.requestsToDrawing ?? '—',
-  })
   return (
     <article
       className={styles.turn}
@@ -51,29 +46,9 @@ const Turn = memo(function Turn({
       data-latest-reply={latestReplyText !== undefined || undefined}
       aria-label="AI 助教"
     >
-      <div className={styles.aiHeader} style={{ alignItems: 'baseline' }}>
+      <div className={styles.aiHeader}>
         <span className={styles.aiBadge}>{message.workspace ? 'AI 助教 · 按答复时的接线分析' : 'AI 助教'}</span>
-        {timings && (
-          <details style={{ fontSize: 12, minWidth: 0 }}>
-            <summary style={{ cursor: 'pointer' }} title={requestTimes}>
-              {timings.requestsToDrawing === 0 && message.stopReason !== 'refusal' && t('photoLocalWiring') + ' · '}
-              {timings.drawingMs !== undefined
-                ? t('photoDrawingTime', { seconds: seconds(timings.drawingMs) }) : t('photoTimingDetails')}
-              {timings.totalMs !== undefined && ' · ' + t('photoTotalTime', { seconds: seconds(timings.totalMs) })}
-            </summary>
-            <p>{requestTimes}</p>
-            {!!timings.rounds?.length && <>
-              <p>{t('photoRoundScope')}</p>
-              <ol style={{ paddingInlineStart: '1.5em' }}>
-                {timings.rounds.map((round, i) => <li key={i}>{t('photoRoundTimes', {
-                  stage: t(roundLabels[round.stage]), output: seconds(round.firstOutputMs), content: seconds(round.firstContentMs),
-                  remaining: seconds(round.durationMs !== undefined && round.firstOutputMs !== undefined
-                    ? round.durationMs - round.firstOutputMs : undefined), total: seconds(round.durationMs),
-                })}{round.validationIssue && <div>{t('photoValidationIssue', { reason: round.validationIssue })}</div>}</li>)}
-              </ol>
-            </>}
-          </details>
-        )}
+        {showLocalWiring && <small>{t('photoLocalWiring')}</small>}
       </div>
       <div className={styles.aiBody}>
         {text && (
