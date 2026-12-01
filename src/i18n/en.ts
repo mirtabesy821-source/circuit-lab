@@ -78,6 +78,7 @@ export const en = {
   emptyCanvasHint: 'Describe a circuit or upload an image.',
   drawingInProgress: 'The assistant is replying…',
   photoDrawingTime: 'Diagram in {seconds} s',
+  photoLocalWiring: 'Wiring traced on this device. Unspecified component values use simulation defaults',
   photoTotalTime: '{seconds} s total',
   photoRequestTimes: 'From send to first model request: {start} s. First response: {response} s. Model requests before drawing: {rounds}.',
   circuitConversation: 'AI chat',

@@ -50,10 +50,11 @@ const Turn = memo(function Turn({
         <span className={styles.aiBadge}>{message.workspace ? 'AI 助教 · 按答复时的接线分析' : 'AI 助教'}</span>
         {message.photoTiming && (
           <small title={t('photoRequestTimes', {
-            start: seconds(message.photoTiming.firstRequestMs),
+            start: message.photoTiming.firstRequestMs === undefined ? '—' : seconds(message.photoTiming.firstRequestMs),
             response: message.photoTiming.firstResponseMs === undefined ? '—' : seconds(message.photoTiming.firstResponseMs),
             rounds: message.photoTiming.requestsToDrawing,
           })}>
+            {message.photoTiming.requestsToDrawing === 0 && message.stopReason !== 'refusal' && t('photoLocalWiring') + ' · '}
             {t('photoDrawingTime', { seconds: seconds(message.photoTiming.drawingMs) })}
             {message.photoTiming.totalMs !== undefined && ' · ' + t('photoTotalTime', { seconds: seconds(message.photoTiming.totalMs) })}
           </small>

@@ -75,6 +75,7 @@ export const zh = {
   emptyCanvasHint: '输入你的电路想法，或上传一张图片。',
   drawingInProgress: 'AI 正在回复…',
   photoDrawingTime: '出图 {seconds} 秒',
+  photoLocalWiring: '本机已识别接线，未录入的参数使用仿真默认值',
   photoTotalTime: '总计 {seconds} 秒',
   photoRequestTimes: '发送至首个模型请求 {start} 秒，首个响应 {response} 秒；出图前共 {rounds} 次模型请求。',
   circuitConversation: 'AI 对话',

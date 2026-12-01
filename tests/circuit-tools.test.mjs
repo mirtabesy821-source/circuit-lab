@@ -674,6 +674,119 @@ test('source bridge sides preserve the original three-lamp bypasses and flipped 
   assert.throws(() => draw([upper], [['L1.a', 'L2.a', 'L3.a'], ['L1.b', 'L2.b', 'L3.b']]), /多条跨线/)
 })
 
+test('a single source transcription draws all three lamps, oriented symbols and bypasses in the same call', () => {
+  const rows = [[{ id: 'E', kind: 'cell', aSide: 'right', params: { voltage: 6 } },
+    { id: 'S', kind: 'switch', aSide: 'right' }], ['L1', 'L2', 'L3'].map(id => ({ id, kind: 'lamp' }))]
+  const nets = [['E.a', 'S.b'], ['E.b', 'L1.a', 'L2.b', 'L3.a'], ['S.a', 'L1.b', 'L2.a', 'L3.b']]
+  const bridges = [{ row: 1, pin: 'L1.b', side: 'above' }, { row: 1, pin: 'L1.a', side: 'below' }]
+  const opts = { upload: new UploadedCircuits(false) }
+  const diagram = { label: '原图', rows, nets, bridges, openSwitches: ['S'] }
+  const read = source => executeCircuitTool('read_uploaded_circuits', { choice: false, diagrams: [source] }, emptyWorkspace(), opts)
+  const invalid = read({ ...diagram, bridges: [{ ...bridges[0], row: 0 }] })
+  assert.equal(invalid.isError, true)
+  assert.match(invalid.output, /跨线/)
+  assert.equal(opts.upload.awaitingRead, true)
+  const result = read(diagram)
+  assert.equal(result.isError, false, result.output)
+  assert.equal(opts.upload.awaitingDrawing, false)
+  const { initialState, whenAllSwitchesClosed } = JSON.parse(result.output)
+  assert.deepEqual(initialState.openSwitches, ['S'])
+  assert.deepEqual(initialState.liveParts.filter(id => id.startsWith('L')), [])
+  assert.deepEqual(rows[1].map(p => whenAllSwitchesClosed.readings[p.id].higherPotentialTerminal), ['b', 'a', 'b'])
+  assert.ok(rows[1].every(p => whenAllSwitchesClosed.readings[p.id].current === 0 && !whenAllSwitchesClosed.readings[p.id].currentDirection))
+  const working = { ...diagram, rows: [rows[0], rows[1].map(lamp => ({ ...lamp, params: { ratedVoltage: 6 } }))] }
+  const normal = executeCircuitTool('read_uploaded_circuits', { choice: false, diagrams: [working] }, emptyWorkspace(), { upload: new UploadedCircuits(false) })
+  const readings = JSON.parse(normal.output).whenAllSwitchesClosed.readings
+  assert.deepEqual(rows[1].map(p => readings[p.id].currentDirection), ['b→a', 'a→b', 'b→a'])
+  const expected = composeCircuit({ title: '原图', components: [
+    { id: 'E', kind: 'cell', flipped: true, row: 0, params: { voltage: 6 } },
+    { id: 'S', kind: 'switch', flipped: true, row: 0, closed: false },
+    ...rows[1].map(p => ({ ...p, row: 1 })),
+  ], nets, bridges })
+  assert.deepEqual(result.workspace.graphs[0].parts, expected.parts)
+  assert.deepEqual(result.workspace.graphs[0].wires, expected.wires)
+})
+
+test('terminal photo labels apply only explicit values and preserve the original graph and student settings', () => {
+  const graph = composeCircuit({ title: '三灯', components: [
+    { id: 'E', kind: 'cell', row: 0, flipped: true, params: { internalResistance: 1 } },
+    { id: 'S', kind: 'switch', row: 0, flipped: true, closed: false },
+    { id: 'L1', kind: 'lamp', row: 1 }, { id: 'L2', kind: 'lamp', row: 1 },
+  ], nets: [['E.a', 'S.b'], ['S.a', 'L1.a', 'L2.a'], ['E.b', 'L1.b', 'L2.b']] })
+  const workspace = { ...emptyWorkspace(), graphs: [{ ...graph, focus: 'S' }] }
+  const reading = (values, options = { allowPhotoValues: true }, base = workspace) =>
+    executeCircuitTool('record_photo_values', { values }, base, options)
+  const cell = { id: 'E', voltage: 6, sourceText: '如图所示，电源电压恒为6 V，三个小灯泡……' }
+  const lamp = { id: 'L1', resistance: 1000, sourceText: 'L₁的灯丝电阻为1 kΩ' }
+  const rated = { id: 'L2', ratedVoltage: 3.5, sourceText: '灯泡L2铭牌上标有“3.5V”' }
+  const success = reading([cell, lamp, rated])
+  assert.equal(success.isError, false, success.output)
+  const drawn = success.workspace.graphs[0]
+  assert.deepEqual(drawn.parts.find(p => p.id === 'E').params, { voltage: 6, internalResistance: 1 })
+  assert.deepEqual(drawn.parts.find(p => p.id === 'L1').params, { resistance: 1000 })
+  assert.deepEqual(drawn.parts.find(p => p.id === 'L2').params, { ratedVoltage: 3.5 })
+  const withoutParams = g => ({ ...g, parts: g.parts.map(({ params, ...p }) => p) })
+  assert.deepEqual(withoutParams(drawn), withoutParams(workspace.graphs[0]))
+  assert.strictEqual(reading([cell, lamp], { allowPhotoValues: true }, success.workspace).workspace, success.workspace)
+  const conflict = reading([{ ...cell, voltage: 3, sourceText: '电源电压3V' }], { allowPhotoValues: true }, success.workspace)
+  assert.equal(conflict.isError, true)
+  assert.strictEqual(conflict.workspace, success.workspace)
+  for (const options of [{}, { allowPhotoValues: true, inquiryMode: true }, { allowPhotoValues: true, realLabMode: true }]) {
+    assert.equal(reading([cell], options).isError, true)
+  }
+  assert.ok(!getCircuitClientTools().some(tool => tool.name === 'record_photo_values'))
+  for (const invalid of [
+    [], [cell, cell], [{ ...cell, id: 'E2' }], [{ ...cell, id: 'S' }], [{ ...cell, voltage: '6' }],
+    [{ ...cell, voltage: Infinity }], [{ ...cell, voltage: null }], [{ ...cell, voltage: 0 }],
+    [{ ...cell, voltage: 999, sourceText: '电源电压为999 V' }], [{ ...cell, sourceText: '6 V' }],
+    [{ ...cell, sourceText: '假设电源电压为6 V' }], [{ ...cell, sourceText: '电源电压为6至9 V' }],
+    [{ ...cell, sourceText: '电源电压为6 V 或 9 V' }], [{ ...cell, sourceText: '电源电压为6 V 以下' }],
+    [{ ...cell, sourceText: '电源电压恒为16 V' }], [{ ...cell, sourceText: '' }],
+    [cell, { ...rated, ratedVoltage: 6, sourceText: '电源电压恒为6 V，灯泡L2正常发光' }],
+    [cell, { ...rated, ratedVoltage: 6, sourceText: 'L2两端电压为6 V' }],
+    [cell, { ...rated, sourceText: 'L1的额定电压为3.5 V' }],
+    [cell, { ...rated, sourceText: '灯泡额定电压为3.5 V' }],
+    [cell, { ...lamp, sourceText: 'L10灯丝电阻为1 kΩ' }],
+    [{ ...cell, flipped: false }], [{ ...cell, resistance: 5 }],
+  ]) {
+    const rejected = reading(invalid)
+    assert.equal(rejected.isError, true, JSON.stringify(invalid))
+    assert.strictEqual(rejected.workspace, workspace)
+  }
+})
+
+test('source transcription checks polarities and switch hinges before drawing and preserves them in precise layouts', () => {
+  for (const kind of ['cell', 'switch']) {
+    const opts = { upload: new UploadedCircuits(false) }
+    const run = (name, input) => executeCircuitTool(name, input, emptyWorkspace(), opts)
+    const component = { id: 'P', kind }
+    const diagram = { label: '图', rows: [[component]], nets: [], bridges: [], openSwitches: [], preciseLayout: true }
+    const read = () => run('read_uploaded_circuits', { choice: false, diagrams: [diagram] })
+    for (const aSide of [undefined, 'unknown']) {
+      component.aSide = aSide
+      assert.match(read().output, /aSide/)
+      assert.equal(opts.upload.awaitingRead, true)
+    }
+    component.aSide = 'top'
+    assert.equal(read().readOnly, true)
+    const spec = { title: '图', components: [{ id: 'P', kind, row: 0, ...(kind === 'switch' && { closed: true }) }], nets: [] }
+    assert.match(run('compose_circuit', spec).output, /朝向/)
+    assert.equal(opts.upload.awaitingDrawing, true)
+    Object.assign(spec.components[0], { flipped: true, rotation: 270 })
+    const correct = run('compose_circuit', spec)
+    assert.equal(correct.isError, false, correct.output)
+  }
+  for (const [aSide, flipped, rotation] of [['left', false, undefined], ['right', true, undefined], ['top', true, 270], ['bottom', false, 270]]) {
+    const result = executeCircuitTool('read_uploaded_circuits', { choice: false, diagrams: [{ label: '图',
+      rows: [[{ id: 'E', kind: 'cell', aSide }]], nets: [], openSwitches: [], bridges: [],
+    }] }, emptyWorkspace(), { upload: new UploadedCircuits(false) })
+    assert.equal(result.isError, false, result.output)
+    const cell = result.workspace.graphs[0].parts.find(p => p.id === 'E')
+    assert.equal(Boolean(cell.flipped), flipped)
+    assert.equal(cell.rotation, rotation)
+  }
+})
+
 test('overlapping same-side bridges keep separate lanes and leave room for adjacent rows', () => {
   const components = [0, 1].flatMap(row => Array.from({ length: 6 }, (_, i) =>
     ({ id: 'R' + row + i, kind: 'resistor', row })))

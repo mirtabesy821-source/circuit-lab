@@ -82,7 +82,7 @@ export type ReplyStatus = 'pending' | 'streaming' | 'done' | 'stopped' | 'error'
 export type AssistantMessage = MessageBranch & {
   workspace?: import('../../features/experiment/editorGraph.js').Workspace
   photoTiming?: {
-    firstRequestMs: number
+    firstRequestMs?: number
     firstResponseMs?: number
     drawingMs: number
     requestsToDrawing: number

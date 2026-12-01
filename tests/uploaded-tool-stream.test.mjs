@@ -13,9 +13,13 @@ const resolver = registerHooks({
     return next(id, context)
   },
   load(url, context, next) {
+    if (url === src + 'services/printedCircuitPhoto.ts') {
+      return { format: 'module', shortCircuit: true,
+        source: 'export const reader = { async read() {} }; export const readPrintedCircuitPhoto = (...args) => reader.read(...args)' }
+    }
     if (url === src + 'services/chat/db.ts') {
       return { format: 'module', shortCircuit: true,
-        source: 'export async function saveSession() {} export function loadFile() { throw Error("unexpected file reload") }' }
+        source: 'const stored = new Map(); export async function saveSession(_session, files = []) { for (const f of files) stored.set(f.id, f.blob) } export async function loadFile(id) { return stored.get(id) }' }
     }
     if (url === src + 'services/api/client.ts') {
       return { format: 'module', shortCircuit: true,
@@ -24,12 +28,13 @@ const resolver = registerHooks({
     return next(url, context)
   },
 })
-const { saveCanvasEdit, sendMessage, stopReply, useChatStore } = await import('../src/services/chat/store.ts')
+const { continueReply, regenerateReply, retryUpload, saveCanvasEdit, sendMessage, stopReply, useChatStore } = await import('../src/services/chat/store.ts')
 const { useSettings } = await import('../src/services/settings.ts')
 const { addDraftFiles, getDraft, setDraftText } = await import('../src/services/chat/drafts.ts')
 const { useUploads } = await import('../src/services/attachments.ts')
 const { conversationText, getSessionCanvas } = await import('../src/features/experiment/sessionCanvas.ts')
 const { editGraph } = await import('../src/features/experiment/editorGraph.ts')
+const { reader } = await import('../src/services/printedCircuitPhoto.ts')
 resolver.deregister()
 delete globalThis.__API_ORIGIN__
 
@@ -65,7 +70,7 @@ const finalText = '闭合 S 后，三盏灯并联。'
 const cloudInstructions = 'Cloud teaching rules fixture 1729.'
 
 const native = (name, input) => ({ type: 'tool_use', id: 'call_' + name, name, input })
-function stream(blocks, { messageStop = true } = {}) {
+function stream(blocks, { messageStop = true, stopReason } = {}) {
   const events = [{ type: 'message_start', message: { role: 'assistant' } }]
   blocks.forEach((block, index) => {
     if (typeof block === 'string') {
@@ -79,7 +84,7 @@ function stream(blocks, { messageStop = true } = {}) {
     events.push({ type: 'content_block_stop', index })
   })
   events.push({ type: 'message_delta', delta: {
-    stop_reason: blocks.some(b => b.type === 'tool_use') ? 'tool_use' : 'end_turn',
+    stop_reason: stopReason ?? (blocks.some(b => b.type === 'tool_use') ? 'tool_use' : 'end_turn'),
   } })
   if (messageStop) events.push({ type: 'message_stop' })
   return new Response(events.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''),
@@ -92,20 +97,25 @@ function currentWorkspace() {
 }
 
 async function sendPhoto(t, responseBlocks, firstResponse = stream([native('read_uploaded_circuits', observation)]),
-  { sessionId = null, fileId = 'file-question', prompt = '' } = {}) {
-  const requests = [], files = [], visible = [], drawingsAtRequest = []
+  { sessionId = null, fileId = 'file-question', prompt = '', expectLocal = false, stoppedBeforeRequest = false } = {}) {
+  const requests = [], files = [], visible = [], drawingsAtRequest = [], timingsAtRequest = [], skillLoads = []
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url.endsWith('/files')) {
       files.push(init.body.get('file'))
       return Response.json({ id: fileId })
     }
     if (url.endsWith('/circuit-teaching-skill')) {
+      skillLoads.push(requests.length)
       return Response.json({ id: 'middle-school-circuits', protocol: 1, instructions: cloudInstructions })
     }
     assert.equal(url, '/anthropic/v1/messages')
     requests.push(JSON.parse(init.body))
     drawingsAtRequest.push(currentWorkspace())
-    return requests.length === 1 ? firstResponse : stream(responseBlocks(requests.length))
+    const state = useChatStore.getState()
+    timingsAtRequest.push(state.sessionCache[state.activeId].messages.at(-1).photoTiming)
+    if (requests.length === 1) return typeof firstResponse === 'function' ? firstResponse() : firstResponse
+    const response = responseBlocks(requests.length)
+    return response instanceof Response ? response : stream(response)
   })
   useChatStore.setState({ ready: true, activeId: sessionId })
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+yR9sAAAAASUVORK5CYII=', 'base64')
@@ -123,13 +133,17 @@ async function sendPhoto(t, responseBlocks, firstResponse = stream([native('read
   const { activeId, sessionCache } = useChatStore.getState()
   const reply = sessionCache[activeId].messages.at(-1)
   assert.deepEqual(files.map(f => f.name), ['question.png'])
-  assert.deepEqual(requests[0].messages.at(-1).content[0], {
-    type: 'image', source: { type: 'file', file_id: fileId },
-  })
-  assert.ok(requests[0].tools.some(tool => tool.name === 'read_uploaded_circuits'))
+  if (stoppedBeforeRequest) {
+    assert.equal(requests.length, 0)
+  } else {
+    assert.deepEqual(requests[0].messages.at(-1).content[0], {
+      type: 'image', source: { type: 'file', file_id: fileId },
+    })
+    if (!expectLocal) assert.ok(requests[0].tools.some(tool => tool.name === 'read_uploaded_circuits'))
+  }
   const leak = visible.find(text => /DSML|[｜|]|compose_circuit/.test(text))
   assert.equal(leak, undefined, `displayed protocol text: ${leak?.slice(0, 80)}`)
-  return { requests, reply, drawingsAtRequest, sessionId: activeId }
+  return { requests, reply, drawingsAtRequest, timingsAtRequest, skillLoads, sessionId: activeId }
 }
 
 const nativeCompose = native('compose_circuit', circuit)
@@ -146,15 +160,9 @@ for (const [name, blocks] of [
     assert.equal(drawingsAtRequest[2]?.graphs[0].title, circuit.title)
     assert.equal(reply.photoTiming.requestsToDrawing, 2)
     assert.ok(requests[1].tools.some(tool => tool.name === 'compose_circuit'))
-    const calls = requests[2].messages.at(-2).content.filter(b => b.type === 'tool_use')
-    const results = requests[2].messages.at(-1).content
-    assert.equal(calls.length, 1)
-    assert.equal(results.length, 1)
-    const [call] = calls
-    assert.equal(call.name, 'compose_circuit')
-    if (blocks.includes(nativeCompose)) assert.equal(call.id, nativeCompose.id)
-    assert.equal(results[0].tool_use_id, call.id)
-    assert.ok(!results[0].is_error, results[0].content)
+    assert.ok(requests[2].messages.every(m => m.role === 'latest_reminder' ||
+      Array.isArray(m.content) && m.content.every(b => !['tool_use', 'tool_result', 'thinking'].includes(b.type))))
+    assert.ok(requests[2].messages.at(-1).content.find(b => b.type === 'text').text.includes(circuit.title))
     assert.equal(reply.workspace.graphs.length, 1)
     const graph = reply.workspace.graphs[0]
     assert.equal(graph.title, circuit.title)
@@ -211,6 +219,178 @@ const rewired = {
   nets: nets.map(net => net.map(pin => pin === 'L2.a' ? 'L2.b' : pin === 'L2.b' ? 'L2.a' : pin)),
 }
 const readWithDrawing = (drawing, format = native) => stream([format('read_uploaded_circuits', { ...observation, drawing })])
+const localObservation = {
+  choice: false,
+  diagrams: [{
+    label: '原图', rows: [['E', 'S'], ['L1', 'L2', 'L3']], openSwitches: ['S'],
+    nets: [['E.a', 'S.b'], ['E.b', 'L1.a', 'L2.b', 'L3.a'], ['S.a', 'L1.b', 'L2.a', 'L3.b']],
+  }],
+  drawing: {
+    title: '原图接线',
+    components: [
+      { id: 'E', kind: 'cell', flipped: true }, { id: 'S', kind: 'switch', flipped: true },
+      ...['L1', 'L2', 'L3'].map(id => ({ id, kind: 'lamp' })),
+    ],
+    bridges: [{ pin: 'L1.a', row: 1, side: 'below' }, { pin: 'L1.b', row: 1, side: 'above' }],
+  },
+}
+const recordVoltage = native('record_photo_values', { values: [{ id: 'E', voltage: 6, sourceText: '电源电压恒为6 V' }] })
+
+test('local wiring reaches the editable canvas before any model request and survives edits during the answer', async t => {
+  const local = t.mock.method(reader, 'read', async (blob, signal) => {
+    assert.ok(blob instanceof Blob && blob.size > 0)
+    assert.equal(signal.aborted, false)
+    return localObservation
+  })
+  let edited
+  const { requests, reply, drawingsAtRequest, timingsAtRequest, skillLoads } = await sendPhoto(t, () => assert.fail('unexpected additional round'), () => {
+    const before = currentWorkspace()
+    assert.equal(before.graphs[0].title, localObservation.drawing.title)
+    edited = { ...before, graphs: before.graphs.map(g => ({ ...g, title: '学生已修改' })) }
+    saveCanvasEdit(useChatStore.getState().activeId, edited, before)
+    return stream([finalText, recordVoltage])
+  }, { expectLocal: true, prompt: '请回答题图中的四问。' })
+  assert.equal(local.mock.callCount(), 1)
+  assert.equal(reply.status, 'done', reply.error?.message)
+  assert.equal(requests.length, 1)
+  assert.deepEqual(skillLoads, [])
+  assert.deepEqual(requests[0].tools.map(tool => tool.name), ['record_photo_values'])
+  assert.deepEqual(requests[0].thinking, { type: 'enabled' })
+  assert.equal(requests[0].output_config, undefined)
+  assert.ok(requests[0].system.length < 1500)
+  const answerText = requests[0].messages.at(-1).content.find(b => b.type === 'text').text
+  assert.ok(answerText.includes('请回答题图中的四问。'))
+  const evidence = JSON.parse(answerText.split('\n').find(line => line.startsWith('{"diagrams"')))
+  assert.deepEqual(evidence.diagrams, localObservation.diagrams)
+  assert.deepEqual(evidence.graphs[0].lampDirectionsWithSwitchesClosed, { L1: '向左', L2: '向右', L3: '向左' })
+  assert.ok(!/resistance|voltage/.test(JSON.stringify(evidence)))
+  assert.equal(drawingsAtRequest[0].graphs[0].parts.find(p => p.id === 'E').flipped, true)
+  assert.deepEqual(timingsAtRequest[0], {
+    drawingMs: reply.photoTiming.drawingMs, requestsToDrawing: 0, firstRequestMs: undefined, firstResponseMs: undefined,
+  })
+  assert.ok(reply.photoTiming.firstRequestMs >= reply.photoTiming.drawingMs)
+  assert.ok(reply.photoTiming.firstResponseMs >= reply.photoTiming.firstRequestMs)
+  assert.ok(reply.photoTiming.totalMs >= reply.photoTiming.firstResponseMs)
+  assert.equal(currentWorkspace(), edited)
+  assert.equal(currentWorkspace().graphs[0].parts.find(p => p.id === 'E').params?.voltage, undefined)
+  assert.equal(conversationText(reply), finalText)
+})
+
+for (const [name, blocks, expectedVoltage, expectedStatus] of [
+  ['records a quoted supply voltage after the answer', [finalText, recordVoltage], 6, 'done'],
+  ['keeps unresolved values empty', [finalText], undefined, 'done'],
+  ['retains the answer when a submitted value fails validation', [finalText,
+    native('record_photo_values', { values: [{ id: 'S', voltage: 6, sourceText: '6 V' }] })], undefined, 'done'],
+  ['rejects a value-only response without an answer', [recordVoltage], undefined, 'error'],
+]) {
+  test('local photo ' + name + ' in one model request', async t => {
+    t.mock.method(reader, 'read', async () => localObservation)
+    const { requests, reply, drawingsAtRequest } = await sendPhoto(t, () => assert.fail(), stream(blocks), { expectLocal: true })
+    assert.equal(drawingsAtRequest[0].graphs[0].parts.find(p => p.id === 'E').params?.voltage, undefined)
+    assert.equal(requests.length, 1)
+    assert.equal(reply.status, expectedStatus, reply.error?.message)
+    const parts = currentWorkspace().graphs[0].parts
+    assert.equal(parts.find(p => p.id === 'E').params?.voltage, expectedVoltage)
+    assert.ok(parts.filter(p => p.kind === 'lamp').every(p => p.params?.resistance === undefined))
+    if (expectedStatus === 'done') assert.equal(conversationText(reply), finalText)
+  })
+}
+
+test('local inquiry preserves the student prediction lock and honors enabled search', async t => {
+  const { inquiryMode, search } = useSettings.getState()
+  useSettings.setState({ inquiryMode: true, search: true })
+  t.after(() => useSettings.setState({ inquiryMode, search }))
+  t.mock.method(reader, 'read', async () => localObservation)
+  const question = '先预测闭合开关后三盏灯的状态。'
+  const { requests, reply, skillLoads } = await sendPhoto(t, () => [question],
+    stream([native('set_inquiry_prompt', { question, options: ['全亮', '全灭'], targetAction: '闭合 S', lockControls: true })]),
+    { expectLocal: true })
+  assert.equal(reply.status, 'done', reply.error?.message)
+  assert.equal(reply.photoTiming.requestsToDrawing, 0)
+  assert.deepEqual(skillLoads, [0])
+  assert.ok(requests[0].system.includes(cloudInstructions))
+  const names = requests[0].tools.map(tool => tool.name)
+  for (const name of ['deepseek_web_search', 'set_inquiry_prompt', 'highlight_clue']) assert.ok(names.includes(name))
+  for (const name of ['read_uploaded_circuits', 'compose_circuit', 'edit_circuit']) assert.ok(!names.includes(name))
+  assert.equal(currentWorkspace().graphs[0].inquiry.question, question)
+  assert.equal(currentWorkspace().graphs[0].inquiry.lockControls, true)
+})
+
+test('a rejected local wiring observation starts the full image reading with a fresh validator', async t => {
+  t.mock.method(reader, 'read', async () => ({ ...observation, drawing: rewired }))
+  const { requests, reply, drawingsAtRequest } = await sendPhoto(t, () => [finalText], readWithDrawing(circuit))
+  assert.equal(drawingsAtRequest[0], undefined)
+  assert.deepEqual(requests[0].tools.map(tool => tool.name), ['read_uploaded_circuits'])
+  assert.equal(reply.photoTiming.requestsToDrawing, 1)
+  assert.equal(reply.status, 'done', reply.error?.message)
+})
+
+test('retrying a failed upload on the same local reply answers the currently edited wiring', async t => {
+  const local = t.mock.method(reader, 'read', async () => localObservation)
+  const { sessionId, reply, requests } = await sendPhoto(t, () => [finalText], stream([finalText]), { expectLocal: true })
+  const before = currentWorkspace()
+  const altered = { ...before, graphs: before.graphs.map(g => ({
+    ...g, title: '学生已剪线', wires: g.wires.filter(([a, b]) => ![a, b].includes('L1.a')),
+  })) }
+  saveCanvasEdit(sessionId, altered, before)
+  const { sessionCache } = useChatStore.getState()
+  const session = sessionCache[sessionId]
+  useChatStore.setState({ sessionCache: { ...sessionCache, [sessionId]: {
+    ...session, messages: session.messages.map(m => m.id === reply.id ? { ...m,
+      status: 'error', stopReason: undefined, blocks: [], error: { kind: 'upload', message: 'upload failed' },
+    } : m),
+  } } })
+  retryUpload(sessionId, reply.id)
+  await t.waitFor(() => assert.equal(Object.keys(useChatStore.getState().streaming).length, 0))
+  assert.equal(local.mock.callCount(), 1)
+  assert.equal(requests.length, 2)
+  assert.deepEqual(requests[1].tools, [])
+  const answer = requests[1].messages.at(-1).content.find(b => b.type === 'text').text
+  const evidence = JSON.parse(answer.split('\n').find(line => line.startsWith('{"graphs"')))
+  assert.equal(evidence.graphs[0].title, '学生已剪线')
+  assert.deepEqual(evidence.graphs[0].wires, altered.graphs[0].wires)
+  assert.equal(evidence.graphs[0].lampDirectionsWithSwitchesClosed.L1, undefined)
+  assert.equal(currentWorkspace(), altered)
+  assert.equal(useChatStore.getState().sessionCache[sessionId].messages.at(-1).status, 'done')
+})
+
+test('regenerating an older local photo reads its stored original into a new reply branch', async t => {
+  const dbDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB')
+  Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: {} })
+  t.after(() => { if (dbDescriptor) Object.defineProperty(globalThis, 'indexedDB', dbDescriptor); else delete globalThis.indexedDB })
+  const local = t.mock.method(reader, 'read', async () => localObservation)
+  const { sessionId, reply, requests } = await sendPhoto(t, () => [finalText], stream([finalText]), { expectLocal: true })
+  const before = currentWorkspace()
+  const edited = { ...before, graphs: before.graphs.map(g => ({ ...g, title: '既有答复上的修改' })) }
+  saveCanvasEdit(sessionId, edited, before)
+  regenerateReply(sessionId, reply.id)
+  await t.waitFor(() => assert.equal(Object.keys(useChatStore.getState().streaming).length, 0))
+  assert.equal(local.mock.callCount(), 2)
+  assert.ok(local.mock.calls[1].arguments[0] === local.mock.calls[0].arguments[0])
+  assert.equal(requests.length, 2)
+  const messages = useChatStore.getState().sessionCache[sessionId].messages
+  assert.equal(messages.find(m => m.id === reply.id).workspace, edited)
+  assert.notEqual(messages.at(-1).id, reply.id)
+  assert.equal(messages.at(-1).photoTiming.requestsToDrawing, 0)
+  assert.equal(currentWorkspace().graphs[0].title, localObservation.drawing.title)
+})
+
+test('stopping local recognition prevents publication and model requests', async t => {
+  t.mock.method(reader, 'read', async () => {
+    stopReply(useChatStore.getState().activeId)
+    return localObservation
+  })
+  const { reply } = await sendPhoto(t, () => assert.fail(), () => assert.fail(), { stoppedBeforeRequest: true })
+  assert.equal(reply.status, 'stopped')
+  assert.equal(reply.workspace, undefined)
+})
+
+test('a model refusal hides a locally traced diagram', async t => {
+  t.mock.method(reader, 'read', async () => localObservation)
+  const { reply } = await sendPhoto(t, () => assert.fail(), stream(['无法回答。'], { stopReason: 'refusal' }), { expectLocal: true })
+  assert.equal(reply.stopReason, 'refusal')
+  assert.equal(currentWorkspace(), undefined)
+})
 
 test('follow-up photos isolate the current reading, restore history for the answer, and record first-drawing time', async t => {
   let sessionId
@@ -265,24 +445,33 @@ test('a compact first reading draws from the recorded rows and nets, then restor
     label: '原图', rows: [['E', 'S'], ['L1', 'L2', 'L3']], openSwitches: ['S'],
     nets: [['E.a', 'S.b'], ['E.b', 'L1.a', 'L2.b', 'L3.a'], ['S.a', 'L1.b', 'L2.a', 'L3.b']],
   }
-  const first = stream([native('read_uploaded_circuits', { choice: false, diagrams: [diagram], drawing })])
-  const { requests, reply, drawingsAtRequest } = await sendPhoto(t, () => [finalText], first)
+  const first = stream([native('read_uploaded_circuits', { choice: false, diagrams: [{ ...diagram,
+    label: circuit.title,
+    rows: diagram.rows.map(row => row.map(id => {
+      const component = drawing.components.find(component => component.id === id)
+      return { id, kind: component.kind, ...(component.flipped ? { aSide: 'right' } : {}), params: component.params }
+    })),
+    bridges: drawing.bridges,
+  }] })])
+  const { requests, reply, drawingsAtRequest, skillLoads } = await sendPhoto(t, () => [finalText], first)
   assert.equal(reply.status, 'done', reply.error?.message)
   assert.equal(requests.length, 2)
+  assert.deepEqual(skillLoads, [1])
   const graph = drawingsAtRequest[1].graphs[0]
   assert.equal(graph.title, circuit.title)
   assert.equal(graph.parts.find(p => p.id === 'E').flipped, true)
   assert.equal(graph.parts.find(p => p.id === 'S').closed, false)
   const [read, answer] = requests
   assert.deepEqual(read.tools.map(tool => tool.name), ['read_uploaded_circuits'])
-  const schema = read.tools[0].input_schema.properties.drawing
-  assert.deepEqual(Object.keys(schema.properties).sort(), ['bridges', 'components', 'title'])
-  assert.deepEqual(schema.properties.components.items.required, ['id', 'kind'])
+  const schema = read.tools[0].input_schema.properties
+  assert.equal(schema.drawing, undefined)
+  const componentSchema = schema.diagrams.items.properties.rows.items.items.properties
+  for (const key of ['id', 'kind', 'aSide']) assert.ok(componentSchema[key])
   assert.ok(read.system.length > 0 && read.system.length < 1500)
   assert.ok(!read.system.includes(cloudInstructions))
   assert.ok(!JSON.stringify(read.messages).includes('graphTitles'))
-  assert.deepEqual(read.thinking, { type: 'enabled' })
-  assert.deepEqual(read.output_config, { effort: 'low' })
+  assert.deepEqual(read.thinking, { type: 'disabled' })
+  assert.equal(read.output_config, undefined)
   assert.equal(read.title, undefined)
   assert.ok(answer.system.includes(cloudInstructions))
   assert.deepEqual(answer.thinking, { type: 'enabled' })
@@ -299,10 +488,35 @@ test('a compact drawing with a conflicting explicit row can be corrected using t
   }
   const { requests, reply, drawingsAtRequest } = await sendPhoto(t,
     round => round === 2 ? [nativeCompose] : [finalText], readWithDrawing(wrongRow))
-  assert.equal(requests[1].messages.at(-1).content[0].is_error, true)
+  assert.ok(JSON.parse(requests[1].messages.at(-1).content.split('\n').at(-1)).results[0].is_error)
+  assert.deepEqual(requests[1].output_config, { effort: 'low' })
   assert.equal(drawingsAtRequest[1], undefined)
   assert.equal(drawingsAtRequest[2]?.graphs[0].title, circuit.title)
   assert.equal(reply.status, 'done', reply.error?.message)
+})
+
+test('a truncated independent photo answer continues with only its signed answer prefix', async t => {
+  const transcription = '正在抄录元件。', firstAnswer = '闭合开关后，', remainder = '三灯并联。'
+  const signed = { type: 'thinking', thinking: '分析已核对的接线。', signature: 'answer-signed-block' }
+  const first = stream([transcription, native('read_uploaded_circuits', { ...observation, drawing: circuit })])
+  const { sessionId, reply, requests } = await sendPhoto(t, round => round === 2
+    ? stream([signed, firstAnswer], { stopReason: 'max_tokens' }) : [remainder], first)
+  assert.equal(reply.stopReason, 'max_tokens')
+  assert.equal(reply.prefix, true)
+  assert.ok(!JSON.stringify(reply.blocks).includes(transcription))
+  const before = currentWorkspace()
+  continueReply(sessionId, reply.id)
+  await t.waitFor(() => assert.equal(Object.keys(useChatStore.getState().streaming).length, 0))
+  assert.equal(requests.length, 3)
+  const continuation = requests[2]
+  const prefix = continuation.messages.at(-1)
+  assert.equal(prefix.role, 'assistant')
+  assert.deepEqual(prefix.content, [signed, { type: 'text', text: firstAnswer }])
+  assert.ok(continuation.messages.some(m => Array.isArray(m.content) &&
+    m.content.some(b => b.type === 'image' && b.source.file_id === 'file-question')))
+  assert.ok(!JSON.stringify(continuation.messages).includes(transcription))
+  assert.equal(currentWorkspace(), before)
+  assert.ok(conversationText(useChatStore.getState().sessionCache[sessionId].messages.at(-1)).includes(remainder))
 })
 
 for (const format of [native, dsml]) {
@@ -311,7 +525,7 @@ for (const format of [native, dsml]) {
     assert.equal(drawingsAtRequest[1]?.graphs[0].title, circuit.title)
     assert.equal(requests.length, 2)
     const readTool = requests[0].tools.find(tool => tool.name === 'read_uploaded_circuits')
-    assert.ok(readTool.input_schema.properties.drawing)
+    assert.ok(readTool.input_schema.properties.diagrams.items.properties.rows)
     assert.equal(reply.status, 'done', reply.error?.message)
     assert.equal(conversationText(reply), finalText)
   })
@@ -321,7 +535,7 @@ test('an invalid drawing submitted with its reading stays hidden until corrected
   const { requests, reply, drawingsAtRequest } = await sendPhoto(t,
     round => round === 2 ? [nativeCompose] : [finalText], readWithDrawing(rewired))
   assert.equal(requests.length, 3)
-  assert.equal(requests[1].messages.at(-1).content[0].is_error, true)
+  assert.ok(JSON.parse(requests[1].messages.at(-1).content.split('\n').at(-1)).results[0].is_error)
   assert.ok(requests[1].tools.some(tool => tool.name === 'compose_circuit'))
   assert.equal(drawingsAtRequest[1], undefined)
   assert.equal(drawingsAtRequest[2]?.graphs[0].title, circuit.title)

@@ -3,10 +3,15 @@ import { terminals, type CircuitGraph } from './editorGraph.js'
 import { wireNodeGroups } from './inspectCircuit.js'
 import { terminalFields } from './terminalCircuit.js'
 
+const componentFields = terminalFields.components.items.properties
+const visibleKinds = componentFields.kind.enum.filter(kind => kind !== 'junction')
+const aSides = ['left', 'right', 'top', 'bottom'] as const
+type ASide = typeof aSides[number]
+
 const readSource: ClientToolDefinition = {
   name: 'read_uploaded_circuits',
   description:
-    '画图前先看整页，按阅读顺序登记每幅独立电路的原编号和元件位置。四个图形选项请登记四幅，包括错接的选项。仪表读数图、文字选项不算独立电路。暂不解题。接点或题图无法辨认时向学生追问。',
+    '看整页，一次抄完每幅原图的元件、物理接线和跨线。单幅图立即绘制。图形选项逐幅登记并保留错接；仪表读数图和文字选项不单列。无法辨认关键接点或朝向时向学生追问。',
   input_schema: {
     type: 'object',
     required: ['choice', 'diagrams'],
@@ -18,14 +23,27 @@ const readSource: ClientToolDefinition = {
         maxItems: 6,
         items: {
           type: 'object',
-          required: ['label', 'rows', 'nets'],
+          required: ['label', 'rows', 'nets', 'openSwitches', 'bridges'],
           properties: {
             label: { type: 'string', description: '原题图号，如 A、乙。没有图号时按顺序命名。' },
             rows: {
               type: 'array',
-              items: { type: 'array', items: { type: 'string' } },
-              description:
-                '从上到下逐行写元件 ID，每行从左到右；不列导线接点。无编号元件先给定稳定的英文 ID，画图时沿用。',
+              description: '从上到下逐行抄元件，每行从左到右；导线接点不列为元件。',
+              items: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  required: ['id', 'kind'],
+                  properties: {
+                    id: componentFields.id,
+                    kind: { type: 'string', enum: visibleKinds },
+                    aSide: { type: 'string', enum: [...aSides], description: '物理 a 端在纸面的方位。电池必填长线正极所在侧，普通开关必填刀片固定支点所在侧。' },
+                    name: componentFields.name,
+                    params: { type: 'object', description: '仅填写照片标明的参数，如 voltage、resistance。值缺失或模糊时省略。' },
+                    setting: componentFields.setting,
+                  },
+                },
+              },
             },
             nets: {
               type: 'array',
@@ -38,28 +56,10 @@ const readSource: ClientToolDefinition = {
               items: { type: 'string' },
               description: '原图中断开的普通开关 ID；没有则留空数组。',
             },
+            bridges: terminalFields.bridges,
+            preciseLayout: { type: 'boolean', description: '仅当行序和跨线不足以表达几何位置时填 true，下一步用 edit_circuit 指定接点和转角。' },
           },
         },
-      },
-      drawing: {
-        type: 'object',
-        required: ['title', 'components'],
-        properties: {
-          title: { type: 'string' },
-          components: {
-            type: 'array',
-            description: '按 diagrams.rows 的顺序列出元件；只补充可见的朝向、标值或档位。',
-            items: {
-              ...terminalFields.components.items,
-              properties: {
-                ...terminalFields.components.items.properties,
-                row: { type: 'integer', description: '可省略，默认取 diagrams.rows。' },
-              },
-            },
-          },
-          bridges: terminalFields.bridges,
-        },
-        description: '清楚的单幅图填写。行序、接线和开关初态沿用 diagrams；跨接导线用 bridges 标明上方或下方。多图或更复杂的几何先登记，下一步再画。接点不清时追问。',
       },
     },
   },
@@ -114,9 +114,38 @@ export function visualRows(graph: CircuitGraph): string[][] {
   )
 }
 
-type Diagram = { label: string; rows: string[][]; nets: string[][]; openSwitches: string[] }
 const record = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
+
+function observedComponent(raw: unknown) {
+  if (!record(raw) || typeof raw.id !== 'string' || typeof raw.kind !== 'string' || !visibleKinds.includes(raw.kind)) {
+    throw new Error('rows 中每个元件都需要 ID 和有效的 kind。')
+  }
+  const { id, kind, aSide, name, params, setting } = raw
+  const landmark = kind === 'cell' ? '电池长线正极' : kind === 'switch' ? '开关刀片固定支点' : '物理 a 端'
+  if ((aSide !== undefined || kind === 'cell' || kind === 'switch') && !aSides.includes(aSide as ASide)) {
+    throw new Error(`${id} 请按原图填写 ${landmark} 的 aSide：left、right、top 或 bottom。无法辨认请向学生追问。`)
+  }
+  if ((name !== undefined && typeof name !== 'string') || (params !== undefined && !record(params)) ||
+      (setting !== undefined && !Number.isInteger(setting))) {
+    throw new Error(`${id} 的 name 需要文字，params 需要参数对象，setting 需要整数。`)
+  }
+  return {
+    id, kind, aSide: aSide as ASide | undefined, name, params, setting,
+    ...(aSide === 'right' || aSide === 'top' ? { flipped: true } : {}),
+    ...(aSide === 'top' || aSide === 'bottom' ? { rotation: 270 as const } : {}),
+  }
+}
+
+type Diagram = {
+  label: string
+  rows: string[][]
+  nets: string[][]
+  openSwitches: string[]
+  components?: ReturnType<typeof observedComponent>[]
+  bridges?: unknown
+  preciseLayout?: boolean
+}
 
 function netSignature(groups: string[][]) {
   return groups
@@ -160,6 +189,11 @@ export class UploadedCircuits {
   }
   get awaitingDrawing() {
     return this.diagrams.length > 0 && !this.drawn
+  }
+
+  discardRejectedReading() {
+    this.diagrams = []
+    this.choice = false
   }
 
   tools(available: ClientToolDefinition[]) {
@@ -212,16 +246,18 @@ export class UploadedCircuits {
         !Array.isArray(d.rows) ||
         !d.rows.length ||
         d.rows.length > 16 ||
-        !d.rows.every(
-          (row) =>
-            Array.isArray(row) &&
-            row.length &&
-            row.every((id) => typeof id === 'string' && /^[A-Za-z][\w-]{0,35}$/.test(id))
-        )
+        !d.rows.every(row => Array.isArray(row) && row.length)
       ) {
-        throw new Error('每幅原图需要图号和从上到下、从左到右的元件 ID 行序。')
+        throw new Error('每幅原图需要图号和从上到下、从左到右的元件行序。')
       }
-      const ids = d.rows.flat()
+      const structured = typeof d.rows[0][0] !== 'string'
+      const componentRows = structured ? d.rows.map((row: unknown[]) => row.map(observedComponent)) : undefined
+      const components = componentRows?.flat()
+      const rows: string[][] = componentRows?.map(row => row.map(part => part.id)) ?? d.rows
+      const ids = rows.flat()
+      if (!ids.every(id => typeof id === 'string' && /^[A-Za-z][\w-]{0,35}$/.test(id))) {
+        throw new Error('rows 中的元件 ID 需要以英文字母开头，每件最多 36 个字符。')
+      }
       if (ids.length > 80 || new Set(ids).size !== ids.length) {
         throw new Error('同一原图内的元件 ID 必须唯一，最多 80 件。')
       }
@@ -245,11 +281,22 @@ export class UploadedCircuits {
       if (new Set(pins).size !== pins.length) {
         throw new Error('同一个端子只能出现在一个原图节点中。')
       }
-      const openSwitches = d.openSwitches === undefined ? [] : d.openSwitches
-      if (!Array.isArray(openSwitches) || !openSwitches.every((id) => ids.includes(id))) {
-        throw new Error('原图断开的开关必须使用已登记的元件 ID。')
+      const switchIds = components?.filter(p => p.kind === 'switch').map(p => p.id) ?? ids
+      const openSwitches = !structured && d.openSwitches === undefined ? [] : d.openSwitches
+      if (!Array.isArray(openSwitches) || new Set(openSwitches).size !== openSwitches.length ||
+          !openSwitches.every((id) => switchIds.includes(id))) {
+        throw new Error('openSwitches 填原图断开的普通开关 ID，没有则填 []。')
       }
-      return { label: d.label.trim(), rows: d.rows, nets: d.nets, openSwitches }
+      if (structured && (!Array.isArray(d.bridges) || (d.preciseLayout !== undefined && typeof d.preciseLayout !== 'boolean'))) {
+        throw new Error('bridges 填可见的同行跨线，没有则填 []；需另按坐标绘图时填 preciseLayout:true。')
+      }
+      if (structured && input.drawing !== undefined) {
+        throw new Error('rows 已包含元件，请直接提交本次读图记录。')
+      }
+      return {
+        label: d.label.trim(), rows, nets: d.nets, openSwitches,
+        ...(components && { components, bridges: d.bridges, preciseLayout: d.preciseLayout === true }),
+      }
     })
     if (new Set(observations.map((d) => d.label)).size !== observations.length) {
       throw new Error('原图图号重复。')
@@ -270,12 +317,21 @@ export class UploadedCircuits {
       throw new Error('应一次画齐原图 ' + this.diagrams.map((d) => d.label).join('、'))
     }
     graphs.forEach((g, i) => {
-      const { label, rows, nets, openSwitches } = this.diagrams[i]
+      const { label, rows, nets, openSwitches, components } = this.diagrams[i]
       if (graphs.length > 1 && g.title !== label) {
         throw new Error('第 ' + (i + 1) + ' 图的 title 应为 ' + label)
       }
       if (JSON.stringify(visualRows(g)) !== JSON.stringify(rows)) {
         throw new Error(label + ' 的元件排布与读图记录不符，应为 ' + JSON.stringify(rows))
+      }
+      for (const seen of components ?? []) {
+        const part = g.parts.find(p => p.id === seen.id)
+        if (part?.kind !== seen.kind) {
+          throw new Error(`${label} 的 ${seen.id} 类型应为 ${seen.kind}。`)
+        }
+        if (seen.aSide && (Boolean(part.flipped) !== Boolean(seen.flipped) || part.rotation !== seen.rotation)) {
+          throw new Error(`${label} 的 ${seen.id} 朝向与读图记录不符，物理 a 端应朝 ${seen.aSide}。`)
+        }
       }
       if (netSignature(drawingNets(g)) !== netSignature(nets)) {
         throw new Error(label + ' 的物理端子接线与原图记录不一致，应为 ' + JSON.stringify(nets))
