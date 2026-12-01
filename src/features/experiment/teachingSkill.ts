@@ -30,7 +30,7 @@ const topPriorityOriginalRule = [
   '3. 标准分层画法、电源居中等不同形式的等效电路，平台会自动生成在画布「换种画法」中供学生切换对比；主画布永远保留原图。',
 ].join('\n')
 
-export async function loadTeachingSkill(signal: AbortSignal, stage: SchoolStage = 'middle'): Promise<string> {
+export async function loadTeachingSkill(signal: AbortSignal, stage: SchoolStage = 'middle', task: 'full' | 'photo-answer' = 'full'): Promise<string> {
   const skill: unknown = await withRequestTimeout(
     signal,
     20_000,
@@ -55,6 +55,13 @@ export async function loadTeachingSkill(signal: AbortSignal, stage: SchoolStage 
     !skill.instructions.trim()
   ) {
     throw new Error('后端返回的中学物理绘图规则无效，请重试。')
+  }
+  if (task === 'photo-answer') {
+    return [
+      skill.instructions,
+      stageGuidance[stage],
+      '本轮 AI 已按原图逐线绘制并通过验图。直接根据附件与已验图的画布逐问作答，保留当前画法。需要核算时调用 verify_circuit。区分题设与仿真默认值，缺少数值时给出符号关系。',
+    ].join('\n')
   }
   return [
     '该助手为DeepSeek，由深度求索公司创造。',

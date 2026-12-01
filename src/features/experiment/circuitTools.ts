@@ -32,25 +32,6 @@ import { composeTerminals, terminalFields } from './terminalCircuit.js'
 import { questionCases, verifyQuestion } from './questionChecks.js'
 import { visualRows, type UploadedCircuits } from './uploadedCircuits.js'
 
-export const recordPhotoValuesTool: ClientToolDefinition = {
-  name: 'record_photo_values',
-  description: '先输出完整解答，然后仅在原图或题干明确标注元件数值时调用一次。sourceText 须逐字抄录含元件、数值、单位的原文。灯泡额定电压只采信该灯的额定标注。看不清或仅可推算时省略该值。',
-  input_schema: {
-    type: 'object', required: ['values'], properties: {
-      values: { type: 'array', minItems: 1, maxItems: 80, items: {
-        type: 'object', additionalProperties: false, required: ['id', 'sourceText'],
-        properties: {
-          id: { type: 'string', description: '已绘元件 ID' },
-          voltage: { type: 'number', description: '电源电压（V）' },
-          resistance: { type: 'number', description: '灯丝电阻（Ω）' },
-          ratedVoltage: { type: 'number', description: '该灯铭牌的额定电压（V）' },
-          sourceText: { type: 'string', minLength: 1, maxLength: 160 },
-        },
-      } },
-    },
-  },
-}
-
 export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
   {
     name: 'verify_circuit',
@@ -430,7 +411,6 @@ type CircuitToolOptions = {
   inquiryMode?: boolean
   realLabMode?: boolean
   preserveUploadedLayout?: boolean
-  allowPhotoValues?: boolean
   upload?: UploadedCircuits
 }
 
@@ -558,72 +538,6 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 
 const validId = (id: unknown): id is string =>
   typeof id === 'string' && /^[A-Za-z][\w-]{0,35}$/.test(id)
-
-type PhotoParam = 'voltage' | 'resistance' | 'ratedVoltage'
-
-function photoValueIsLabeled(part: Piece, uniqueKind: boolean, key: PhotoParam, value: number, evidence: string) {
-  const text = evidence.normalize('NFKC')
-  if (/可能|推(?:测|算)|猜|估(?:计|算)|假[设定]|如果|若|默认|不清|不详|未知|不确定|未标|仿真|大约|近似|或|以上|以下|[?？~～±]|(?:至|到|[-—])\s*\d/.test(text)) return false
-  const alias = part.kind === 'cell' ? '电源|电池|battery|supply' : '灯泡|灯丝|lamp|bulb'
-  const owner = '(?:(?:^|[^\\w-])' + part.id + '(?![\\w-])' + (uniqueKind ? '|' + alias : '') + ')'
-  const quantity = key === 'voltage' ? '(?:输出电压|电源电压|端电压|电压|电动势|voltage)?'
-    : key === 'resistance' ? '(?:灯丝电阻|电阻值?|阻值|resistance)?'
-    : '(?:额定(?:工作)?电压|铭牌(?:上)?(?:标有|标明|标注)?|标有|rated\\s+voltage)'
-  const unit = key === 'resistance' ? '(kΩ|千欧姆?|Ω|欧姆?)' : '(mV|毫伏特?|V|伏特?)'
-  const pattern = new RegExp(owner + '\\s*(?:的\\s*)?' + quantity +
-    '\\s*(?:恒定为|恒为|为|是|=|:)?\\s*[“「"(]*\\s*(\\d+(?:\\.\\d+)?)\\s*' + unit + '(?![a-z\\d]|以上|以下|或)', 'giu')
-  const labels = Array.from(text.matchAll(pattern), match => {
-    const scale = /^(k|千)/i.test(match[2]) ? 1000 : /^(m|毫)/i.test(match[2]) ? 0.001 : 1
-    return Number(match[1]) * scale
-  })
-  return labels.length > 0 && labels.every(label => Math.abs(label - value) <= Number.EPSILON * value * 2)
-}
-
-function recordPhotoValues(input: Record<string, unknown>, workspace: Workspace): Workspace {
-  const { values } = input
-  if (Object.keys(input).length !== 1 || !Array.isArray(values) || !values.length || values.length > 80 || workspace.graphs.length !== 1) {
-    throw new Error('照片标值需要单幅原图和非空的 values 元件数组。')
-  }
-  const graph = workspace.graphs[0]
-  const updates = new Map<string, PartParams>()
-  const seen = new Set<string>()
-  for (const item of values) {
-    if (!isRecord(item) || !validId(item.id) || seen.has(item.id) ||
-        typeof item.sourceText !== 'string' || !item.sourceText.trim() || item.sourceText.length > 160) {
-      throw new Error('每个元件只登记一次，并附含元件、数值和单位的原文 sourceText。')
-    }
-    const part = graph.parts.find(p => p.id === item.id)
-    if (!part || (part.kind !== 'cell' && part.kind !== 'lamp')) throw new Error('照片标值仅可写入图中已有的电池和灯泡。')
-    seen.add(part.id)
-    const keys = Object.keys(item).filter(key => key !== 'id' && key !== 'sourceText')
-    if (!keys.length) throw new Error('每项至少需要一个可辨认的标值。')
-    const uniqueKind = graph.parts.filter(p => p.kind === part.kind).length === 1
-    const params: PartParams = {}
-    for (const key of keys) {
-      const value = item[key]
-      if ((key !== 'voltage' && key !== 'resistance' && key !== 'ratedVoltage') ||
-          (part.kind === 'cell') !== (key === 'voltage') ||
-          typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-        throw new Error(`${part.id} 的标值字段或数值无效。`)
-      }
-      if (!photoValueIsLabeled(part, uniqueKind, key, value, item.sourceText)) {
-        throw new Error(`原文未明确标出 ${part.id} 的 ${key} 和对应单位。`)
-      }
-      params[key] = value
-    }
-    const checked = sanitizePartParams(part.kind, params, part.params)
-    const changed = (Object.keys(params) as PhotoParam[]).filter(key => checked?.[key] !== part.params?.[key])
-    if (changed.some(key => part.params?.[key] !== undefined)) {
-      throw new Error(`${part.id} 已有不同标值，保留现有设置。`)
-    }
-    if (checked && changed.length) {
-      updates.set(part.id, checked)
-    }
-  }
-  if (!updates.size) return workspace
-  const parts = graph.parts.map(p => updates.has(p.id) ? { ...p, params: updates.get(p.id) } : p)
-  return editGraph(workspace, 0, { ...graph, parts })
-}
 
 const POLAR_KINDS = new Set<Kind>(['ammeter', 'voltmeter', 'diode', 'led'])
 const UNSUPPORTED_IN_COMPOSE = new Set<Kind>([
@@ -1305,12 +1219,6 @@ export function executeCircuitTool(
   try {
     const upload = options?.upload
     const preserve = Boolean(options?.preserveUploadedLayout || upload)
-    if (name === recordPhotoValuesTool.name) {
-      if (!options?.allowPhotoValues || options.inquiryMode || options.realLabMode) {
-        throw new Error('仅已在本机验图的普通解答可登记照片标值。')
-      }
-      return { workspace: recordPhotoValues(input, workspace), output: '已核对照片标值。', isError: false }
-    }
     if (upload && !upload.allows(name)) {
       throw new Error('请按本轮可用工具先读原图，再按原编号画齐所有电路并逐图判读。')
     }

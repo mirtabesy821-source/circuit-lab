@@ -271,9 +271,11 @@ function Circuit({
     view === 'compare' ? BASE_STACKED_HEIGHT : BASE_SINGLE_HEIGHT,
     schematicContentHeight + 16
   )
-  const singleScale = Math.min(1.4, stageWidth / naturalSheetWidth)
-  const singleTargetWidth = Math.round(stageWidth / singleScale)
-  const availableCompareHeight = Math.max(260, stageHeight - 116)
+  const widthScale = Math.min(1.4, stageWidth / naturalSheetWidth)
+  const singleHeight = view === 'schematic' ? schematicHeight : physicalHeight
+  const singleScale = view === 'compare' ? widthScale : Math.min(widthScale, stageHeight / singleHeight)
+  const singleTargetWidth = Math.round(stageWidth / widthScale)
+  const availableCompareHeight = stageHeight
   const sideW = naturalSheetWidth * 2 + VIEW_GAP
   const sideH = Math.max(physicalHeight, schematicHeight)
   const sideScale = Math.min(1.4, stageWidth / sideW, availableCompareHeight / sideH)
@@ -361,15 +363,20 @@ function Circuit({
     if (!probe) {
       return
     }
-    const sheet = viewportRef.current?.closest('[data-canvas-sheet]')
+    const viewport = viewportRef.current
+    const sheet = viewport?.closest('[data-canvas-sheet]')
     const measure = () => {
       const w = Math.floor(probe.getBoundingClientRect().width)
       if (w > 0) {
         setStageWidth((previous) => (previous === w ? previous : w))
       }
-      if (sheet) {
-        const h = Math.floor(sheet.getBoundingClientRect().height)
-        if (h > 0) {
+      if (sheet && viewport) {
+        const rect = sheet.getBoundingClientRect()
+        if (rect.height > 0) {
+          // Fit a single diagram below its toolbar at 100%, even when a saved sheet is scrolled.
+          const panel = probe.closest('section')
+          const start = panel && workspace.graphs.length > 1 ? panel.getBoundingClientRect().top : rect.top - sheet.scrollTop
+          const h = Math.max(120, Math.floor(sheet.clientHeight - (viewport.getBoundingClientRect().top - start) - 24))
           setStageHeight((previous) => (previous === h ? previous : h))
         }
       }
@@ -381,7 +388,7 @@ function Circuit({
       observer.observe(sheet)
     }
     return () => observer.disconnect()
-  }, [])
+  }, [workspace.graphs.length])
   function drawingAt(point: Point) {
     const second = drawings[1]
     return second &&

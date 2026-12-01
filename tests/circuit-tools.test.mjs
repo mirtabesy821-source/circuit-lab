@@ -707,54 +707,6 @@ test('a single source transcription draws all three lamps, oriented symbols and 
   assert.deepEqual(result.workspace.graphs[0].wires, expected.wires)
 })
 
-test('terminal photo labels apply only explicit values and preserve the original graph and student settings', () => {
-  const graph = composeCircuit({ title: '三灯', components: [
-    { id: 'E', kind: 'cell', row: 0, flipped: true, params: { internalResistance: 1 } },
-    { id: 'S', kind: 'switch', row: 0, flipped: true, closed: false },
-    { id: 'L1', kind: 'lamp', row: 1 }, { id: 'L2', kind: 'lamp', row: 1 },
-  ], nets: [['E.a', 'S.b'], ['S.a', 'L1.a', 'L2.a'], ['E.b', 'L1.b', 'L2.b']] })
-  const workspace = { ...emptyWorkspace(), graphs: [{ ...graph, focus: 'S' }] }
-  const reading = (values, options = { allowPhotoValues: true }, base = workspace) =>
-    executeCircuitTool('record_photo_values', { values }, base, options)
-  const cell = { id: 'E', voltage: 6, sourceText: '如图所示，电源电压恒为6 V，三个小灯泡……' }
-  const lamp = { id: 'L1', resistance: 1000, sourceText: 'L₁的灯丝电阻为1 kΩ' }
-  const rated = { id: 'L2', ratedVoltage: 3.5, sourceText: '灯泡L2铭牌上标有“3.5V”' }
-  const success = reading([cell, lamp, rated])
-  assert.equal(success.isError, false, success.output)
-  const drawn = success.workspace.graphs[0]
-  assert.deepEqual(drawn.parts.find(p => p.id === 'E').params, { voltage: 6, internalResistance: 1 })
-  assert.deepEqual(drawn.parts.find(p => p.id === 'L1').params, { resistance: 1000 })
-  assert.deepEqual(drawn.parts.find(p => p.id === 'L2').params, { ratedVoltage: 3.5 })
-  const withoutParams = g => ({ ...g, parts: g.parts.map(({ params, ...p }) => p) })
-  assert.deepEqual(withoutParams(drawn), withoutParams(workspace.graphs[0]))
-  assert.strictEqual(reading([cell, lamp], { allowPhotoValues: true }, success.workspace).workspace, success.workspace)
-  const conflict = reading([{ ...cell, voltage: 3, sourceText: '电源电压3V' }], { allowPhotoValues: true }, success.workspace)
-  assert.equal(conflict.isError, true)
-  assert.strictEqual(conflict.workspace, success.workspace)
-  for (const options of [{}, { allowPhotoValues: true, inquiryMode: true }, { allowPhotoValues: true, realLabMode: true }]) {
-    assert.equal(reading([cell], options).isError, true)
-  }
-  assert.ok(!getCircuitClientTools().some(tool => tool.name === 'record_photo_values'))
-  for (const invalid of [
-    [], [cell, cell], [{ ...cell, id: 'E2' }], [{ ...cell, id: 'S' }], [{ ...cell, voltage: '6' }],
-    [{ ...cell, voltage: Infinity }], [{ ...cell, voltage: null }], [{ ...cell, voltage: 0 }],
-    [{ ...cell, voltage: 999, sourceText: '电源电压为999 V' }], [{ ...cell, sourceText: '6 V' }],
-    [{ ...cell, sourceText: '假设电源电压为6 V' }], [{ ...cell, sourceText: '电源电压为6至9 V' }],
-    [{ ...cell, sourceText: '电源电压为6 V 或 9 V' }], [{ ...cell, sourceText: '电源电压为6 V 以下' }],
-    [{ ...cell, sourceText: '电源电压恒为16 V' }], [{ ...cell, sourceText: '' }],
-    [cell, { ...rated, ratedVoltage: 6, sourceText: '电源电压恒为6 V，灯泡L2正常发光' }],
-    [cell, { ...rated, ratedVoltage: 6, sourceText: 'L2两端电压为6 V' }],
-    [cell, { ...rated, sourceText: 'L1的额定电压为3.5 V' }],
-    [cell, { ...rated, sourceText: '灯泡额定电压为3.5 V' }],
-    [cell, { ...lamp, sourceText: 'L10灯丝电阻为1 kΩ' }],
-    [{ ...cell, flipped: false }], [{ ...cell, resistance: 5 }],
-  ]) {
-    const rejected = reading(invalid)
-    assert.equal(rejected.isError, true, JSON.stringify(invalid))
-    assert.strictEqual(rejected.workspace, workspace)
-  }
-})
-
 test('source transcription checks polarities and switch hinges before drawing and preserves them in precise layouts', () => {
   for (const kind of ['cell', 'switch']) {
     const opts = { upload: new UploadedCircuits(false) }
