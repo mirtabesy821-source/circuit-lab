@@ -427,14 +427,30 @@ test('a compact drawing with a conflicting explicit row can be corrected using t
     title: circuit.title,
     components: circuit.components.map(({ id, kind }) => id === 'L1' ? { id, kind, row: 0 } : { id, kind }),
   }
+  const reading = { type: 'thinking', thinking: '查看灯泡位置。', signature: 'read-signature' }
+  const correction = { type: 'thinking', thinking: '灯泡应在第二行。', signature: 'correct-signature' }
   const { requests, reply, drawingsAtRequest } = await sendPhoto(t,
-    round => round === 2 ? [nativeCompose] : [finalText], readWithDrawing(wrongRow))
+    round => round === 2 ? [correction, nativeCompose] : [finalText],
+    stream([reading, native('read_uploaded_circuits', { ...observation, drawing: wrongRow })]))
   assert.deepEqual(requests[1].thinking, { type: 'enabled' })
   assert.deepEqual(requests[1].output_config, { effort: 'low' })
   assert.ok(requests[1].messages.at(-1).content[0].is_error)
+  assert.deepEqual(requests[1].messages.at(-2).content[0], reading)
+  assert.ok(!JSON.stringify(requests[2].messages).includes(reading.signature))
   assert.equal(drawingsAtRequest[1], undefined)
   assert.equal(drawingsAtRequest[2]?.graphs[0].title, circuit.title)
   assert.equal(reply.status, 'done', reply.error?.message)
+  assert.deepEqual(reply.blocks.filter(b => b.type === 'thinking').map(b => b.thinking), [reading.thinking, correction.thinking])
+  assert.equal(conversationText(reply), finalText)
+})
+
+test('a refused answer removes thinking from both the reading and the answer', async t => {
+  const reading = { type: 'thinking', thinking: '识别接线。', signature: 'signed-read' }
+  const answer = { type: 'thinking', thinking: '计算灯泡电流。', signature: 'signed-answer' }
+  const { reply } = await sendPhoto(t, () => stream([answer, '部分回答'], { stopReason: 'refusal' }),
+    stream([reading, native('read_uploaded_circuits', { ...observation, drawing: circuit })]))
+  assert.equal(reply.stopReason, 'refusal')
+  assert.equal(reply.blocks.some(b => b.type === 'thinking' || b.type === 'text'), false)
 })
 
 test('complex photo reading respects disabled thinking setting', async t => {
@@ -449,13 +465,17 @@ test('complex photo reading respects disabled thinking setting', async t => {
 
 test('a truncated independent photo answer continues with only its signed answer prefix', async t => {
   const transcription = '正在抄录元件。', firstAnswer = '闭合开关后，', remainder = '三灯并联。'
+  const reading = { type: 'thinking', thinking: '先辨认图中的接线。', signature: 'reading-signed-block' }
   const signed = { type: 'thinking', thinking: '分析已核对的接线。', signature: 'answer-signed-block' }
-  const first = stream([transcription, native('read_uploaded_circuits', { ...observation, drawing: circuit })])
+  const first = stream([reading, transcription, native('read_uploaded_circuits', { ...observation, drawing: circuit })])
   const { sessionId, reply, requests } = await sendPhoto(t, round => round === 2
     ? stream([signed, firstAnswer], { stopReason: 'max_tokens' }) : [remainder], first)
   assert.equal(reply.stopReason, 'max_tokens')
   assert.equal(reply.prefix, true)
   assert.ok(!JSON.stringify(reply.blocks).includes(transcription))
+  assert.deepEqual(reply.blocks.filter(b => b.type === 'thinking').map(b => b.thinking), [reading.thinking, signed.thinking])
+  assert.equal(conversationText(reply), firstAnswer)
+  assert.ok(!JSON.stringify(requests[1].messages).includes(reading.thinking))
   const before = currentWorkspace()
   continueReply(sessionId, reply.id)
   await t.waitFor(() => assert.equal(Object.keys(useChatStore.getState().streaming).length, 0))
@@ -467,6 +487,7 @@ test('a truncated independent photo answer continues with only its signed answer
   assert.ok(continuation.messages.some(m => Array.isArray(m.content) &&
     m.content.some(b => b.type === 'image' && b.source.file_id === 'file-question')))
   assert.ok(!JSON.stringify(continuation.messages).includes(transcription))
+  assert.ok(!JSON.stringify(continuation.messages).includes(reading.signature))
   assert.equal(currentWorkspace(), before)
   const resumedTiming = useChatStore.getState().sessionCache[sessionId].messages.at(-1).photoTiming
   assert.deepEqual(resumedTiming.rounds.slice(0, -1), reply.photoTiming.rounds)

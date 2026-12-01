@@ -241,7 +241,7 @@ const toAssistantParam = (
   let text: TextBlockParam | null = null
   for (const block of blocks) {
     // 空思考不改变续写位置，也不应把两段正文隔开，导致后端额外插入空行。
-    if (prefix && block.type === 'thinking' && !block.thinking.trim()) {
+    if (block.type === 'thinking' && (block.displayOnly || (prefix && !block.thinking.trim()))) {
       continue
     }
     if (block.type === 'text') {

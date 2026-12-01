@@ -53,6 +53,8 @@ export type ThinkingPart = {
   type: 'thinking'
   thinking: string
   signature?: string
+  /** 展示先前工具或识图轮次的思考，不作为独立回答的续写前缀。 */
+  displayOnly?: boolean
   /** content_block_start 的时间；没有事件时间的历史块缺省 */
   startedAt?: number
   /** content_block_stop（或回复结束）的时间 */

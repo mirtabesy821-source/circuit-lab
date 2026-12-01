@@ -75,6 +75,7 @@ import {
   type AssistantMessage,
   type FileAttachment,
   type Message,
+  type ReplyBlock,
   type Session,
   type SessionSummary,
   type UserMessage,
@@ -1367,6 +1368,12 @@ function canvasSnapshot(graph: CircuitGraph, base: Workspace | undefined, inquir
   })
 }
 
+/** 重试或独立答题会替换本轮输出，已返回的思考仍可在对话中回看。 */
+const keepRoundThinking = (blocks: ReplyBlock[], start: number): ReplyBlock[] => [
+  ...blocks.slice(0, start),
+  ...blocks.slice(start).filter(block => block.type === 'thinking').map(block => ({ ...block, displayOnly: true })),
+]
+
 /**
  * 请求并消费流：先补齐附件的 serverId，再发请求；流式增量按动画帧刷新内存，完成、失败或停止后落盘。
  * 补传失败时回复记为 upload 错误，可重试。
@@ -1566,6 +1573,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           const clientTools = !allowClientTools ? [] : getCircuitClientTools(toolOptions).filter(tool =>
             !checkedSingle || tool.name === 'verify_circuit' || tool.name === 'explain_fault')
           const readingMessages = upload && (upload.awaitingRead || upload.awaitingDrawing) ? photoMessages : undefined
+          if (readingMessages && reply.prefix) reply = { ...reply, prefix: false }
           const jsonReading = readingMessages && upload?.awaitingRead && allowClientTools ? upload.photoCheck : undefined
           const complexPhotoReading = Boolean(readingMessages && !upload?.photoCheck)
           const useThinking = Boolean(initial.thinking && (!readingMessages || complexPhotoReading))
@@ -1582,8 +1590,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             if (photoMessages && !answerMessages) {
               // Only the independent answer's text and signed thinking can become its continuation prefix.
               loopMessages.length = 0
-              reply = { ...reply, prefix: true, blocks: [] }
-              roundStart = 0
+              reply = { ...reply, prefix: true, blocks: keepRoundThinking(reply.blocks, 0) }
+              roundStart = reply.blocks.length
             }
             answerPrompt ??= checkedSingle
               ? '你是物理老师。学段：' + schoolStage + '。逐问作答，列必要计算。nets 每组是同一导线节点。闭合后电流方向是按已核接线推算的结果，图上是否标了箭头要看原照。判断短接依据灯两端是否被导线直接连通。需要观察电流时，可提示学生点画布的开关闭合，再点恢复。电压、电阻按题干取值，缺失时用符号。剪断位置有歧义时分线段说明。正文使用“电源正极/负极、左端/右端”等课堂语言，禁止在正文中出现 .a/.b 等内部端口名。'
@@ -1701,7 +1709,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             if (retriedPhotoFormat || round >= MAX_TOOL_ROUNDS - 1) throw error
             retriedPhotoFormat = true
             loopMessages.push({ role: 'user', content: '请对照原图重新提交完整 JSON。' + error.message })
-            reply = { ...reply, blocks: reply.blocks.slice(0, roundStart), stopReason: undefined }
+            reply = { ...reply, blocks: keepRoundThinking(reply.blocks, roundStart), stopReason: undefined }
             continue
           }
           const toolCalls = [...roundBlocks.entries()]
@@ -1718,7 +1726,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               if (content.length) {
                 loopMessages.push({ role: 'assistant', content })
                 loopMessages.push({ role: 'user', content: step.retry })
-                reply = { ...reply, blocks: reply.blocks.slice(0, roundStart), stopReason: undefined }
+                reply = { ...reply, blocks: keepRoundThinking(reply.blocks, roundStart), stopReason: undefined }
                 continue
               }
             }
@@ -1790,7 +1798,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             const outcome = executeCircuitTool(call.name, parsedInput, workingWorkspace, toolOptions)
             if (outcome.finalText !== undefined) {
               optionAnswer = outcome.finalText
-              reply = { ...reply, stopReason: 'end_turn', blocks: [...reply.blocks.slice(0, roundStart), { type: 'text', text: optionAnswer }] }
+              reply = { ...reply, stopReason: 'end_turn', blocks: [...keepRoundThinking(reply.blocks, roundStart), { type: 'text', text: optionAnswer }] }
               break
             }
             if (!outcome.isError && !outcome.readOnly) {

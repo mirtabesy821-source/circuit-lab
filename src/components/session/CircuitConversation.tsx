@@ -1,28 +1,61 @@
-import { memo, useLayoutEffect, useRef } from 'react'
+import { memo, useId, useLayoutEffect, useRef, useState } from 'react'
 import { conversationText } from '../../features/experiment/sessionCanvas.js'
 import { useTranslate } from '../../i18n/index.js'
 import { getVisibleMessages } from '../../services/chat/branches.js'
 import { describeReply } from '../../services/chat/describe.js'
 import type { AssistantMessage, Message, Session } from '../../services/chat/types.js'
+import { IconChevronDownOutline14, IconChevronRightOutline14, IconThinkOutline16 } from '../base/icons.js'
 import { MessageFile } from '../messages/MessageFile.js'
 import { Markdown } from '../markdown/Markdown.js'
 import styles from './CanvasWorkspace.module.css'
 
-const assistantText = (message: AssistantMessage) =>
-  conversationText(message) || describeReply(message)?.text || ''
+const assistantContent = (message: AssistantMessage) => ({
+  text: conversationText(message) || describeReply(message)?.text || '',
+  thinking: message.stopReason === 'refusal' || message.thinking === false ? '' : message.blocks
+    .filter(block => block.type === 'thinking')
+    .map(block => block.thinking.trim())
+    .filter(Boolean)
+    .join('\n\n'),
+})
+
+function ThinkingDisclosure({ content, active, messageId }: { content: string; active: boolean; messageId: string }) {
+  const t = useTranslate()
+  const contentId = useId()
+  const [userExpanded, setUserExpanded] = useState<boolean>()
+  const expanded = userExpanded ?? active
+  return (
+    <div>
+      <button
+        type="button"
+        className={styles.thinkingToggle}
+        aria-expanded={expanded}
+        aria-controls={contentId}
+        onClick={() => setUserExpanded(!expanded)}
+      >
+        <IconThinkOutline16 />
+        {t(active ? 'messageThinking' : 'thinkingSwitch')}
+        {expanded ? <IconChevronDownOutline14 /> : <IconChevronRightOutline14 />}
+      </button>
+      <div id={contentId} hidden={!expanded} className={styles.thinkingContent} data-active={active || undefined}>
+        {expanded && <Markdown content={content} loading={active} cacheKey={messageId + '-thinking'} disableLink />}
+      </div>
+    </div>
+  )
+}
 
 const Turn = memo(function Turn({
   message,
-  latestReplyText,
+  latestReply,
 }: {
   message: Message
-  latestReplyText?: string
+  latestReply?: ReturnType<typeof assistantContent>
 }) {
   const t = useTranslate()
   const student = message.role === 'user'
-  const text = student ? message.content : (latestReplyText ?? assistantText(message))
+  const reply = student ? undefined : latestReply ?? assistantContent(message)
+  const text = student ? message.content : reply?.text
   const showLocalWiring = !student && message.photoTiming?.requestsToDrawing === 0 && message.stopReason !== 'refusal'
-  if (!text && (student ? message.files.length === 0 : !showLocalWiring)) {
+  if (!text && (student ? message.files.length === 0 : !showLocalWiring && !reply?.thinking)) {
     return null
   }
   if (student) {
@@ -43,7 +76,7 @@ const Turn = memo(function Turn({
     <article
       className={styles.turn}
       data-student="false"
-      data-latest-reply={latestReplyText !== undefined || undefined}
+      data-latest-reply={latestReply !== undefined || undefined}
       aria-label="AI 助教"
     >
       <div className={styles.aiHeader}>
@@ -51,6 +84,13 @@ const Turn = memo(function Turn({
         {showLocalWiring && <small>{t('photoLocalWiring')}</small>}
       </div>
       <div className={styles.aiBody}>
+        {reply?.thinking && (
+          <ThinkingDisclosure
+            content={reply.thinking}
+            active={message.status === 'streaming' && (!text || message.blocks.at(-1)?.type === 'thinking')}
+            messageId={message.id}
+          />
+        )}
         {text && (
           <Markdown
             className={styles.aiMarkdown}
@@ -71,8 +111,8 @@ export function CircuitConversation({ session, open }: { session?: Session; open
   const log = useRef<HTMLDivElement>(null)
   const positionedId = useRef<string>()
   const latest = messages.at(-1)
-  const latestReplyText = latest?.role === 'assistant' ? assistantText(latest) : undefined
-  const replyId = latestReplyText ? latest?.id : undefined
+  const latestReply = latest?.role === 'assistant' ? assistantContent(latest) : undefined
+  const replyId = latestReply?.text || latestReply?.thinking ? latest?.id : undefined
   const anchorId = replyId ?? messages.findLast((message) => message.role === 'user')?.id
 
   useLayoutEffect(() => {
@@ -99,7 +139,7 @@ export function CircuitConversation({ session, open }: { session?: Session; open
             <Turn
               key={message.id}
               message={message}
-              latestReplyText={message === latest ? latestReplyText : undefined}
+              latestReply={message === latest ? latestReply : undefined}
             />
           ))
         ) : (

@@ -106,16 +106,27 @@ export async function* photoReadingStream(
   previousDiagram?: Record<string, unknown>
 ): AsyncGenerator<MessageStreamEvent> {
   let text = ''
+  let nextIndex = 0
+  const thinkingIndexes = new Set<number>()
   for await (const event of events) {
     if (event.type === 'content_block_start') {
+      if (event.content_block.type === 'thinking') {
+        nextIndex = Math.max(nextIndex, event.index + 1)
+        thinkingIndexes.add(event.index)
+        yield event
+      }
       if (event.content_block.type === 'text') text += event.content_block.text
       continue
     }
     if (event.type === 'content_block_delta') {
-      if (event.delta.type === 'text_delta') text += event.delta.text
+      if (thinkingIndexes.has(event.index)) yield event
+      else if (event.delta.type === 'text_delta') text += event.delta.text
       continue
     }
-    if (event.type === 'content_block_stop') continue
+    if (event.type === 'content_block_stop') {
+      if (thinkingIndexes.delete(event.index)) yield event
+      continue
+    }
     if (event.type === 'message_delta' && event.delta.stop_reason === 'max_tokens') {
       throw new PhotoReadingFormatError('接线数据被截断，请精简字段并提交完整原图。')
     }
@@ -127,7 +138,7 @@ export async function* photoReadingStream(
       const clarification = typeof input.question === 'string'
       yield {
         type: 'content_block_start',
-        index: 0,
+        index: nextIndex,
         content_block: clarification
           ? {
               type: 'text',
@@ -143,7 +154,7 @@ export async function* photoReadingStream(
               input,
             },
       }
-      yield { type: 'content_block_stop', index: 0 }
+      yield { type: 'content_block_stop', index: nextIndex }
       yield {
         ...event,
         delta: { ...event.delta, stop_reason: clarification ? 'end_turn' : 'tool_use' },

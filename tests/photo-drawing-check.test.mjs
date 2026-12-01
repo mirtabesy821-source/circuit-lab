@@ -28,6 +28,29 @@ async function readCandidate(text, stop_reason = 'end_turn', previousDiagram) {
   return Array.fromAsync(photoReadingStream(events(), previousDiagram))
 }
 
+test('a photo reading streams model thinking while buffering its structured answer', async () => {
+  const thinking = [
+    { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '先看电源。' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'signed-read' } },
+    { type: 'content_block_stop', index: 0 },
+  ]
+  async function* events() {
+    yield* thinking
+    yield { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '{"question":"请标明电源方向。"}' } }
+    yield { type: 'content_block_stop', index: 1 }
+    yield { type: 'message_delta', delta: { stop_reason: 'end_turn' } }
+  }
+  const output = photoReadingStream(events())
+  for (const event of thinking) assert.deepEqual((await output.next()).value, event)
+  const remaining = await Array.fromAsync(output)
+  assert.equal(remaining[0].index, 1)
+  assert.equal(remaining[1].index, 1)
+  assert.equal(remaining[0].content_block.type, 'text')
+  assert.match(remaining[0].content_block.text, /"action":"clarify"/)
+  assert.equal(remaining.some(event => event.type === 'content_block_delta'), false)
+})
+
 test('a complete private photo reading emits only the model candidate, including split double-bar tool text', async () => {
   const cell = { id: 'BAT', kind: 'cell', aSide: 'left' }
   const lamp = { id: 'L1', kind: 'lamp' }

@@ -322,6 +322,39 @@
 .aiBody {
   min-width: 0;
 }
+.thinkingToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+.thinkingToggle:hover,
+.thinkingToggle:focus-visible {
+  color: var(--dsw-alias-brand-text);
+}
+.thinkingContent {
+  max-height: 34vh;
+  overflow-y: auto;
+  padding-inline-start: 12px;
+  margin-block: 3px 8px;
+  border-inline-start: 2px solid var(--dsw-alias-border-l1);
+}
+/* 保持正在生成的末行可见，手动回看时从开头阅读。 */
+.thinkingContent[data-active]:not([hidden]) {
+  display: flex;
+  flex-direction: column-reverse;
+}
+.thinkingContent > :global(.ds-markdown) {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
 .aiMarkdown {
   --verdict-correct: #047857;
   --verdict-incorrect: #a33825;
