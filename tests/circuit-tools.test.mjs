@@ -1,0 +1,837 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { registerHooks, stripTypeScriptTypes } from 'node:module'
+import { test } from 'node:test'
+
+const sourceRoot = new URL('../src/', import.meta.url).href
+globalThis.__API_ORIGIN__ = ''
+const resolver = registerHooks({
+  resolve(id, context, next) {
+    if (context.parentURL?.startsWith(sourceRoot) && id.startsWith('.') && id.endsWith('.js')) {
+      return next(id.slice(0, -3) + '.ts', context)
+    }
+    return next(id, context)
+  },
+  load(url, context, next) {
+    if (url === sourceRoot + 'services/chat/db.ts') {
+      return { format: 'module', shortCircuit: true, source:
+        "export * from './db.ts?original'; export async function saveSession() {}" }
+    }
+    if (url === sourceRoot + 'services/api/client.ts') {
+      const source = stripTypeScriptTypes(readFileSync(new URL(url), 'utf8'), { mode: 'transform' })
+      return { format: 'module', shortCircuit: true, source }
+    }
+    return next(url, context)
+  },
+})
+
+const { readMessageEvent } = await import('../src/services/api/parseEvent.ts')
+const { useSettings } = await import('../src/services/settings.ts')
+const { emptyWorkspace } = await import('../src/features/experiment/editorGraph.ts')
+const { inspectCircuit } = await import('../src/features/experiment/inspectCircuit.ts')
+const { routeCircuit } = await import('../src/features/experiment/wireRoute.ts')
+const { composeCircuit, executeCircuitTool, getCircuitClientTools } =
+  await import('../src/features/experiment/circuitTools.ts')
+const { generateSchematicVariants } =
+  await import('../src/features/experiment/schematicVariants.ts')
+const { UploadedCircuits } = await import('../src/features/experiment/uploadedCircuits.ts')
+const { sendMessage, useChatStore } = await import('../src/services/chat/store.ts')
+const { useDrafts } = await import('../src/services/chat/drafts.ts')
+const { useUploads } = await import('../src/services/attachments.ts')
+const { applyToolWorkspace, completeCanvasReply, conversationText, getSessionCanvas } =
+  await import('../src/features/experiment/sessionCanvas.ts')
+resolver.deregister()
+delete globalThis.__API_ORIGIN__
+
+const dividerSpec = {
+  title: '负载跨 P、B',
+  components: [
+    { kind: 'cell', id: 'E', params: { voltage: 6 } },
+    { kind: 'rheostat', id: 'Rp', setting: 50, params: { maxResistance: 20 } },
+    { kind: 'resistor', id: 'RL', params: { resistance: 10 } },
+  ],
+  nets: [['E.a', 'Rp.fixedA'], ['E.b', 'Rp.fixedB', 'RL.b'], ['Rp.wiper', 'RL.a']],
+}
+
+test('terminal groups draw the loaded three-terminal divider through the chat tool', () => {
+  const drawn = executeCircuitTool('compose_circuit', dividerSpec, emptyWorkspace())
+  assert.equal(drawn.isError, false, drawn.output)
+  const graph = drawn.workspace.graphs[0]
+  assert.equal(inspectCircuit(graph).metrics.get('RL').voltage, 2)
+  assert.equal(JSON.parse(drawn.output).layoutQuality.crowded, false)
+  for (const invalid of ['Rp.missing', 'Rp.a']) {
+    const bad = executeCircuitTool('compose_circuit', {
+      ...dividerSpec, nets: [...dividerSpec.nets, [invalid, 'RL.a']],
+    }, drawn.workspace)
+    assert.equal(bad.isError, true)
+    assert.equal(bad.workspace, drawn.workspace)
+    assert.ok(bad.output.includes(invalid), bad.output)
+  }
+})
+
+test('thinking mode defaults to enabled when localStorage has not disabled it', () => {
+  assert.equal(useSettings.getState().thinking, true)
+})
+
+test('question checks apply independent slider states and distinguish failure from unavailable readings', () => {
+  const cases = [
+    { label: '中点带载', checks: [
+      { pins: ['RL.a', 'Rp.wiper'], connected: true },
+      { pins: ['RL.a', 'Rp.fixedB'], connected: false },
+      { id: 'RL', quantity: 'voltage', expected: 2, tolerance: 0.001 },
+    ] },
+    { label: '滑片调至 B', states: [{ id: 'Rp', setting: 100 }], checks: [
+      { id: 'RL', quantity: 'voltage', expected: 0, tolerance: 0.001 },
+    ] },
+    { label: '错误的空载预测', checks: [{ id: 'RL', quantity: 'voltage', expected: 3 }] },
+  ]
+  const draw = executeCircuitTool('compose_circuit', { ...dividerSpec, cases }, emptyWorkspace())
+  assert.equal(draw.isError, false, draw.output)
+  const report = JSON.parse(draw.output).verification
+  assert.deepEqual(report.cases.map(row => row.status), ['pass', 'pass', 'fail'])
+  assert.equal(report.cases[2].checks[0].actual, 2)
+  const check = executeCircuitTool('verify_circuit', { cases }, draw.workspace)
+  assert.equal(check.workspace, draw.workspace)
+  assert.equal(check.workspace.graphs[0].parts.find(p => p.id === 'Rp').setting, 50)
+  assert.deepEqual(JSON.parse(check.output).verification, report)
+  const schematic = executeCircuitTool('compose_circuit', {
+    title: '变压器', components: [{ id: 'T', kind: 'transformer' }, { id: 'E', kind: 'ac' }],
+    nets: [['E.a', 'T.primary1'], ['E.b', 'T.primary2']],
+    cases: [{ label: '示意', checks: [{ id: 'T', quantity: 'voltage', expected: 0 }] }],
+  }, emptyWorkspace())
+  assert.equal(JSON.parse(schematic.output).verification.status, 'unverified')
+})
+
+test('a wiper role matches either upper binding post but physical post checks stay exact', () => {
+  const outcome = executeCircuitTool('compose_circuit', {
+    ...dividerSpec, nets: [...dividerSpec.nets.slice(0, 2), ['Rp.d', 'RL.a']],
+    cases: [{ label: '滑片接在 D 柱', checks: [
+      { pins: ['RL.a', 'Rp.wiper'], connected: true },
+      { pins: ['RL.a', 'Rp.c'], connected: false },
+    ] }],
+  }, emptyWorkspace())
+  assert.equal(JSON.parse(outcome.output).verification.status, 'pass')
+  for (const bad of [
+    { ...dividerSpec, components: [{ id: 'R', kind: ['resistor'] }] },
+    { ...dividerSpec, cases: [{ label: '混用断言', checks: [{ pins: ['E.a', 'RL.a'], connected: true, expected: 99 }] }] },
+  ]) assert.equal(executeCircuitTool('compose_circuit', bad, emptyWorkspace()).isError, true)
+})
+
+test('multi-graph volt-amp checks tolerate solver precision and report an out-of-range instrument', () => {
+  const spec = { title: '理想电流表', branches: [[{ kind: 'ammeter', id: 'A' }, { kind: 'resistor', id: 'R', params: { resistance: 10 } }]],
+    trunk: [{ kind: 'cell', id: 'E', params: { voltage: 6 } }], voltmeters: [{ id: 'V', across: 'R' }],
+    cases: [{ label: '测电阻', checks: [{ id: 'A', quantity: 'current', expected: 0.6 },
+      { id: 'V', ammeter: 'A', quantity: 'meterResistance', expected: 10 }] }],
+  }
+  const outcome = executeCircuitTool('compose_circuits', { circuits: [
+    spec, { ...spec, voltmeters: [{ id: 'V', across: 'R', params: { range: '3' } }] },
+  ] }, emptyWorkspace())
+  const graphs = JSON.parse(outcome.output).graphs
+  assert.deepEqual(graphs.map(g => g.verification.status), ['pass', 'unverified'])
+  assert.match(graphs[1].verification.cases[0].checks[1].reason, /超量程/)
+})
+
+test('SSE parser preserves client tool_use blocks, input_json_delta and tool_use stop reason', () => {
+  const start = readMessageEvent({
+    type: 'content_block_start',
+    index: 1,
+    content_block: { type: 'tool_use', id: 'toolu_01', name: 'compose_circuit', input: {} },
+  })
+  assert.equal(start?.type, 'content_block_start')
+  assert.equal(start?.content_block.type, 'tool_use')
+
+  const delta = readMessageEvent({
+    type: 'content_block_delta',
+    index: 1,
+    delta: { type: 'input_json_delta', partial_json: '{"title":"测流"}' },
+  })
+  assert.equal(delta?.type, 'content_block_delta')
+  assert.equal(delta?.delta.type, 'input_json_delta')
+
+  const stop = readMessageEvent({
+    type: 'message_delta',
+    delta: { stop_reason: 'tool_use', stop_sequence: null },
+  })
+  assert.equal(stop?.type, 'message_delta')
+  assert.equal(stop?.delta.stop_reason, 'tool_use')
+})
+
+test('compose_circuit builds clean orthogonal parallel-current circuits for both supply orientations', () => {
+  for (const plusSide of ['left', 'right']) {
+    const graph = composeCircuit({
+      title: '并联测L1支路电流',
+      branches: [
+        [
+          { kind: 'lamp', id: 'L1' },
+          { kind: 'ammeter', id: 'A1' },
+        ],
+        [{ kind: 'lamp', id: 'L2' }],
+      ],
+      trunk: [
+        { kind: 'switch', id: 'S1', closed: false },
+        { kind: 'cell', id: 'E', plusSide },
+      ],
+      currentLabels: [
+        { target: 'L1', label: 'I1' },
+        { target: 'L2', label: 'I2' },
+        { target: 'main', label: 'I' },
+      ],
+    })
+    const routed = routeCircuit(graph.parts, graph.wires, 360)
+    assert.equal(routed.crowded, false)
+    assert.ok(routed.routes.every((r) => r.points.length === 2 && r.visible === r.full))
+    const closed = {
+      ...graph,
+      parts: graph.parts.map((p) => (p.id === 'S1' ? { ...p, closed: true } : p)),
+    }
+    const inspected = inspectCircuit(closed)
+    assert.deepEqual(inspected.findings, [])
+    assert.equal(inspected.meters.get('A1'), '正向偏转')
+    assert.ok(inspected.live.has('L1') && inspected.live.has('L2'))
+  }
+})
+
+test('lamp power measurement fits a compact loop with the voltmeter across the lamp', () => {
+  const graph = composeCircuit({
+    title: '测量小灯泡的电功率',
+    branches: [[{ kind: 'switch', id: 'S', closed: true }, { kind: 'rheostat', id: 'Rp' },
+      { kind: 'ammeter', id: 'A' }, { kind: 'lamp', id: 'L' }]],
+    trunk: [{ kind: 'cell', id: 'E' }],
+    voltmeters: [{ id: 'V', across: 'L' }],
+  })
+  const { S, E, V, L } = Object.fromEntries(graph.parts.map(p => [p.id, p]))
+  const width = Math.max(...graph.parts.map(p => p.x)) + 30
+  const height = Math.max(...graph.parts.map(p => p.y)) + 46
+  assert.ok(width / height < 1.6, `layout is ${width} by ${height}`)
+  assert.equal(S.y, E.y)
+  assert.equal(V.x, L.x)
+  assert.ok(V.y < L.y)
+  const inspection = inspectCircuit(graph)
+  assert.deepEqual(inspection.findings, [])
+  assert.equal(inspection.meters.get('A'), '正向偏转')
+  assert.equal(inspection.meters.get('V'), '有电压')
+  const drawing = routeCircuit(graph.parts, graph.wires, height, width)
+  assert.equal(drawing.crowded, false)
+  assert.ok(drawing.routes.every(route => route.visible === route.full))
+})
+
+test('compose_circuit supports rail ammeter, rheostat limiting and external/internal voltmeters without crossings', () => {
+  for (const across of ['Rx', ['A', 'Rx'], 'Rp']) {
+    const graph = composeCircuit({
+      title: '伏安法与变阻器',
+      branches: [
+        [
+          { kind: 'ammeter', id: 'A' },
+          { kind: 'resistor', id: 'Rx' },
+          { kind: 'rheostat', id: 'Rp', setting: 50, rheostatMode: 'left_fixed' },
+        ],
+      ],
+      trunk: [
+        { kind: 'switch', id: 'S', closed: true },
+        { kind: 'cell', id: 'E', plusSide: 'left' },
+      ],
+      voltmeters: [{ id: 'V', across }],
+    })
+    const routed = routeCircuit(graph.parts, graph.wires, 420)
+    assert.equal(routed.crowded, false)
+    assert.ok(routed.routes.every((r) => r.visible === r.full))
+    const inspected = inspectCircuit(graph)
+    assert.deepEqual(inspected.findings, [])
+    assert.equal(inspected.meters.get('A'), '正向偏转')
+    assert.equal(inspected.meters.get('V'), '有电压')
+  }
+
+  const railMetered = composeCircuit({
+    title: '干路电流表与反接演示',
+    branches: [[{ kind: 'lamp', id: 'L1' }], [{ kind: 'lamp', id: 'L2' }]],
+    trunk: [
+      { kind: 'switch', id: 'S', closed: true },
+      { kind: 'cell', id: 'E', plusSide: 'right' },
+    ],
+    railMeter: { side: 'left', id: 'A', reversedPolarity: true },
+  })
+  const railRouted = routeCircuit(railMetered.parts, railMetered.wires, 420)
+  assert.equal(railRouted.crowded, false)
+  const railInspected = inspectCircuit(railMetered)
+  assert.equal(railInspected.meters.get('A'), '反向偏转')
+  assert.ok(railInspected.findings.some((f) => f.id === 'polarity:A'))
+})
+
+test('tool loop self-checks reversed polarity, recovers on second call and keeps tool workspace in reply', () => {
+  const ws0 = emptyWorkspace()
+  const bad = executeCircuitTool(
+    'edit_circuit',
+    {
+      title: '串联测流',
+      edits: [
+        { op: 'add', kind: 'cell', id: 'E', x: 120, y: 260 },
+        { op: 'add', kind: 'switch', id: 'S', x: 280, y: 260 },
+        { op: 'add', kind: 'lamp', id: 'L1', x: 140, y: 90 },
+        { op: 'add', kind: 'ammeter', id: 'A', x: 300, y: 90 },
+        { op: 'connect', from: 'E.a', to: 'L1.a' },
+        { op: 'connect', from: 'L1.b', to: 'A.b' },
+        { op: 'connect', from: 'A.a', to: 'S.b' },
+        { op: 'connect', from: 'S.a', to: 'E.b' },
+      ],
+    },
+    ws0
+  )
+  assert.equal(bad.isError, false)
+  const badReport = JSON.parse(bad.output)
+  assert.ok(badReport.whenAllSwitchesClosed.findings.some((f) => f.id === 'polarity:A'))
+  assert.match(badReport.reviewHint, /修正/)
+
+  const aWires = badReport.wires.filter((w) => w.includes('A.a') || w.includes('A.b'))
+  assert.equal(aWires.length, 2)
+  const swapEdits = [
+    ...aWires.map(([from, to]) => ({ op: 'disconnect', from, to })),
+    ...aWires.map(([from, to]) => ({
+      op: 'connect',
+      from: from === 'A.a' ? 'A.b' : from === 'A.b' ? 'A.a' : from,
+      to: to === 'A.a' ? 'A.b' : to === 'A.b' ? 'A.a' : to,
+    })),
+  ]
+  const fixedFlip = executeCircuitTool('edit_circuit', { edits: swapEdits }, bad.workspace)
+  assert.equal(fixedFlip.isError, false)
+  const goodReport = JSON.parse(fixedFlip.output)
+  assert.deepEqual(goodReport.whenAllSwitchesClosed.findings, [])
+  assert.match(goodReport.reviewHint, /自检通过/)
+
+  const errOutcome = executeCircuitTool(
+    'edit_circuit',
+    { edits: [{ op: 'connect', from: 'L1.z', to: 'E.a' }] },
+    fixedFlip.workspace
+  )
+  assert.equal(errOutcome.isError, true)
+
+  const faultErr = executeCircuitTool(
+    'explain_fault',
+    { fault: 'missing:X', reason: '无', correction: '无' },
+    fixedFlip.workspace
+  )
+  assert.equal(faultErr.isError, true)
+
+  const reply = completeCanvasReply(
+    applyToolWorkspace(
+      {
+        id: 'r1',
+        role: 'assistant',
+        createdAt: 1,
+        model: 'deepseek-flash',
+        prefix: false,
+        status: 'done',
+        blocks: [
+          { type: 'text', text: '先查看电路接法。' },
+          { type: 'thinking', thinking: '核对自检通过' },
+          { type: 'text', text: '闭合 S 后 L1 发光，电流表正向偏转。' },
+        ],
+      },
+      undefined,
+      fixedFlip.workspace,
+      false
+    ),
+    undefined
+  )
+  const canvas = getSessionCanvas({ messages: [reply] }, (k) => k)
+  assert.equal(canvas.drawing?.workspace.graphs[0].parts.find((p) => p.id === 'A')?.id, 'A')
+  assert.match(conversationText(reply), /闭合 S 后 L1 发光/)
+
+  // Fallback to preamble text when model already wrote explanation before calling the tool
+  const preReply = applyToolWorkspace(
+    {
+      id: 'r2',
+      role: 'assistant',
+      createdAt: 2,
+      model: 'deepseek-flash',
+      prefix: false,
+      status: 'done',
+      blocks: [
+        { type: 'text', text: '已为你按题图搭好并联测流电路。' },
+        { type: 'thinking', thinking: '工具已通过' },
+      ],
+    },
+    undefined,
+    fixedFlip.workspace,
+    false
+  )
+  assert.equal(conversationText(preReply), '已为你按题图搭好并联测流电路。')
+})
+
+test('compose_circuits builds all four quiz diagrams in one workspace and edit_circuit targets graphIndex cleanly', () => {
+  const outcome = executeCircuitTool(
+    'compose_circuits',
+    {
+      circuits: [
+        {
+          title: '选项 A · 串联正常通路',
+          branches: [[{ kind: 'lamp', id: 'L1' }, { kind: 'lamp', id: 'L2' }]],
+          trunk: [{ kind: 'switch', id: 'S', closed: true }, { kind: 'cell', id: 'E' }],
+        },
+        {
+          title: '选项 B · 并联电路',
+          branches: [[{ kind: 'lamp', id: 'L1' }], [{ kind: 'lamp', id: 'L2' }]],
+          trunk: [{ kind: 'switch', id: 'S', closed: true }, { kind: 'cell', id: 'E' }],
+        },
+        {
+          title: '选项 C · L1 被短接',
+          edits: [
+            { op: 'add', id: 'E', kind: 'cell', x: 160, y: 270 },
+            { op: 'add', id: 'S', kind: 'switch', x: 300, y: 270 },
+            { op: 'add', id: 'L1', kind: 'lamp', x: 160, y: 90 },
+            { op: 'add', id: 'L2', kind: 'lamp', x: 300, y: 90 },
+            { op: 'set', id: 'S', closed: true },
+            { op: 'connect', from: 'E.a', to: 'L1.a' },
+            { op: 'connect', from: 'L1.b', to: 'L2.a' },
+            { op: 'connect', from: 'L2.b', to: 'S.b' },
+            { op: 'connect', from: 'S.a', to: 'E.b' },
+            { op: 'connect', from: 'L1.a', to: 'L1.b' },
+          ],
+        },
+        {
+          title: '选项 D · 电压表串联断路',
+          branches: [[{ kind: 'voltmeter', id: 'V' }, { kind: 'lamp', id: 'L1' }]],
+          trunk: [{ kind: 'switch', id: 'S', closed: true }, { kind: 'cell', id: 'E' }],
+        },
+      ],
+    },
+    emptyWorkspace()
+  )
+  assert.equal(outcome.isError, false)
+  assert.equal(outcome.workspace.graphs.length, 4)
+
+  const report = JSON.parse(outcome.output)
+  assert.equal(report.graphCount, 4)
+  assert.equal(report.graphs.length, 4)
+  assert.ok(report.graphs[0].initialState.liveParts.includes('L1'))
+  assert.ok(report.graphs[1].initialState.liveParts.includes('L2'))
+  assert.ok(
+    report.graphs[2].initialState.findings.some((f) => f.id === 'bypass:L1'),
+    'option C should preserve the bypass fault'
+  )
+  assert.ok(
+    report.graphs[3].initialState.findings.some((f) => f.id === 'meter-series:V'),
+    'option D should preserve series voltmeter open fault'
+  )
+
+  const edited = executeCircuitTool(
+    'edit_circuit',
+    {
+      graphIndex: 1,
+      edits: [{ op: 'set', id: 'L2', closed: false }],
+    },
+    outcome.workspace
+  )
+  assert.equal(edited.isError, false)
+  assert.equal(edited.workspace.graphs.length, 4)
+  assert.equal(edited.workspace.graphs[1].parts.find((p) => p.id === 'L2')?.closed, false)
+  assert.equal(edited.workspace.graphs[0].parts.find((p) => p.id === 'L2')?.closed, true)
+})
+
+test('edit_circuit with rearrange: false preserves uploaded inline bridge parallel layout and verifies cases', () => {
+  const edits = [
+    { op: 'add', kind: 'switch', id: 'S', x: 150, y: 85, closed: false },
+    { op: 'add', kind: 'cell', id: 'E', x: 310, y: 85 },
+    { op: 'add', kind: 'lamp', id: 'L1', x: 110, y: 265 },
+    { op: 'add', kind: 'lamp', id: 'L2', x: 240, y: 265 },
+    { op: 'add', kind: 'lamp', id: 'L3', x: 370, y: 265 },
+    { op: 'add', kind: 'junction', id: 'Jtl', x: 30, y: 85 },
+    { op: 'add', kind: 'junction', id: 'Jtr', x: 430, y: 85 },
+    { op: 'add', kind: 'junction', id: 'Jul', x: 30, y: 175 },
+    { op: 'add', kind: 'junction', id: 'Jur', x: 305, y: 175 },
+    { op: 'add', kind: 'junction', id: 'J23', x: 305, y: 265 },
+    { op: 'add', kind: 'junction', id: 'Jbl', x: 30, y: 265 },
+    { op: 'add', kind: 'junction', id: 'Jbr', x: 430, y: 265 },
+    { op: 'add', kind: 'junction', id: 'J12', x: 175, y: 265 },
+    { op: 'add', kind: 'junction', id: 'Jdl', x: 175, y: 345 },
+    { op: 'add', kind: 'junction', id: 'Jdr', x: 430, y: 345 },
+    { op: 'connect', from: 'Jtl.a', to: 'S.a' },
+    { op: 'connect', from: 'S.b', to: 'E.a' },
+    { op: 'connect', from: 'E.b', to: 'Jtr.a' },
+    { op: 'connect', from: 'Jtl.a', to: 'Jul.a' },
+    { op: 'connect', from: 'Jul.a', to: 'Jbl.a' },
+    { op: 'connect', from: 'Jbl.a', to: 'L1.a' },
+    { op: 'connect', from: 'Jul.a', to: 'Jur.a' },
+    { op: 'connect', from: 'Jur.a', to: 'J23.a' },
+    { op: 'connect', from: 'L1.b', to: 'J12.a' },
+    { op: 'connect', from: 'J12.a', to: 'L2.a' },
+    { op: 'connect', from: 'L2.b', to: 'J23.a' },
+    { op: 'connect', from: 'J23.a', to: 'L3.a' },
+    { op: 'connect', from: 'L3.b', to: 'Jbr.a' },
+    { op: 'connect', from: 'Jtr.a', to: 'Jbr.a' },
+    { op: 'connect', from: 'Jbr.a', to: 'Jdr.a' },
+    { op: 'connect', from: 'J12.a', to: 'Jdl.a' },
+    { op: 'connect', from: 'Jdl.a', to: 'Jdr.a' },
+  ]
+  const cases = [
+    {
+      label: '开关断开初态',
+      checks: [
+        { id: 'L1', quantity: 'live', expected: false },
+        { id: 'L2', quantity: 'live', expected: false },
+        { id: 'L3', quantity: 'live', expected: false },
+      ],
+    },
+    {
+      label: '闭合总开关三灯并联',
+      states: [{ id: 'S', closed: true }],
+      checks: [
+        { id: 'L1', quantity: 'live', expected: true },
+        { id: 'L2', quantity: 'live', expected: true },
+        { id: 'L3', quantity: 'live', expected: true },
+        { id: 'L1', quantity: 'voltage', expected: 3, tolerance: 0.001 },
+        { id: 'L2', quantity: 'voltage', expected: 3, tolerance: 0.001 },
+        { id: 'L3', quantity: 'voltage', expected: 3, tolerance: 0.001 },
+      ],
+    },
+  ]
+
+  const preserved = executeCircuitTool(
+    'edit_circuit',
+    { title: '三灯一字跨线并联', rearrange: false, edits, cases },
+    emptyWorkspace()
+  )
+  assert.equal(preserved.isError, false, preserved.output)
+  const graph = preserved.workspace.graphs[0]
+  assert.equal(graph.changes, undefined)
+  const parts = Object.fromEntries(graph.parts.map((p) => [p.id, p]))
+  assert.equal(parts.S.closed, false)
+  assert.equal(parts.S.y, parts.E.y)
+  assert.equal(parts.L1.y, parts.L2.y)
+  assert.equal(parts.L2.y, parts.L3.y)
+  assert.ok(parts.S.y < parts.L1.y)
+  assert.ok(parts.L1.x < parts.L2.x && parts.L2.x < parts.L3.x)
+
+  const report = JSON.parse(preserved.output)
+  assert.equal(report.layoutQuality.crowded, false)
+  assert.equal(report.layoutQuality.crossingGaps, 0)
+  assert.equal(report.verification.status, 'pass')
+
+  const rearranged = executeCircuitTool(
+    'edit_circuit',
+    { title: '自动规整对比', edits },
+    emptyWorkspace()
+  )
+  assert.equal(rearranged.isError, false, rearranged.output)
+  const layered = Object.fromEntries(rearranged.workspace.graphs[0].parts.map((p) => [p.id, p]))
+  assert.equal(new Set([layered.L1.y, layered.L2.y, layered.L3.y]).size, 3)
+})
+
+test('compose_circuit with row-ordered components+nets auto-routes zero-crossing upper/lower bridges and surfaces layered variant', () => {
+  const cases = [
+    {
+      label: '初态断开',
+      checks: [
+        { id: 'L1', quantity: 'live', expected: false },
+        { id: 'L2', quantity: 'live', expected: false },
+        { id: 'L3', quantity: 'live', expected: false },
+      ],
+    },
+    {
+      label: '闭合总开关',
+      states: [{ id: 'S', closed: true }],
+      checks: [
+        { id: 'L1', quantity: 'live', expected: true },
+        { id: 'L2', quantity: 'live', expected: true },
+        { id: 'L3', quantity: 'live', expected: true },
+        { id: 'L1', quantity: 'voltage', expected: 3, tolerance: 0.001 },
+        { id: 'L2', quantity: 'voltage', expected: 3, tolerance: 0.001 },
+        { id: 'L3', quantity: 'voltage', expected: 3, tolerance: 0.001 },
+      ],
+    },
+  ]
+
+  const specs = [
+    {
+      title: '手绘三灯并联·正序',
+      components: [
+        { id: 'S', kind: 'switch', row: 0, closed: false },
+        { id: 'E', kind: 'cell', row: 0 },
+        { id: 'L1', kind: 'lamp', row: 1 },
+        { id: 'L2', kind: 'lamp', row: 1 },
+        { id: 'L3', kind: 'lamp', row: 1 },
+      ],
+      nets: [
+        ['S.b', 'E.a'],
+        ['S.a', 'L1.a', 'L2.b', 'L3.a'],
+        ['E.b', 'L3.b', 'L2.a', 'L1.b'],
+      ],
+      cases,
+    },
+    {
+      title: '手绘三灯并联·逆序',
+      components: [
+        { id: 'S', kind: 'switch', row: 0, closed: false },
+        { id: 'E', kind: 'cell', row: 0 },
+        { id: 'L1', kind: 'lamp', row: 1 },
+        { id: 'L2', kind: 'lamp', row: 1 },
+        { id: 'L3', kind: 'lamp', row: 1 },
+      ],
+      nets: [
+        ['E.b', 'L1.b', 'L2.a', 'L3.b'],
+        ['L3.a', 'L2.b', 'L1.a', 'S.a'],
+        ['E.a', 'S.b'],
+      ],
+      cases,
+    },
+    {
+      title: '手绘三灯并联·电源翻转',
+      components: [
+        { id: 'S', kind: 'switch', row: 0, closed: false },
+        { id: 'E', kind: 'cell', row: 0, flipped: true },
+        { id: 'L1', kind: 'lamp', row: 1 },
+        { id: 'L2', kind: 'lamp', row: 1 },
+        { id: 'L3', kind: 'lamp', row: 1 },
+      ],
+      nets: [
+        ['S.b', 'E.b'],
+        ['S.a', 'L1.a', 'L2.b', 'L3.a'],
+        ['E.a', 'L3.b', 'L2.a', 'L1.b'],
+      ],
+      cases,
+    },
+  ]
+
+  for (const spec of specs) {
+    const outcome = executeCircuitTool('compose_circuit', spec, emptyWorkspace())
+    assert.equal(outcome.isError, false, outcome.output)
+    const report = JSON.parse(outcome.output)
+    assert.equal(report.layoutQuality.crowded, false)
+    assert.equal(report.layoutQuality.crossingGaps, 0)
+    assert.equal(report.verification.status, 'pass')
+
+    const graph = outcome.workspace.graphs[0]
+    const parts = Object.fromEntries(graph.parts.map((p) => [p.id, p]))
+    assert.equal(parts.S.closed, false)
+    assert.equal(parts.S.y, parts.E.y)
+    assert.equal(parts.L1.y, parts.L2.y)
+    assert.equal(parts.L2.y, parts.L3.y)
+    assert.ok(parts.S.y < parts.L1.y)
+    assert.ok(parts.L1.x < parts.L2.x && parts.L2.x < parts.L3.x)
+
+    const junctions = graph.parts.filter((p) => p.kind === 'junction')
+    assert.ok(junctions.some((j) => j.y > parts.S.y && j.y < parts.L1.y))
+    assert.ok(junctions.some((j) => j.y > parts.L1.y))
+
+    const variants = generateSchematicVariants(graph)
+    assert.equal(variants[0].label, '原图画法')
+    assert.equal(variants[1].id, 'textbook_clean')
+    assert.equal(variants[1].label, '标准分层画法')
+    const layered = Object.fromEntries(variants[1].graph.parts.map((p) => [p.id, p]))
+    assert.equal(new Set([layered.L1.y, layered.L2.y, layered.L3.y]).size, 3)
+    assert.ok(layered.S.y > layered.L1.y && layered.S.y > layered.L2.y && layered.S.y > layered.L3.y)
+  }
+})
+
+test('the uploaded three-lamp drawing rejects both a layered redraw and a rewired middle lamp', () => {
+  const opts = { upload: new UploadedCircuits(false) }
+  const blank = emptyWorkspace()
+  const run = (name, input) => executeCircuitTool(name, input, blank, opts)
+  const rows = [['S', 'E'], ['L1', 'L2', 'L3']]
+  const nets = [['S.b', 'E.a'], ['S.a', 'L1.a', 'L2.b', 'L3.a'], ['E.b', 'L1.b', 'L2.a', 'L3.b']]
+  const components = rows.flatMap((ids, row) => ids.map(id => ({
+    id, row, kind: id === 'S' ? 'switch' : id === 'E' ? 'cell' : 'lamp',
+  })))
+  const spec = { title: '学生原图', components, nets }
+  assert.deepEqual(getCircuitClientTools(opts).map(t => t.name), ['read_uploaded_circuits'])
+  assert.equal(run('compose_circuit', spec).isError, true)
+  assert.equal(run('read_uploaded_circuits', { choice: false, diagrams: [{ label: '原图', rows, nets, openSwitches: ['S'] }] }).isError, false)
+  const layered = components.map(c => ({ ...c, row: c.id.startsWith('L') ? Number(c.id[1]) - 1 : 3 }))
+  assert.match(run('compose_circuit', { ...spec, components: layered }).output, /元件排布与读图记录不符/)
+  const rewired = nets.map(group => group.map(pin => pin === 'L2.a' ? 'L2.b' : pin === 'L2.b' ? 'L2.a' : pin))
+  assert.match(run('compose_circuit', { ...spec, nets: rewired }).output, /物理端子接线与原图记录不一致/)
+  assert.match(run('compose_circuit', { ...spec, components: components.map(p => p.id === 'S' ? { ...p, closed: true } : p) }).output, /开关初态与原图不符/)
+  assert.equal(run('edit_circuit', { rearrange: true, edits: [] }).isError, true)
+  const good = run('compose_circuit', spec)
+  assert.equal(good.isError, false, good.output)
+  const report = JSON.parse(good.output)
+  assert.deepEqual(report.initialState.openSwitches, ['S'])
+  assert.deepEqual(report.whenAllSwitchesClosed.liveParts.filter(id => id.startsWith('L')).sort(), ['L1', 'L2', 'L3'])
+  const variants = generateSchematicVariants(good.workspace.graphs[0])
+  assert.equal(variants[0].graph, good.workspace.graphs[0])
+  assert.ok(variants.some(v => v.id === 'textbook_clean'))
+})
+
+test('an uploaded choice question commits all source diagrams and requires a reason for every option', async t => {
+  const opts = { upload: new UploadedCircuits(false) }
+  const rows = [['E'], ['L1', 'L2']]
+  const components = [{ id: 'E', kind: 'cell', row: 0 }, ...rows[1].map(id => ({ id, kind: 'lamp', row: 1 }))]
+  const diagrams = [
+    { label: 'A', nets: [['E.a', 'L1.a'], ['L1.b', 'L2.a'], ['L2.b', 'E.b']] },
+    { label: 'B', nets: [['E.a', 'L1.a', 'L2.a'], ['E.b', 'L1.b', 'L2.b']] },
+    { label: 'C', nets: [['E.a', 'L1.a', 'L1.b', 'L2.a'], ['L2.b', 'E.b']] },
+    { label: 'D', nets: [['E.a', 'L1.a'], ['L1.b', 'L2.a']] },
+  ].map(d => ({ ...d, rows }))
+  const circuits = diagrams.map(({ label: title, nets }) => ({ title, components, nets }))
+  const blank = emptyWorkspace()
+  const run = (name, input, ws = blank) => executeCircuitTool(name, input, ws, opts)
+  assert.equal(run('read_uploaded_circuits', { choice: true, diagrams }).isError, false)
+  assert.deepEqual(getCircuitClientTools(opts).map(t => t.name), ['compose_circuits'])
+  assert.equal(run('compose_circuit', circuits[1]).isError, true)
+  assert.equal(run('compose_circuits', { circuits: circuits.slice(0, 3) }).workspace, blank)
+  assert.equal(run('compose_circuits', { circuits: [...circuits].reverse() }).isError, true)
+  const drawn = run('compose_circuits', { circuits })
+  assert.equal(drawn.isError, false, drawn.output)
+  assert.deepEqual(drawn.workspace.graphs.map(g => g.title), ['A', 'B', 'C', 'D'])
+  const reports = JSON.parse(drawn.output).graphs
+  assert.ok(reports[2].initialState.findings.some(f => f.id === 'bypass:L1'))
+  assert.deepEqual(reports[3].initialState.liveParts, [])
+  const options = ['两灯首尾串接。', '两灯各跨电源两端。', 'L1 被导线短接。', 'L2 右端悬空。']
+    .map((reason, i) => ({ label: diagrams[i].label, correct: i === 1, reason }))
+  assert.equal(run('answer_uploaded_options', { options: [options[1]] }, drawn.workspace).isError, true)
+  const final = run('answer_uploaded_options', { options }, drawn.workspace)
+  assert.match(final.finalText, /B（应选）/)
+  for (const option of options) assert.ok(final.finalText.includes(option.reason))
+
+  await t.test('an image-only send follows the same checks and recovers from an answer naming only B', async t => {
+    const rounds = [
+      { name: 'read_uploaded_circuits', input: { choice: true, diagrams } },
+      { name: 'compose_circuits', input: { circuits } },
+      { text: '只选 B。' },
+      { name: 'answer_uploaded_options', input: { options } },
+    ]
+    let count = 0
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      if (url.endsWith('/circuit-teaching-skill')) {
+        return Response.json({ id: 'middle-school-circuits', protocol: 1, instructions: '按题图还原。' })
+      }
+      assert.ok(url.endsWith('/messages'))
+      const request = JSON.parse(init.body)
+      assert.ok(request.messages.some(m => Array.isArray(m.content) && m.content.some(b => b.type === 'image' && b.source.file_id === 'quiz-image')))
+      const step = rounds[count++]
+      if (step.name) assert.ok(request.tools.some(tool => tool.name === step.name))
+      const block = step.name ? { type: 'tool_use', id: 'call-' + count, ...step } : { type: 'text', ...step }
+      const events = [
+        { type: 'content_block_start', index: 0, content_block: block },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: step.name ? 'tool_use' : 'end_turn' } },
+        { type: 'message_stop' },
+      ]
+      return new Response(events.map(e => 'event: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n').join(''),
+        { headers: { 'content-type': 'text/event-stream' } })
+    })
+    globalThis.document = { visibilityState: 'hidden' }
+    globalThis.cancelAnimationFrame = () => {}
+    t.after(() => { delete globalThis.document; delete globalThis.cancelAnimationFrame })
+    useChatStore.setState({ ready: true })
+    const file = new File(['fixture'], '选择题.jpg', { type: 'image/jpeg' })
+    useDrafts.setState({ drafts: new Map([[null, { text: '', attachments: [{ id: 'photo', file, isImage: true }] }]]) })
+    useUploads.setState({ tasks: { photo: { status: 'done', serverId: 'quiz-image' } } })
+    assert.equal(sendMessage(null), true)
+    const sessionId = useChatStore.getState().activeId
+    await new Promise(resolve => {
+      const unsubscribe = useChatStore.subscribe(state => {
+        if (!state.streaming[sessionId]) { unsubscribe(); resolve() }
+      })
+    })
+    const reply = useChatStore.getState().sessionCache[sessionId].messages.at(-1)
+    assert.equal(reply.status, 'done', JSON.stringify(reply.error))
+    assert.deepEqual(reply.workspace.graphs.map(g => g.title), ['A', 'B', 'C', 'D'])
+    assert.equal(conversationText(reply), final.finalText)
+    assert.equal(count, rounds.length)
+  })
+})
+
+test('preserveUploadedLayout gates tool schema and rejects equivalent branches/trunk redraws', () => {
+  const gatedTools = getCircuitClientTools({ preserveUploadedLayout: true })
+  assert.equal(gatedTools.some((t) => t.name === 'open_experiment'), false)
+  const composeTool = gatedTools.find((t) => t.name === 'compose_circuit')
+  assert.ok(composeTool)
+  assert.equal('branches' in composeTool.input_schema.properties, false)
+  assert.equal('trunk' in composeTool.input_schema.properties, false)
+  assert.deepEqual(composeTool.input_schema.required, ['title', 'components', 'nets'])
+  assert.ok(composeTool.input_schema.properties.components.items.required.includes('row'))
+
+  const multiTool = gatedTools.find((t) => t.name === 'compose_circuits')
+  assert.ok(multiTool)
+  assert.equal('branches' in multiTool.input_schema.properties.circuits.items.properties, false)
+  assert.equal('trunk' in multiTool.input_schema.properties.circuits.items.properties, false)
+
+  const opts = { preserveUploadedLayout: true }
+  const tmpl = executeCircuitTool(
+    'open_experiment',
+    { circuit: 'two_lamps_parallel' },
+    emptyWorkspace(),
+    opts
+  )
+  assert.equal(tmpl.isError, true)
+
+  const branchesCall = executeCircuitTool(
+    'compose_circuit',
+    {
+      title: '等价重画',
+      branches: [[{ kind: 'lamp', id: 'L1' }], [{ kind: 'lamp', id: 'L2' }]],
+      trunk: [{ kind: 'switch', id: 'S' }, { kind: 'cell', id: 'E' }],
+    },
+    emptyWorkspace(),
+    opts
+  )
+  assert.equal(branchesCall.isError, true)
+
+  const missingRowCall = executeCircuitTool(
+    'compose_circuit',
+    {
+      title: '缺少行号',
+      components: [
+        { id: 'S', kind: 'switch' },
+        { id: 'E', kind: 'cell' },
+        { id: 'L1', kind: 'lamp', row: 1 },
+      ],
+      nets: [['S.b', 'E.a'], ['S.a', 'L1.a'], ['E.b', 'L1.b']],
+    },
+    emptyWorkspace(),
+    opts
+  )
+  assert.equal(missingRowCall.isError, true)
+
+  const okCall = executeCircuitTool(
+    'compose_circuit',
+    {
+      title: '按原图排布',
+      components: [
+        { id: 'S', kind: 'switch', row: 0, closed: false },
+        { id: 'E', kind: 'cell', row: 0 },
+        { id: 'L1', kind: 'lamp', row: 1 },
+        { id: 'L2', kind: 'lamp', row: 1 },
+        { id: 'L3', kind: 'lamp', row: 1 },
+      ],
+      nets: [
+        ['S.b', 'E.a'],
+        ['S.a', 'L1.a', 'L2.b', 'L3.a'],
+        ['E.b', 'L3.b', 'L2.a', 'L1.b'],
+      ],
+    },
+    emptyWorkspace(),
+    opts
+  )
+  assert.equal(okCall.isError, false, okCall.output)
+  const okReport = JSON.parse(okCall.output)
+  assert.deepEqual(okReport.visualRows, ['第0行: S, E', '第1行: L1, L2, L3'])
+  assert.equal(okReport.layoutQuality.crowded, false)
+  assert.equal(okReport.layoutQuality.crossingGaps, 0)
+
+  const editPreserved = executeCircuitTool(
+    'edit_circuit',
+    {
+      title: '默认保留坐标',
+      edits: [
+        { op: 'add', kind: 'switch', id: 'S', x: 150, y: 85, closed: false },
+        { op: 'add', kind: 'cell', id: 'E', x: 310, y: 85 },
+        { op: 'add', kind: 'lamp', id: 'L1', x: 110, y: 265 },
+        { op: 'add', kind: 'lamp', id: 'L2', x: 240, y: 265 },
+        { op: 'add', kind: 'lamp', id: 'L3', x: 370, y: 265 },
+        { op: 'connect', from: 'S.b', to: 'E.a' },
+        { op: 'connect', from: 'S.a', to: 'L1.a' },
+        { op: 'connect', from: 'L1.b', to: 'L2.a' },
+        { op: 'connect', from: 'L2.b', to: 'L3.a' },
+        { op: 'connect', from: 'L3.b', to: 'E.b' },
+        { op: 'connect', from: 'L1.a', to: 'L2.b' },
+        { op: 'connect', from: 'L1.b', to: 'L3.b' },
+      ],
+    },
+    emptyWorkspace(),
+    opts
+  )
+  assert.equal(editPreserved.isError, false, editPreserved.output)
+  const editReport = JSON.parse(editPreserved.output)
+  assert.deepEqual(editReport.visualRows, ['第0行: S, E', '第1行: L1, L2, L3'])
+})

@@ -14,6 +14,171 @@
   min-width: 0;
 }
 
+.modeRail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.modeSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: auto;
+  height: 34px;
+  box-sizing: border-box;
+  padding: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, var(--dsw-alias-bg-base));
+}
+.modeOption {
+  height: 100%;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 0 10px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.modeOption:hover:not([aria-pressed='true']) {
+  color: var(--dsw-alias-label-primary);
+}
+.modeOption[aria-pressed='true'] {
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 8%);
+}
+.modeOption[data-tone='inquiry'][aria-pressed='true'] {
+  color: var(--dsw-alias-brand-text);
+}
+.guideButton,
+.realLabButton,
+.guide button {
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 0 10px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.guideButton {
+  width: 34px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+.realLabButton {
+  font-weight: 500;
+}
+.realLabIcon {
+  color: #087a66;
+  flex-shrink: 0;
+}
+body[data-ds-dark-theme] .realLabIcon {
+  color: #4cd4b8;
+}
+.realLabButton:hover:not(:disabled),
+.guideButton:hover:not(:disabled) {
+  border-color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-label-primary);
+}
+.guide {
+  box-sizing: border-box;
+  inset: 0 0 0 auto;
+  margin: 0;
+  width: min(440px, 100%);
+  max-width: 100%;
+  height: 100dvh;
+  max-height: 100%;
+  padding: 0;
+  border: 0;
+  border-inline-start: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+}
+.guide[open] {
+  display: flex;
+  flex-direction: column;
+}
+.guide::backdrop {
+  background: rgb(0 0 0 / 28%);
+}
+.guide header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 22px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+}
+.guide h2 {
+  margin: 0;
+  font-size: 19px;
+}
+.guide > div {
+  padding: 0 22px 24px;
+  overflow-y: auto;
+}
+.guide section {
+  padding: 15px 0;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+}
+.guide h3 {
+  font-size: 15px;
+  margin: 0 0 6px;
+}
+.guide p {
+  margin: 0;
+  line-height: 1.7;
+  font-size: 14px;
+  color: var(--dsw-alias-label-secondary);
+}
+.frame[data-mobile='true'] {
+  .modeRail {
+    gap: 4px;
+  }
+  .modeSwitch,
+  .realLabButton,
+  .guideButton {
+    height: 40px;
+  }
+  .guideButton {
+    width: 40px;
+  }
+}
+@media (max-width: 440px) {
+  .modeOption {
+    padding: 0 7px;
+  }
+  .realLabButton span {
+    display: none;
+  }
+  .realLabButton {
+    width: 40px;
+    padding: 0;
+  }
+}
+.loadingTools {
+  position: absolute;
+  inset: 8px 12px auto auto;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .content {
   position: relative;
   flex: 1;
@@ -52,17 +217,24 @@
   text-align: center;
 }
 
-@media not all and (min-width: 768px) {
-  .frame {
-    position: fixed;
-    top: var(--app-viewport-top, 0px);
-    bottom: auto;
-    height: var(--app-viewport-height, 100dvh);
-  }
+.frame[data-mobile='true'] {
+  position: fixed;
+  top: var(--app-viewport-top, 0px);
+  bottom: auto;
+  height: var(--app-viewport-height, 100dvh);
 
-  @supports not (height: 100dvh) {
-    .frame {
-      --app-viewport-height: 100vh;
-    }
+  .loadingTools {
+    position: relative;
+    inset: auto;
+    flex-wrap: wrap;
+    padding: 0 8px 6px;
+  }
+  .loadingTools .modeSwitch {
+    margin-inline-start: 0;
+  }
+}
+@supports not (height: 100dvh) {
+  .frame[data-mobile='true'] {
+    --app-viewport-height: 100vh;
   }
 }

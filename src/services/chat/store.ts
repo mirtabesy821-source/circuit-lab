@@ -1,13 +1,45 @@
 import { create } from 'zustand'
+import { executeCircuitTool, getCircuitClientTools } from '../../features/experiment/circuitTools.js'
+import { UploadedCircuits } from '../../features/experiment/uploadedCircuits.js'
+import { buildInquirySystemAddendum } from '../../features/experiment/inquiryMode.js'
+import {
+  buildRealLabSystemAddendum,
+  buildRealLabUserMessage,
+} from '../../features/experiment/realLab.js'
+import { displayPartName } from '../../features/experiment/partParams.js'
+import { loadTeachingSkill } from '../../features/experiment/teachingSkill.js'
+import {
+  applyToolWorkspace,
+  completeCanvasReply,
+  getSessionCanvas,
+  requestsDrawingClarification,
+} from '../../features/experiment/sessionCanvas.js'
+import { teachingNames } from '../../features/experiment/teachingParts.js'
+import {
+  emptyGraph,
+  emptyWorkspace,
+  templateWorkspace,
+  type RealLabSymptom,
+  type Workspace,
+} from '../../features/experiment/editorGraph.js'
+import { inspectCircuit } from '../../features/experiment/inspectCircuit.js'
+import { translate } from '../../i18n/index.js'
 import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
-import type { ChatModel, CreateMessageRequest } from '../api/types.js'
+import type {
+  AssistantBlockParam,
+  ChatModel,
+  CreateMessageRequest,
+  ToolResultBlockParam,
+  ToolUseBlockParam,
+} from '../api/types.js'
 import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
 import {
   cancelUpload,
   checkImageFileIds,
   describeUploadError,
+  resolveMimeType,
   uploadAttachment,
   useUploads,
 } from '../attachments.js'
@@ -20,6 +52,8 @@ import {
   clearSentDraft,
   getDraft,
   prepareDraftMessage,
+  setDraftText,
+  useDrafts,
 } from './drafts.js'
 import { createLatestReminder } from './latestReminder.js'
 import {
@@ -41,8 +75,6 @@ import {
 
 /** deepseek-flash 同时支持深度思考与图片输入 */
 const MODEL: ChatModel = 'deepseek-flash'
-/** 所有生成请求统一携带的助手身份说明 */
-const SYSTEM_PROMPT = '该助手为DeepSeek，由深度求索公司创造。'
 /** 保留最近打开的详情；当前会话、生成中及尚未成功保存的会话不淘汰。 */
 const SESSION_CACHE_LIMIT = 5
 /** 安全审核固定开启，所有请求都走扩展模式 */
@@ -51,6 +83,8 @@ const SAFETY_CHECK = { level: 'high' } as const
 const FILE_RETRY_LIMIT = 2
 /** 退避基数，第 n 次重试等待 2^n 倍；连续失败达到上限就放弃，把原始报错展示出来 */
 const FILE_RETRY_BASE_DELAY = 1000
+/** 单次提问允许客户端工具往返的最大轮次，防止死循环 */
+const MAX_TOOL_ROUNDS = 6
 
 /** 阅读链接始终开启，智能搜索开关控制是否另行声明搜索工具（含边想边搜）。 */
 const serverTools = (search: boolean): CreateMessageRequest['tools'] => {
@@ -110,7 +144,11 @@ const getStreamController = (id: string) => {
 }
 
 const sameSummary = (a: SessionSummary, b: SessionSummary) =>
-  a.title === b.title && a.createdAt === b.createdAt && a.updatedAt === b.updatedAt
+  a.title === b.title &&
+  a.createdAt === b.createdAt &&
+  a.updatedAt === b.updatedAt &&
+  a.activityKind === b.activityKind &&
+  a.topicHint === b.topicHint
 
 const sessionAccess = new Map<string, number>()
 const unsavedSessions = new Set<string>()
@@ -262,12 +300,12 @@ export const bindChatPersistence = () => {
 
 /** 按当前开关创建回复：深度思考对应 thinking，智能搜索控制 deepseek_web_search。 */
 const createReply = (): AssistantMessage => {
-  const { thinking, search } = useSettings.getState()
+  const { thinking, search, model } = useSettings.getState()
   return {
     id: createId(),
     role: 'assistant',
     createdAt: Date.now(),
-    model: MODEL,
+    model,
     thinking,
     search,
     prefix: true,
@@ -548,6 +586,67 @@ const removeSessionData = async (id: string): Promise<boolean> => {
 
 export const stopReply = (sessionId: string) => getStreamController(sessionId)?.abort()
 
+function createSession(now: number, title = '') {
+  const session: Session = {
+    id: createId(),
+    title,
+    createdAt: now,
+    updatedAt: now,
+    messages: [],
+    rootMessageId: null,
+  }
+  touchSession(session.id)
+  set((state) => ({
+    sessions: [toSessionSummary(session), ...state.sessions],
+    sessionCache: { ...state.sessionCache, [session.id]: session },
+    activeId: session.id,
+  }))
+  return session.id
+}
+
+function drawingFor(id: string) {
+  const session = getSession(id)
+  return session && getSessionCanvas(session, translate).drawing
+}
+
+export function saveCanvasEdit(
+  sessionId: string | null,
+  workspace: Workspace,
+  expected?: Workspace
+) {
+  if (!get().ready || get().importingHistory || get().activeId !== sessionId) {
+    throw new Error('画布正在切换，请重新操作')
+  }
+  const id = sessionId ?? createSession(Date.now(), '自由搭建')
+  if (sessionId === null) {
+    useDrafts.setState((state) => {
+      const drafts = new Map(state.drafts),
+        previous = drafts.get(null)
+      if (previous) {
+        drafts.set(id, previous)
+        drafts.delete(null)
+      }
+      return { drafts }
+    })
+  }
+  const drawing = drawingFor(id)
+  if (drawing?.workspace !== expected) {
+    throw new Error('画布已更新，请重新操作')
+  }
+  updateSession(id, (s) => ({
+    ...s,
+    updatedAt: Date.now(),
+    ...(drawing && drawing.replyId !== 'manual'
+      ? {
+          messages: s.messages.map((m) =>
+            m.id === drawing.replyId && m.role === 'assistant' ? { ...m, workspace } : m
+          ),
+        }
+      : { manualWorkspace: workspace }),
+  }))
+  persist(id)
+}
+
 /**
  * 提交指定会话的最新草稿；null 表示新建会话。
  * 同步接收成功才清空草稿，附件原件由会话接管；保存失败仍通过保存入口重试。
@@ -570,21 +669,7 @@ export const sendMessage = (targetSessionId: string | null) => {
     return false
   }
   if (sessionId === null) {
-    const session: Session = {
-      id: createId(),
-      title: '',
-      createdAt: now,
-      updatedAt: now,
-      messages: [],
-      rootMessageId: null,
-    }
-    sessionId = session.id
-    touchSession(session.id)
-    set((state) => ({
-      sessions: [toSessionSummary(session), ...state.sessions],
-      sessionCache: { ...state.sessionCache, [session.id]: session },
-      activeId: session.id,
-    }))
+    sessionId = createSession(now)
   }
   const current = getSession(sessionId)
   if (!current) {
@@ -621,6 +706,172 @@ export const sendMessage = (targetSessionId: string | null) => {
   persist(sessionId)
   clearSentDraft(targetSessionId)
   void streamReply(sessionId, reply, { history, question })
+  return true
+}
+
+/** 探究面板快捷发送：已有 API Key 时直接发出，无 Key 时填入草稿供查看。 */
+export const sendInquiryMessage = (targetSessionId: string | null, text: string): boolean => {
+  const trimmed = text.trim()
+  if (!trimmed || get().importingHistory || !get().ready) {
+    return false
+  }
+  const previousDraft = getDraft(targetSessionId).text
+  setDraftText(targetSessionId, trimmed)
+  const sent = sendMessage(targetSessionId)
+  if (!sent) {
+    setDraftText(targetSessionId, previousDraft ? `${previousDraft}\n${trimmed}` : trimmed)
+  }
+  return sent
+}
+
+/** 虚实融合实验台：提交桌面实拍照片并由 AI 还原数字孪生。 */
+export const sendRealLabPhoto = (
+  targetSessionId: string | null,
+  file: File,
+  symptom: RealLabSymptom,
+  symptomNote?: string
+): boolean => {
+  if (get().importingHistory || !get().ready) {
+    return false
+  }
+  const apiKey = useSettings.getState().apiKey ?? ''
+  if (!apiKey) {
+    return false
+  }
+  const now = Date.now()
+  let sessionId = targetSessionId
+  const existing = sessionId !== null ? getSession(sessionId) : undefined
+  if (
+    sessionId === null ||
+    !existing ||
+    existing.messages.length > 0 ||
+    existing.manualWorkspace
+  ) {
+    sessionId = createSession(now, '实物电路排障')
+  } else if (!existing.title) {
+    updateSession(sessionId, (s) => ({ ...s, title: '实物电路排障' }))
+  }
+  if (deletingSessions.has(sessionId) || getStreamController(sessionId) || !getSession(sessionId)) {
+    return false
+  }
+  const current = getSession(sessionId)
+  if (!current) {
+    return false
+  }
+  const photoId = createId()
+  const mimeType = resolveMimeType(file)
+  void uploadAttachment(apiKey, photoId, file, file.name, true).catch(() => {})
+  const history = getVisibleMessages(current)
+  const question: UserMessage = {
+    id: createId(),
+    role: 'user',
+    content: buildRealLabUserMessage(symptom, symptomNote),
+    files: [
+      {
+        id: photoId,
+        serverId: null,
+        imageSizeChecked: false,
+        name: file.name,
+        size: file.size,
+        isImage: true,
+        mimeType,
+      },
+    ],
+    realLab: {
+      symptom,
+      ...(symptomNote?.trim() ? { symptomNote: symptomNote.trim() } : {}),
+      photoFileId: photoId,
+      photoName: file.name,
+    },
+    createdAt: now,
+  }
+  const reply = createReply()
+  updateSession(sessionId, (session) => ({
+    ...appendBranch(session, history.at(-1)?.id ?? null, [question, reply]),
+    updatedAt: now,
+  }))
+  pendingFiles.set(sessionId, [
+    ...(pendingFiles.get(sessionId) ?? []),
+    { id: photoId, blob: file },
+  ])
+  persist(sessionId)
+  void streamReply(sessionId, reply, { history, question })
+  return true
+}
+
+/** 虚实融合实验台（离线对照模式）：无需 API Key，保存实拍照片并打开数字孪生画布。 */
+export const startOfflineRealLab = async (
+  targetSessionId: string | null,
+  file: File,
+  symptom: RealLabSymptom,
+  symptomNote: string | undefined,
+  starter: 'blank' | 'series' | 'parallel' | 'volt_ampere'
+): Promise<boolean> => {
+  if (get().importingHistory || !get().ready) {
+    return false
+  }
+  const now = Date.now()
+  const photoId = createId()
+  await db.saveStoredFile({ id: photoId, blob: file })
+
+  let workspace: Workspace
+  if (starter === 'series') {
+    workspace = templateWorkspace({
+      action: 'open_experiment',
+      circuit: 'two_lamps_series',
+      switchPosition: 'main',
+    })
+  } else if (starter === 'parallel') {
+    workspace = templateWorkspace({
+      action: 'open_experiment',
+      circuit: 'two_lamps_parallel',
+      switchPosition: 'main',
+    })
+  } else if (starter === 'volt_ampere') {
+    workspace = templateWorkspace({
+      action: 'open_experiment',
+      circuit: 'voltmeter_ammeter_resistance',
+      connection: 'external',
+    })
+  } else {
+    workspace = emptyWorkspace()
+  }
+
+  workspace = {
+    ...workspace,
+    graphs: workspace.graphs.map((g, idx) =>
+      idx === 0
+        ? {
+            ...g,
+            title: g.title === '自由搭建' ? '实物电路数字孪生' : `${g.title} · 数字孪生`,
+            realLab: {
+              photoFileId: photoId,
+              photoName: file.name,
+              symptom,
+              ...(symptomNote?.trim() ? { symptomNote: symptomNote.trim() } : {}),
+              recognizedSummary: '离线对照模式：请对照实拍照片微调元件和导线，确认与桌面一致后开始诊断。',
+              stage: 'verify',
+            },
+          }
+        : g
+    ),
+  }
+
+  const existing = targetSessionId !== null ? getSession(targetSessionId) : undefined
+  const sessionId =
+    targetSessionId === null ||
+    !existing ||
+    existing.messages.length > 0 ||
+    existing.manualWorkspace
+      ? createSession(now, '实物电路排障')
+      : targetSessionId
+  updateSession(sessionId, (s) => ({
+    ...s,
+    title: s.title || '实物电路排障',
+    updatedAt: now,
+    manualWorkspace: workspace,
+  }))
+  persist(sessionId)
   return true
 }
 
@@ -985,6 +1236,76 @@ const waitForRetry = (attempt: number, signal: AbortSignal) =>
  * 服务端判定 file_id 失效时重新补传后重发，退避重试且次数有上限，超过则按原始报错收尾。
  */
 const streamReply = async (sessionId: string, initial: AssistantMessage, request: Request) => {
+  const { inquiryMode, schoolStage } = useSettings.getState()
+  const realLabMeta = request.question.realLab
+  const realLabMode = Boolean(realLabMeta)
+  const base = drawingFor(sessionId)?.workspace
+  const graph = base?.graphs[base.active] ?? emptyGraph()
+  const inspection = inspectCircuit(graph)
+  const snapshot = JSON.stringify({
+    inquiryMode,
+    ...(graph.inquiry ? { inquiry: graph.inquiry } : {}),
+    ...(graph.realLab
+      ? {
+          realLab: {
+            stage: graph.realLab.stage,
+            symptom: graph.realLab.symptom,
+            symptomNote: graph.realLab.symptomNote,
+            hasBaseline: Boolean(graph.realLab.baseline),
+          },
+        }
+      : {}),
+    teachingParts: Object.keys(teachingNames),
+    analysis: inspection.schematic.size === 0 ? 'continuity' :
+      inspection.schematic.size === graph.parts.length ? 'schematic' : 'mixed',
+    schematicOnlyParts: [...inspection.schematic],
+    meterObservations: Object.fromEntries(inspection.meters),
+    readings: Object.fromEntries(
+      Array.from(inspection.metrics, ([id, m]) => [
+        id,
+        {
+          ...(m.meterDisplay ? { display: m.meterDisplay } : {}),
+          ...(m.voltage !== undefined ? { voltage: Math.round(m.voltage * 1000) / 1000 } : {}),
+          ...(m.current !== undefined ? { current: Math.round(m.current * 10000) / 10000 } : {}),
+          ...(m.power !== undefined ? { power: Math.round(m.power * 1000) / 1000 } : {}),
+          ...(m.operatingState ? { operatingState: m.operatingState } : {}),
+          ...(m.statusNote ? { statusNote: m.statusNote } : {}),
+          ...(m.overloaded ? { overloaded: true } : {}),
+        },
+      ]).filter(([, v]) => Object.keys(v).length > 0)
+    ),
+    currentCarryingParts: graph.parts.filter(p => inspection.live.has(p.id)).map(p => p.id),
+    lamps: graph.parts.filter(p => p.kind === 'lamp').map(p => {
+      const os = inspection.metrics.get(p.id)?.operatingState
+      return {
+        id: p.id,
+        state: !p.closed
+          ? '已取下'
+          : inspection.schematic.has(p.id)
+            ? '待题设判断'
+            : os === 'burned'
+              ? '已烧毁'
+              : os === 'undervoltage'
+                ? '不亮(电压不足)'
+                : os === 'dim'
+                  ? '微亮'
+                  : os === 'bright'
+                    ? '过亮'
+                    : inspection.live.has(p.id)
+                      ? '亮'
+                      : '灭',
+      }
+    }),
+    graphCount: base?.graphs.length ?? 1,
+    activeIndex: base?.active ?? 0,
+    graphTitles: base ? base.graphs.map((g, idx) => `${idx}: ${g.title}`) : [],
+    title: graph.title,
+    parts: graph.parts.map((p) => ({ ...p, name: displayPartName(p, graph.parts) })),
+    wires: graph.wires,
+    currentLabels: graph.currentLabels,
+    findings: inspection.findings,
+    selectedFault: graph.focus,
+  })
   const controller = new AbortController()
   if (!getSession(sessionId)?.title) {
     titleRequests.add(controller)
@@ -1004,6 +1325,26 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       /** 附件补齐前出错属于上传失败，请求还没有发出 */
       let preparing = true
       let receivedContent = false
+      let workingWorkspace = base ?? emptyWorkspace()
+      let usedCircuitTool = false
+      let explanationOnly = false
+      const upload = request.question.files.length > 0 && !realLabMode ? new UploadedCircuits(inquiryMode) : undefined
+      const toolOptions = { inquiryMode, realLabMode, upload }
+      let optionAnswer: string | undefined
+      const finishDrawing = (settled: AssistantMessage) => {
+        if (upload && settled.stopReason !== 'refusal' && settled.stopReason !== 'max_tokens' && !requestsDrawingClarification(settled)) {
+          if (upload?.awaitingDrawing) {
+            throw new Error('尚未按原图记录画齐题中的电路，请重新生成。')
+          }
+          if (upload?.needsAnswer && !optionAnswer) {
+            throw new Error('选项尚未逐项判读完成，请重新生成。')
+          }
+        }
+        if (usedCircuitTool) {
+          settled = applyToolWorkspace(settled, upload ? undefined : base, workingWorkspace, explanationOnly)
+        }
+        return completeCanvasReply(settled, base, Boolean(upload))
+      }
       try {
         const prepared = await prepareFiles(sessionId, request, controller.signal)
         preparing = false
@@ -1014,49 +1355,291 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         reply = { ...reply, latestReminder }
         updateReply(sessionId, reply)
         persist(sessionId)
-        const messages = toRequestMessages(
+        const loopMessages = toRequestMessages(
           prepared.history,
-          prepared.question,
+          {
+            ...prepared.question,
+            content:
+              prepared.question.content +
+              (prepared.question.files.length > 0
+                ? realLabMeta
+                  ? '\n\n本轮附件为学生真实实验桌的实拍照片，请忠实按照片中的实际接线（含错接、反接或短路）调用 compose_circuit 或 edit_circuit 还原数字孪生电路，并调用 register_real_lab_twin 登记识别摘要与存疑接线点，最后结合桌面实测现象给出排查建议。'
+                  : '\n\n请结合本轮附件中的题目作答。题意清楚时，同一轮先调用绘图工具按原图排布与实际接线画出电路图，保留开关与滑片初态：【最高优先级】若附图是非标准/变形/跨线排布（如三灯一字排开配上下跨线、电源与开关在上方），必须用 compose_circuit 的 components(显式填 row: 0, 1, 2... 按原图从上到下、从左到右排列) + nets（或 edit_circuit + rearrange: false）忠实保留原图方位和跨线，严禁用 branches+trunk 或 open_experiment 改画成等效标准图；标准画法会在「换种画法」中自动提供。将读数或电流分析所需的操作写入 cases，在副本上按题意检验。多个独立电路用 compose_circuits 按题目顺序绘制并逐图分析。缺少决定接法的条件时，请说明具体疑点。'
+                : '') +
+              '\n\n画布协议 editable-v1。' +
+              (graph.parts.length === 0
+                ? '（当前为空白画布。复原非标准/跨线/手绘原图排布首选 compose_circuit 的 components(带 row)+nets，也可用 edit_circuit 传 rearrange: false；仅纯文字设计或本身标准分层的图才用 open_experiment 或 branches+trunk。同题多图用 compose_circuits。）'
+                : '（修改现图用 edit_circuit，只读验图用 verify_circuit，解释已标记的故障用 explain_fault。）') +
+              '以下是当前选中电路的数据快照：\n' +
+              snapshot,
+          },
           prepared.prefix,
           initial.thinking ?? false,
           latestReminder
         )
-        const events = streamMessage(
-          useSettings.getState().apiKey ?? '',
-          {
-            model: initial.model ?? MODEL,
-            system: SYSTEM_PROMPT,
-            messages,
-            thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
-            safety_check: SAFETY_CHECK,
-            tools: serverTools(initial.search ?? false),
-            ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
-          },
-          controller.signal
-        )
-        const blockIndexes = new Map<number, number>()
-        for await (const event of events) {
-          receivedContent ||= event.type === 'content_block_start'
-          if (
-            event.type === 'message_delta' &&
-            (event.delta.stop_reason === 'end_turn' || event.delta.stop_reason === 'max_tokens') &&
-            event.delta.title?.trim() &&
-            titleRequests.has(controller) &&
-            !controller.signal.aborted &&
-            !get().importingHistory
-          ) {
-            const title = event.delta.title.trim()
-            updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
-            titleRequests.delete(controller)
+        const basePrompt = await loadTeachingSkill(controller.signal, schoolStage)
+        const uploadedLayoutAddendum = upload
+          ? [
+              '本轮先看完整题面再解题。调用 read_uploaded_circuits 登记每幅原图（含所有错误选项）和各排元件；只含表盘或文字的选项不单独建电路。若图不清晰，用 clarify 指出需要确认的接点。纯文字设计题可登记题意需要的布局。',
+              '按登记顺序和原图实际端子逐图绘制，保留错接、断点、表极性、开关初态和跨线。走线形状有辨识意义时可用 edits 明确转角与接点。工具验图后再作答。等效画法留在「换种画法」。',
+              inquiryMode ? '按探究模式提出预测问题。' : '图形选择题验图后必须调用 answer_uploaded_options，逐个说明应选或不选的具体依据。这个工具直接显示最终回答。不要在正文重复或附加绘图代码。',
+            ].join('\n')
+          : ''
+        const systemPrompt = [
+          basePrompt,
+          realLabMeta
+            ? buildRealLabSystemAddendum(realLabMeta.symptom, realLabMeta.symptomNote, inquiryMode)
+            : '',
+          inquiryMode ? buildInquirySystemAddendum(graph) : '',
+          uploadedLayoutAddendum,
+        ]
+          .filter(Boolean)
+          .join('\n')
+
+        type RoundBlock =
+          | { type: 'thinking'; thinking: string; signature: string }
+          | { type: 'text'; text: string }
+          | {
+              type: 'tool_use'
+              id: string
+              name: string
+              initialInput: Record<string, unknown>
+              jsonChunks: string[]
+            }
+
+        for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
+          const roundStart = reply.blocks.length
+          if (round > 0) {
+            const tail = reply.blocks.at(-1)
+            if (tail?.type === 'text' && tail.text && !tail.text.endsWith('\n\n')) {
+              const pad = tail.text.endsWith('\n') ? '\n' : '\n\n'
+              reply = {
+                ...reply,
+                blocks: [
+                  ...reply.blocks.slice(0, -1),
+                  { ...tail, text: tail.text + pad },
+                ],
+              }
+            }
           }
-          reply = applyEvent(reply, event, Date.now(), blockIndexes)
-          if (document.visibilityState === 'hidden') {
-            flush()
-          } else {
-            frame ||= requestAnimationFrame(flush)
+          const allowClientTools = round < MAX_TOOL_ROUNDS && !prepared.prefix
+          const requestTools = allowClientTools
+            ? [
+                ...serverTools(initial.search ?? false),
+                ...getCircuitClientTools(toolOptions),
+              ]
+            : serverTools(initial.search ?? false)
+          const events = streamMessage(
+            useSettings.getState().apiKey ?? '',
+            {
+              model: initial.model ?? MODEL,
+              system: systemPrompt,
+              messages: loopMessages,
+              thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
+              safety_check: SAFETY_CHECK,
+              tools: requestTools,
+              ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
+            },
+            controller.signal
+          )
+          const blockIndexes = new Map<number, number>()
+          const roundBlocks = new Map<number, RoundBlock>()
+          for await (const event of events) {
+            receivedContent ||= event.type === 'content_block_start'
+            if (event.type === 'content_block_start') {
+              const b = event.content_block
+              if (b.type === 'thinking') {
+                roundBlocks.set(event.index, {
+                  type: 'thinking',
+                  thinking: b.thinking,
+                  signature: b.signature,
+                })
+              } else if (b.type === 'text') {
+                roundBlocks.set(event.index, { type: 'text', text: b.text })
+              } else if (b.type === 'tool_use') {
+                roundBlocks.set(event.index, {
+                  type: 'tool_use',
+                  id: b.id,
+                  name: b.name,
+                  initialInput:
+                    typeof b.input === 'object' && b.input !== null && !Array.isArray(b.input)
+                      ? (b.input as Record<string, unknown>)
+                      : {},
+                  jsonChunks: [],
+                })
+              }
+            } else if (event.type === 'content_block_delta') {
+              const tracked = roundBlocks.get(event.index)
+              if (tracked) {
+                if (tracked.type === 'thinking' && event.delta.type === 'thinking_delta') {
+                  tracked.thinking += event.delta.thinking
+                } else if (
+                  tracked.type === 'thinking' &&
+                  event.delta.type === 'signature_delta'
+                ) {
+                  tracked.signature += event.delta.signature
+                } else if (tracked.type === 'text' && event.delta.type === 'text_delta') {
+                  tracked.text += event.delta.text
+                } else if (
+                  tracked.type === 'tool_use' &&
+                  event.delta.type === 'input_json_delta'
+                ) {
+                  tracked.jsonChunks.push(event.delta.partial_json)
+                }
+              }
+            }
+            if (
+              event.type === 'message_delta' &&
+              (event.delta.stop_reason === 'end_turn' || event.delta.stop_reason === 'max_tokens') &&
+              event.delta.title?.trim() &&
+              titleRequests.has(controller) &&
+              !controller.signal.aborted &&
+              !get().importingHistory
+            ) {
+              const title = event.delta.title.trim()
+              updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
+              titleRequests.delete(controller)
+            }
+            reply = applyEvent(reply, event, Date.now(), blockIndexes)
+            if (document.visibilityState === 'hidden') {
+              flush()
+            } else {
+              frame ||= requestAnimationFrame(flush)
+            }
+          }
+          const toolCalls = [...roundBlocks.entries()]
+            .sort(([a], [b]) => a - b)
+            .flatMap(([, block]) => (block.type === 'tool_use' ? [block] : []))
+          if (reply.stopReason !== 'tool_use' || toolCalls.length === 0 || !allowClientTools) {
+            if (reply.stopReason === 'end_turn' && allowClientTools &&
+                (upload?.needsAnswer || upload?.awaitingDrawing) && !requestsDrawingClarification(reply)) {
+              const content = [...roundBlocks.values()].filter(b => b.type !== 'tool_use')
+              if (content.length) {
+                loopMessages.push({ role: 'assistant', content })
+                loopMessages.push({ role: 'user', content: upload.needsAnswer
+                  ? '请调用 answer_uploaded_options 提交全部选项的逐图判读。'
+                  : '请先用绘图工具按读图记录画齐全部电路。接线无法确定时，用 clarify 说明存疑处。' })
+                reply = { ...reply, blocks: reply.blocks.slice(0, roundStart), stopReason: undefined }
+                continue
+              }
+            }
+            break
+          }
+          const roundAssistantContent: AssistantBlockParam[] = []
+          for (const [, block] of [...roundBlocks.entries()].sort(([a], [b]) => a - b)) {
+            if (block.type === 'thinking') {
+              if (block.thinking.trim() || block.signature) {
+                roundAssistantContent.push({
+                  type: 'thinking',
+                  thinking: block.thinking,
+                  signature: block.signature,
+                })
+              }
+            } else if (block.type === 'text') {
+              if (block.text) {
+                roundAssistantContent.push({ type: 'text', text: block.text })
+              }
+            } else {
+              let parsedInput = block.initialInput
+              if (block.jsonChunks.length > 0) {
+                try {
+                  const candidate: unknown = JSON.parse(block.jsonChunks.join(''))
+                  if (typeof candidate === 'object' && candidate !== null && !Array.isArray(candidate)) {
+                    parsedInput = candidate as Record<string, unknown>
+                  }
+                } catch {
+                  // Parse error is reported back to the model in tool_result below.
+                }
+              }
+              const callParam: ToolUseBlockParam = {
+                type: 'tool_use',
+                id: block.id,
+                name: block.name,
+                input: parsedInput,
+              }
+              roundAssistantContent.push(callParam)
+            }
+          }
+          const toolResults: ToolResultBlockParam[] = []
+          for (const call of toolCalls) {
+            let parsedInput = call.initialInput
+            let parseError: string | undefined
+            if (call.jsonChunks.length > 0) {
+              try {
+                const candidate: unknown = JSON.parse(call.jsonChunks.join(''))
+                if (typeof candidate === 'object' && candidate !== null && !Array.isArray(candidate)) {
+                  parsedInput = candidate as Record<string, unknown>
+                } else {
+                  parseError = '工具参数必须是 JSON 对象'
+                }
+              } catch (err) {
+                parseError = '工具参数 JSON 格式错误：' + (err instanceof Error ? err.message : String(err))
+              }
+            }
+            if (upload && !requestTools?.some(tool => tool.name === call.name)) {
+              parseError = '请使用本轮提供的工具，先核对读图或验图结果，再进行下一步。'
+            }
+            if (parseError) {
+              toolResults.push({
+                type: 'tool_result',
+                tool_use_id: call.id,
+                content: JSON.stringify({ error: parseError }),
+                is_error: true,
+              })
+              continue
+            }
+            const outcome = executeCircuitTool(call.name, parsedInput, workingWorkspace, toolOptions)
+            if (outcome.finalText !== undefined) {
+              optionAnswer = outcome.finalText
+              reply = { ...reply, stopReason: 'end_turn', blocks: [...reply.blocks.slice(0, roundStart), { type: 'text', text: optionAnswer }] }
+              break
+            }
+            if (!outcome.isError && !outcome.readOnly) {
+              workingWorkspace = outcome.workspace
+              usedCircuitTool = true
+              explanationOnly = Boolean(outcome.isExplanationOnly)
+            }
+            toolResults.push({
+              type: 'tool_result',
+              tool_use_id: call.id,
+              content: outcome.output,
+              ...(outcome.isError ? { is_error: true } : {}),
+            })
+          }
+          if (optionAnswer) {
+            break
+          }
+          loopMessages.push(
+            { role: 'assistant', content: roundAssistantContent },
+            { role: 'user', content: toolResults }
+          )
+          reply = { ...reply, stopReason: undefined }
+        }
+        if (drawingFor(sessionId)?.workspace !== base) {
+          throw new Error('生成期间画布已有新修改，请按当前接线重新提问。')
+        }
+        if (usedCircuitTool && realLabMeta) {
+          const targetIdx = workingWorkspace.active
+          workingWorkspace = {
+            ...workingWorkspace,
+            graphs: workingWorkspace.graphs.map((g, idx) =>
+              idx === targetIdx
+                ? {
+                    ...g,
+                    realLab: {
+                      ...g.realLab,
+                      photoFileId: realLabMeta.photoFileId,
+                      photoName: realLabMeta.photoName,
+                      symptom: realLabMeta.symptom,
+                      ...(realLabMeta.symptomNote ? { symptomNote: realLabMeta.symptomNote } : {}),
+                      stage: g.realLab?.stage ?? 'verify',
+                    },
+                  }
+                : g
+            ),
           }
         }
-        reply = settleReply(reply, 'done', Date.now())
+        reply = finishDrawing(settleReply(reply, 'done', Date.now()))
         break
       } catch (error) {
         if (controller.signal.aborted) {
@@ -1087,7 +1670,21 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         }
         if (error instanceof ApiError && error.kind === 'interrupted' && reply.stopReason) {
           // 已收到 message_delta 的结束原因，只是缺了结尾的 message_stop
-          reply = settleReply(reply, 'done', Date.now())
+          if (drawingFor(sessionId)?.workspace !== base) {
+            reply = settleReply(reply, 'error', Date.now(), {
+              kind: 'protocol',
+              message: '画布已更新，请重新提问。',
+            })
+          } else {
+            try {
+              reply = finishDrawing(settleReply(reply, 'done', Date.now()))
+            } catch (e) {
+              reply = settleReply(reply, 'error', Date.now(), {
+                kind: 'protocol',
+                message: e instanceof Error ? e.message : String(e),
+              })
+            }
+          }
         } else if (error instanceof ApiError) {
           reply = settleReply(reply, 'error', Date.now(), {
             kind: error.kind,

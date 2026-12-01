@@ -33,16 +33,34 @@ interface ChatDB extends DBSchema {
 
 let dbPromise: Promise<IDBPDatabase<ChatDB>> | null = null
 
-const storedSummary = (session: Session): StoredSessionSummary => ({
-  ...toSessionSummary(session),
-  fileIds: [
-    ...new Set(
-      session.messages.flatMap((message) =>
-        message.role === 'user' ? message.files.map((file) => file.id) : []
-      )
-    ),
-  ],
-})
+const storedSummary = (session: Session): StoredSessionSummary => {
+  const ids = new Set<string>()
+  for (const message of session.messages) {
+    if (message.role === 'user') {
+      for (const file of message.files) {
+        ids.add(file.id)
+      }
+      if (message.realLab?.photoFileId) {
+        ids.add(message.realLab.photoFileId)
+      }
+    } else if (message.workspace) {
+      for (const graph of message.workspace.graphs) {
+        if (graph.realLab?.photoFileId) {
+          ids.add(graph.realLab.photoFileId)
+        }
+      }
+    }
+  }
+  for (const graph of session.manualWorkspace?.graphs ?? []) {
+    if (graph.realLab?.photoFileId) {
+      ids.add(graph.realLab.photoFileId)
+    }
+  }
+  return {
+    ...toSessionSummary(session),
+    fileIds: [...ids],
+  }
+}
 
 const abortTransaction = (tx: { abort(): void }) => {
   try {
@@ -156,6 +174,8 @@ const putFiles = async (store: 'files' | 'filesStaging', files: StoredFile[]) =>
 }
 
 export const saveFiles = (files: StoredFile[]): Promise<void> => putFiles('files', files)
+
+export const saveStoredFile = (file: StoredFile): Promise<void> => putFiles('files', [file])
 
 export const loadFile = async (id: string): Promise<Blob | undefined> =>
   (await (await getDB()).get('files', id))?.blob

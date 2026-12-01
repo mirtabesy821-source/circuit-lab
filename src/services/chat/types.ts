@@ -40,6 +40,12 @@ export type UserMessage = MessageBranch & {
   content: string
   files: FileAttachment[]
   createdAt: number
+  realLab?: {
+    symptom: import('../../features/experiment/editorGraph.js').RealLabSymptom
+    symptomNote?: string
+    photoFileId: string
+    photoName: string
+  }
 }
 
 /** 思考块：thinking_delta 累积，签名随 signature_delta 到达；历史轮次的思考服务端会丢弃，不回传 */
@@ -74,6 +80,7 @@ export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock
 export type ReplyStatus = 'pending' | 'streaming' | 'done' | 'stopped' | 'error'
 
 export type AssistantMessage = MessageBranch & {
+  workspace?: import('../../features/experiment/editorGraph.js').Workspace
   id: string
   role: 'assistant'
   createdAt: number
@@ -108,6 +115,7 @@ export type AssistantMessage = MessageBranch & {
 export type Message = UserMessage | AssistantMessage
 
 export type Session = {
+  manualWorkspace?: import('../../features/experiment/editorGraph.js').Workspace
   id: string
   title: string
   createdAt: number
@@ -119,12 +127,91 @@ export type Session = {
 }
 
 /** 会话列表元数据；消息只在打开会话时加载。 */
-export type SessionSummary = Pick<Session, 'id' | 'title' | 'createdAt' | 'updatedAt'>
+export type SessionActivityKind = 'realLab' | 'problem' | 'diagnosis' | 'inquiry' | 'build'
+
+export type SessionSummary = Pick<Session, 'id' | 'title' | 'createdAt' | 'updatedAt'> & {
+  activityKind?: SessionActivityKind
+  topicHint?: string
+}
+
+const hintForPartKind = (kind: string): string | undefined => {
+  switch (kind) {
+    case 'voltmeter':
+      return '电压表'
+    case 'ammeter':
+      return '电流表'
+    case 'rheostat':
+      return '滑动变阻器'
+    case 'resistanceBox':
+      return '电阻箱'
+    case 'microwave':
+    case 'fridge':
+    case 'tv':
+    case 'washer':
+    case 'fan':
+      return '家庭电路 家电'
+    default:
+      return undefined
+  }
+}
+
+const inferSessionMeta = (
+  session: Session
+): Pick<SessionSummary, 'activityKind' | 'topicHint'> => {
+  const graphs = [
+    ...(session.manualWorkspace?.graphs ?? []),
+    ...session.messages.flatMap((m) => (m.role === 'assistant' ? (m.workspace?.graphs ?? []) : [])),
+  ]
+  const hasRealLab =
+    session.messages.some((m) => m.role === 'user' && Boolean(m.realLab)) ||
+    graphs.some((g) => Boolean(g.realLab))
+  const hasProblemImage = session.messages.some(
+    (m) => m.role === 'user' && m.files.some((f) => f.isImage)
+  )
+  const hasInquiry = graphs.some((g) => Boolean(g.inquiry))
+  const activityKind: SessionActivityKind | undefined = hasRealLab
+    ? 'realLab'
+    : hasProblemImage
+      ? 'problem'
+      : hasInquiry
+        ? 'inquiry'
+        : session.manualWorkspace && session.messages.length === 0
+          ? 'build'
+          : undefined
+
+  const hints = new Set<string>()
+  for (const g of graphs) {
+    if (g.title && g.title !== '自由搭建' && g.title !== '自建电路') {
+      hints.add(g.title)
+    }
+    for (const p of g.parts) {
+      const hint = hintForPartKind(p.kind)
+      if (hint) {
+        hints.add(hint)
+      }
+    }
+  }
+  const topicHint = hints.size ? [...hints].join(' ') : undefined
+  return {
+    ...(activityKind ? { activityKind } : {}),
+    ...(topicHint ? { topicHint } : {}),
+  }
+}
 
 /** 显式提取字段，避免将完整会话的消息带进列表。 */
-export const toSessionSummary = (session: SessionSummary): SessionSummary => ({
-  id: session.id,
-  title: session.title,
-  createdAt: session.createdAt,
-  updatedAt: session.updatedAt,
-})
+export const toSessionSummary = (session: SessionSummary | Session): SessionSummary => {
+  const meta =
+    'messages' in session
+      ? inferSessionMeta(session)
+      : {
+          ...(session.activityKind ? { activityKind: session.activityKind } : {}),
+          ...(session.topicHint ? { topicHint: session.topicHint } : {}),
+        }
+  return {
+    id: session.id,
+    title: session.title,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    ...meta,
+  }
+}

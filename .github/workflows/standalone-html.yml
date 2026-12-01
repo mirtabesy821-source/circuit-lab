@@ -93,3 +93,71 @@ jobs:
           assert(end > 0 && live.startsWith(built.slice(0, end)) && live.endsWith(built.slice(end)),
             'The public page does not contain the complete released HTML')
           JS
+      - name: Prepare the two deployment uploads
+        id: prepare_mirrors
+        if: ${{ !cancelled() && steps.sync.outputs.published == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/circuit-release"
+          cp -- 循图问电.html "$RUNNER_TEMP/circuit-release/index.html"
+          npm install --prefix "$RUNNER_TEMP/circuit-deploy-tools" --no-audit --no-fund \
+            @aweray/hsk-cli@0.11.1 vercel@68.0.0
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - name: Update the existing FlowerShell Drop site
+        if: ${{ !cancelled() && steps.prepare_mirrors.outputs.ready == 'true' }}
+        env:
+          HSK_FILE_HOSTING_API_KEY: ${{ secrets.HSK_FILE_HOSTING_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${HSK_FILE_HOSTING_API_KEY:?Configure HSK_FILE_HOSTING_API_KEY in Actions secrets}"
+          cd dist
+          archive="$RUNNER_TEMP/circuit-hsk.zip"
+          zip -q -r "$archive" index.html LICENSE static
+          reviewed_files=$(find index.html LICENSE static -type f \( -name 'index.html' -o -name 'LICENSE' -o -name '*.js' -o -name '*.css' \) | sort | paste -sd ,)
+          context=$(jq -cn --arg files "$reviewed_files" '{
+            task_goal: "share_file", reviewed_files: $files,
+            sensitivity_signals: "none", content_sensitivity: "non_sensitive"
+          }')
+          printf '%s\n' "$HSK_FILE_HOSTING_API_KEY" | \
+            "$RUNNER_TEMP/circuit-deploy-tools/node_modules/.bin/hsk-cli" file-hosting update "$archive" \
+              --resource-id 1795918274785437671 --yes --api-key-stdin --format json \
+              --context "$context" | \
+            jq -e '.success == true and .mode == "update" and
+              .resourceId == "1795918274785437671" and .publicUrl == "https://5km5k6.gicp.fun"' >/dev/null
+      - name: Update the existing Vercel production site
+        if: ${{ !cancelled() && steps.prepare_mirrors.outputs.ready == 'true' }}
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_DEPLOY_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${VERCEL_TOKEN:?Configure VERCEL_DEPLOY_TOKEN in Actions secrets}"
+          "$RUNNER_TEMP/circuit-deploy-tools/node_modules/.bin/vercel" deploy "$RUNNER_TEMP/circuit-release" \
+            --prod --yes --scope mirtabesy821-4235s-projects --project prj_b6YLOjmT86hCVxTcyrP0OAxEpOAx
+      - name: Verify both original public URLs
+        if: ${{ !cancelled() && steps.prepare_mirrors.outputs.ready == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          verify_file() {
+            local url="$1" expected="$2" served="$RUNNER_TEMP/circuit-response" attempt
+            for attempt in {1..6}; do
+              if curl --compressed --fail --silent --show-error --max-time 15 -o "$served" "$url" && cmp -s "$expected" "$served"; then
+                echo "Verified $url"
+                return 0
+              fi
+              [[ "$attempt" == 6 ]] || sleep 5
+            done
+            echo "::error::$url did not serve $expected"
+            return 1
+          }
+          failed=0
+          hsk_url='https://5km5k6.gicp.fun/'
+          verify_file "$hsk_url" dist/index.html || failed=1
+          for asset in dist/static/js/*.js dist/static/css/*.css; do
+            verify_file "${hsk_url}${asset#dist/}" "$asset" || failed=1
+          done
+          verify_file 'https://circuit-lab-seven.vercel.app/' "$RUNNER_TEMP/circuit-release/index.html" || failed=1
+          exit "$failed"

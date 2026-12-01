@@ -1,0 +1,667 @@
+import {
+  applyEdits,
+  emptyGraph,
+  partNames,
+  terminals,
+  type CircuitGraph,
+  type Edit,
+  type Kind,
+  type Piece,
+} from './editorGraph.js'
+import { portsFor } from './teachingParts.js'
+import { layoutTextbookCircuit } from './textbookLayout.js'
+
+const roles: Partial<Record<Kind, Record<string, string>>> = {
+  rheostat: { fixedA: 'a', fixedB: 'b', wiper: 'c' },
+  changeover: { common: 'a', throwB: 'b', throwC: 'c' },
+  transformer: { primary1: 'a', primary2: 'b', secondary1: 'c', secondary2: 'd' },
+  relay: { coil1: 'a', coil2: 'b', common: 'c', contactD: 'd', contactE: 'e' },
+}
+
+export const terminalFields = {
+  components: {
+    type: 'array',
+    description:
+      '端子组接线模式的元件。复原用户上传或手绘原图排布时优先使用：按原图从上到下设置 row（0, 1, 2...），每行从左到右列出元件，平台自动对齐外侧母线、接点与上下跨线走廊，无需手算坐标。',
+    items: {
+      type: 'object',
+      required: ['id', 'kind'],
+      properties: {
+        id: { type: 'string' },
+        kind: { type: 'string', enum: Object.keys(partNames) },
+        name: { type: 'string' },
+        params: { type: 'object' },
+        closed: { type: 'boolean' },
+        setting: { type: 'integer' },
+        flipped: { type: 'boolean', description: '可选：是否水平翻转（如电源正极朝右时传 true）' },
+        rotation: { type: 'integer', enum: [270], description: '可选：竖放元件时传 270' },
+        row: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 15,
+          description: '原图排布行序（0 最上方，依次 1, 2...；复原上传原图时务必填写以保留原排布）',
+        },
+      },
+    },
+  },
+  nets: {
+    type: 'array',
+    items: { type: 'array', minItems: 2, items: { type: 'string' } },
+    description:
+      '每组为直接由导线连接的接线柱。用 元件ID.a/b/c/d/e 或角色。变阻器 fixedA、fixedB、wiper（c、d 均接滑片）；双掷 common、throwB、throwC；变压器 primary1/2、secondary1/2；继电器 coil1/2、common、contactD/E。每个物理端子最多出现一次，悬空端省略。',
+  },
+}
+
+export function terminalNames(parts: Piece[]) {
+  const names = new Map<string, string>()
+  for (const p of parts) {
+    for (const pin of terminals(p)) {
+      names.set(pin, pin)
+    }
+    for (const [role, letter] of Object.entries(roles[p.kind] ?? {})) {
+      names.set(p.id + '.' + role, p.id + '.' + letter)
+    }
+  }
+  return names
+}
+
+type RawComponent = {
+  id: string
+  kind: Kind
+  name?: string
+  params?: Record<string, unknown>
+  closed?: boolean
+  setting?: number
+  flipped?: boolean
+  rotation?: 270
+  row?: number
+}
+
+type Placement = { row: number; col: number; rowLen: number }
+type PinInfo = { x: number; y: number; side: number; row: number; col: number; rowLen: number }
+type Anchor = { pin: string; x: number; y: number; row: number; col: number; rowLen: number; side: number; isRail?: boolean }
+type BridgeTask = { netIdx: number; row: number; a: Anchor; b: Anchor; minX: number; maxX: number }
+type RailSegment = { netIdx: number; x: number; points: { y: number; pin: string }[] }
+
+function pinOwnerId(pin: string): string {
+  const dot = pin.indexOf('.')
+  return dot >= 0 ? pin.slice(0, dot) : pin
+}
+
+function createDisjointSet(size: number) {
+  const parent = Array.from({ length: size }, (_, i) => i)
+  const find = (i: number): number => {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]]
+      i = parent[i]
+    }
+    return i
+  }
+  const union = (a: number, b: number) => {
+    const ra = find(a)
+    const rb = find(b)
+    if (ra !== rb) {
+      parent[rb] = ra
+      return true
+    }
+    return false
+  }
+  return { find, union }
+}
+
+/** Pre-scan nets for same-row bypass jumps so row spacing leaves room for upper/lower corridors. */
+function computeExplicitRowYs(
+  lines: RawComponent[][],
+  parsedNets: string[][],
+  placement: Map<string, Placement>,
+  orientations: Map<string, { rotation?: 270; flipped?: boolean }>
+): { rowYs: number[]; needsAbove: boolean[]; needsBelow: boolean[] } {
+  const needsAbove = lines.map(() => false)
+  const needsBelow = lines.map(() => false)
+  const rowJumps = lines.map(() => [] as { minCol: number; maxCol: number }[])
+
+  const pinSideOnRow = (pin: string): number => {
+    const id = pinOwnerId(pin)
+    const info = orientations.get(id)
+    const letter = pin.slice(id.length + 1)
+    const portIdx = Math.max(0, letter.charCodeAt(0) - 97)
+    const item = lines.flat().find((c) => c.id === id)
+    if (!item) {
+      return 0
+    }
+    const ports = portsFor(item.kind, info?.rotation, info?.flipped)
+    return Math.sign(ports[portIdx]?.x ?? 0)
+  }
+
+  for (const pins of parsedNets) {
+    const byRow = new Map<number, { col: number; side: number }[]>()
+    for (const pin of pins) {
+      const place = placement.get(pinOwnerId(pin))
+      if (!place) {
+        continue
+      }
+      const list = byRow.get(place.row) ?? []
+      list.push({ col: place.col, side: pinSideOnRow(pin) })
+      byRow.set(place.row, list)
+    }
+    for (const [r, entries] of byRow) {
+      if (entries.length < 2) {
+        continue
+      }
+      entries.sort((a, b) => a.col - b.col || a.side - b.side)
+      const groups: { minCol: number; maxCol: number }[] = []
+      for (let i = 0; i < entries.length; i++) {
+        const cur = entries[i]
+        const next = entries[i + 1]
+        if (next && next.col === cur.col + 1 && cur.side > 0 && next.side < 0) {
+          groups.push({ minCol: cur.col, maxCol: next.col })
+          i++
+        } else {
+          groups.push({ minCol: cur.col, maxCol: cur.col })
+        }
+      }
+      for (let i = 1; i < groups.length; i++) {
+        rowJumps[r].push({ minCol: groups[i - 1].maxCol, maxCol: groups[i].minCol })
+      }
+    }
+  }
+
+  for (let r = 0; r < lines.length; r++) {
+    const jumps = rowJumps[r]
+    if (!jumps.length) {
+      continue
+    }
+    needsAbove[r] = true
+    for (let i = 0; i < jumps.length; i++) {
+      for (let j = i + 1; j < jumps.length; j++) {
+        if (jumps[i].minCol <= jumps[j].maxCol && jumps[j].minCol <= jumps[i].maxCol) {
+          needsBelow[r] = true
+        }
+      }
+    }
+  }
+
+  const rowYs: number[] = []
+  for (let r = 0; r < lines.length; r++) {
+    if (r === 0) {
+      rowYs.push(needsAbove[0] ? 116 : 84)
+    } else {
+      const gap =
+        needsBelow[r - 1] && needsAbove[r] ? 196 : needsBelow[r - 1] || needsAbove[r] ? 156 : 116
+      rowYs.push(rowYs[r - 1] + gap)
+    }
+  }
+  return { rowYs, needsAbove, needsBelow }
+}
+
+/** Validate and resolve all net terminal names into canonical pin IDs. */
+function resolveNets(rawNets: unknown[], names: Map<string, string>): string[][] {
+  const used = new Set<string>()
+  return rawNets.map((group) => {
+    if (!Array.isArray(group) || group.length < 2 || group.length > 180) {
+      throw new Error('每组 nets 需要 2–180 个端子')
+    }
+    return group.map((value) => {
+      if (typeof value !== 'string') {
+        throw new Error('未知端子 ' + String(value))
+      }
+      const pin = names.get(value)
+      if (!pin) {
+        throw new Error('未知端子 ' + value)
+      }
+      if (used.has(pin)) {
+        throw new Error('端子重复分组 ' + value + ' (' + pin + ')')
+      }
+      used.add(pin)
+      return pin
+    })
+  })
+}
+
+export function composeTerminals(raw: Record<string, unknown>, title: string): CircuitGraph {
+  if (
+    !Array.isArray(raw.components) ||
+    !raw.components.length ||
+    raw.components.length > 80 ||
+    !Array.isArray(raw.nets) ||
+    raw.nets.length > 180
+  ) {
+    throw new Error('端子模式需要 1–80 个 components 和不超过 180 组 nets')
+  }
+  if (
+    ['branches', 'trunk', 'voltmeters', 'railMeter', 'currentLabels', 'edits'].some(
+      (key) => raw[key] !== undefined
+    )
+  ) {
+    throw new Error('components+nets 与支路、干路、电表简写或 edits 不能混用')
+  }
+  const hasExplicitRows = raw.components.some(
+    (item) => item && typeof item === 'object' && (item as RawComponent).row !== undefined
+  )
+  const rows = new Map<number, RawComponent[]>()
+  for (const entry of raw.components) {
+    if (
+      !entry ||
+      typeof entry !== 'object' ||
+      typeof (entry as RawComponent).kind !== 'string' ||
+      !Object.hasOwn(partNames, (entry as RawComponent).kind)
+    ) {
+      throw new Error('端子模式含未知元件类型')
+    }
+    const item = entry as RawComponent
+    if (item.rotation !== undefined && (item.rotation !== 270 || item.kind === 'junction')) {
+      throw new Error('元件旋转角度无效')
+    }
+    if (item.flipped !== undefined && typeof item.flipped !== 'boolean') {
+      throw new Error('元件翻转标记无效')
+    }
+    const defaultRow =
+      item.kind === 'voltmeter'
+        ? 0
+        : ['switch', 'cell', 'ac'].includes(item.kind)
+          ? 3
+          : item.kind === 'rheostat'
+            ? 2
+            : 1
+    const row = item.row === undefined ? defaultRow : item.row
+    if (!Number.isInteger(row) || row < 0 || row > 15) {
+      throw new Error('元件排版行必须为 0–15')
+    }
+    const members = rows.get(row) ?? []
+    members.push(item)
+    rows.set(row, members)
+  }
+  // Preserve input order on wide boards without placing parts beyond the editor boundary.
+  const lines = Array.from(rows)
+    .sort(([a], [b]) => a - b)
+    .flatMap(([, line]) => {
+      return Array.from({ length: Math.ceil(line.length / 12) }, (_, i) =>
+        line.slice(i * 12, (i + 1) * 12)
+      )
+    })
+
+  const placement = new Map<string, Placement>()
+  const orientations = new Map<string, { rotation?: 270; flipped?: boolean }>()
+  lines.forEach((row, r) => {
+    row.forEach((item, i) => {
+      placement.set(item.id, { row: r, col: i, rowLen: row.length })
+      orientations.set(item.id, { rotation: item.rotation, flipped: item.flipped })
+    })
+  })
+
+  // Pre-build unpositioned pieces just to validate/resolve terminal names before computing row heights.
+  const preEdits: Edit[] = lines.flat().map((item) => ({
+    op: 'add',
+    id: item.id,
+    kind: item.kind,
+    x: 0,
+    y: 0,
+    ...(item.rotation ? { rotation: 270 as const } : {}),
+    ...(item.flipped ? { flipped: true } : {}),
+  }))
+  const preGraph = applyEdits({ ...emptyGraph(), title }, preEdits)
+  const names = terminalNames(preGraph.parts)
+  const parsedNets = resolveNets(raw.nets, names)
+
+  const rowYs = hasExplicitRows
+    ? computeExplicitRowYs(lines, parsedNets, placement, orientations).rowYs
+    : lines.map((_, r) => 84 + r * 116)
+
+  const width = Math.max(460, Math.max(...lines.map((row) => row.length)) * 144 + 104)
+  const edits: Edit[] = []
+  lines.forEach((row, r) => {
+    row.forEach((item, i) => {
+      const x = Math.round(width / 2 + (i - (row.length - 1) / 2) * 144)
+      edits.push({
+        op: 'add',
+        id: item.id,
+        kind: item.kind,
+        name: item.name,
+        params: item.params as Edit extends { op: 'add'; params?: infer P } ? P : never,
+        x,
+        y: rowYs[r],
+        ...(item.rotation ? { rotation: 270 as const } : {}),
+        ...(item.flipped ? { flipped: true } : {}),
+      })
+      if (item.setting !== undefined) {
+        edits.push({ op: 'adjust', id: item.id, value: item.setting })
+      }
+      if (item.closed !== undefined) {
+        edits.push({ op: 'set', id: item.id, closed: item.closed })
+      }
+    })
+  })
+  const graph = applyEdits({ ...emptyGraph(), title }, edits)
+  const positions: Record<string, PinInfo> = Object.fromEntries(
+    graph.parts.flatMap((p) => {
+      const place = placement.get(p.id) ?? { row: 0, col: 0, rowLen: 1 }
+      return terminals(p).map((pin, i) => {
+        const offset = portsFor(p.kind, p.rotation, p.flipped)[i]
+        return [
+          pin,
+          {
+            x: p.x + offset.x,
+            y: p.y + offset.y,
+            side: Math.sign(offset.x),
+            row: place.row,
+            col: place.col,
+            rowLen: place.rowLen,
+          },
+        ] as const
+      })
+    })
+  )
+
+  const wiring: Edit[] = []
+  const partIds = new Set(graph.parts.map((p) => p.id))
+  let serial = 0
+  const nextJunctionId = () => {
+    let id: string
+    do {
+      id = 'Jnet' + ++serial
+    } while (partIds.has(id))
+    partIds.add(id)
+    return id
+  }
+  const addJunction = (x: number, y: number): string | undefined => {
+    if (partIds.size >= 80) {
+      return undefined
+    }
+    const id = nextJunctionId()
+    wiring.push({ op: 'add', kind: 'junction', id, x, y })
+    return id + '.a'
+  }
+  const connect = (from: string, to: string) => wiring.push({ op: 'connect', from, to })
+
+  if (!hasExplicitRows) {
+    for (const pins of parsedNets) {
+      const points = pins.map((pin) => positions[pin])
+      const side = points[0].side
+      // A shared outward rail gives three or more aligned terminals explicit branch dots.
+      if (
+        pins.length > 2 &&
+        side &&
+        points.every((p) => p.side === side && p.x === points[0].x) &&
+        new Set(points.map((p) => p.y)).size === pins.length &&
+        partIds.size + pins.length <= 80
+      ) {
+        let previous: string | undefined
+        for (const pin of [...pins].sort((a, b) => positions[a].y - positions[b].y)) {
+          const jPin = addJunction(positions[pin].x + side * 70, positions[pin].y)
+          if (!jPin) {
+            break
+          }
+          connect(pin, jPin)
+          if (previous) {
+            connect(previous, jPin)
+          }
+          previous = jPin
+        }
+      } else {
+        // Connect each terminal to its nearest already connected terminal without changing the net.
+        const linked = [pins[0]]
+        for (const pin of pins.slice(1)) {
+          const p = positions[pin]
+          const distance = (a: string) =>
+            Math.abs(p.x - positions[a].x) + Math.abs(p.y - positions[a].y)
+          const nearest = linked.reduce((a, b) => (distance(a) <= distance(b) ? a : b))
+          connect(nearest, pin)
+          linked.push(pin)
+        }
+      }
+    }
+    const built = { ...applyEdits(graph, wiring), changes: undefined }
+    return layoutTextbookCircuit(built)
+  }
+
+  // Explicit row mode: preserve visual rows and route outer rails + zero-crossing bypass corridors.
+  const leftEdgePins = Object.values(positions).filter((p) => p.col === 0 && p.side < 0)
+  const rightEdgePins = Object.values(positions).filter(
+    (p) => p.col === p.rowLen - 1 && p.side > 0
+  )
+  const leftRailX = leftEdgePins.length
+    ? Math.max(26, Math.round(Math.min(...leftEdgePins.map((p) => p.x)) - 46))
+    : 34
+  const rightRailX = rightEdgePins.length
+    ? Math.round(Math.max(...rightEdgePins.map((p) => p.x)) + 46)
+    : width - 34
+
+  const netStates: { anchors: Anchor[]; uf: ReturnType<typeof createDisjointSet> }[] = []
+  const bridgesByRow = new Map<number, BridgeTask[]>()
+  const railSegments: RailSegment[] = []
+
+  for (const [netIdx, pins] of parsedNets.entries()) {
+    const rawAnchors: Anchor[] = pins.map((pin) => {
+      const info = positions[pin]
+      return { pin, ...info }
+    })
+
+    // Step A: merge adjacent horizontal pairs on the same row into direct links or tap dots.
+    const merged: Anchor[] = []
+    const byRow = new Map<number, Anchor[]>()
+    for (const anchor of rawAnchors) {
+      const list = byRow.get(anchor.row) ?? []
+      list.push(anchor)
+      byRow.set(anchor.row, list)
+    }
+    for (const [r, rowAnchors] of byRow) {
+      rowAnchors.sort((a, b) => a.x - b.x || a.col - b.col)
+      for (let i = 0; i < rowAnchors.length; i++) {
+        const cur = rowAnchors[i]
+        const next = rowAnchors[i + 1]
+        if (next && next.col === cur.col + 1 && cur.side > 0 && next.side < 0) {
+          if (pins.length === 2) {
+            connect(cur.pin, next.pin)
+            merged.push(cur)
+          } else {
+            const tapPin = addJunction(Math.round((cur.x + next.x) / 2), rowYs[r])
+            if (tapPin) {
+              connect(cur.pin, tapPin)
+              connect(tapPin, next.pin)
+              merged.push({
+                pin: tapPin,
+                x: Math.round((cur.x + next.x) / 2),
+                y: rowYs[r],
+                row: r,
+                col: cur.col,
+                rowLen: cur.rowLen,
+                side: 0,
+              })
+            } else {
+              connect(cur.pin, next.pin)
+              merged.push(cur)
+            }
+          }
+          i++
+        } else {
+          merged.push(cur)
+        }
+      }
+    }
+
+    const anchors: Anchor[] = [...merged]
+    const uf = createDisjointSet(anchors.length + 16)
+
+    // Step B: tie outer-edge anchors across >=2 rows into shared vertical outer rails.
+    for (const railSide of [-1, 1] as const) {
+      const railX = railSide < 0 ? leftRailX : rightRailX
+      const edgeIndicesByRow = new Map<number, number[]>()
+      anchors.forEach((a, idx) => {
+        const atEdge = railSide < 0 ? a.col === 0 : a.col === a.rowLen - 1
+        if (atEdge && a.side === railSide) {
+          const list = edgeIndicesByRow.get(a.row) ?? []
+          list.push(idx)
+          edgeIndicesByRow.set(a.row, list)
+        }
+      })
+      if (edgeIndicesByRow.size < 2) {
+        continue
+      }
+      const railRowEntries = Array.from(edgeIndicesByRow.entries()).sort(([a], [b]) => a - b)
+      const railPoints: { y: number; pin: string }[] = []
+      let firstRailAnchorIdx: number | undefined
+      for (const [r, indices] of railRowEntries) {
+        const jPin = addJunction(railX, rowYs[r])
+        if (!jPin) {
+          continue
+        }
+        const railAnchor: Anchor = {
+          pin: jPin,
+          x: railX,
+          y: rowYs[r],
+          row: r,
+          col: railSide < 0 ? -1 : anchors[indices[0]].rowLen,
+          rowLen: anchors[indices[0]].rowLen,
+          side: 0,
+          isRail: true,
+        }
+        const railIdx = anchors.length
+        anchors.push(railAnchor)
+        if (firstRailAnchorIdx === undefined) {
+          firstRailAnchorIdx = railIdx
+        } else {
+          uf.union(firstRailAnchorIdx, railIdx)
+        }
+        for (const origIdx of indices) {
+          connect(anchors[origIdx].pin, jPin)
+          uf.union(origIdx, railIdx)
+        }
+        railPoints.push({ y: rowYs[r], pin: jPin })
+      }
+      for (let k = 1; k < railPoints.length; k++) {
+        railSegments.push({ netIdx, x: railX, points: [railPoints[k - 1], railPoints[k]] })
+      }
+    }
+
+    // Step C: collect same-row non-adjacent bridges between still-disconnected anchor components.
+    const rowAnchorIndices = new Map<number, number[]>()
+    anchors.forEach((a, idx) => {
+      const list = rowAnchorIndices.get(a.row) ?? []
+      list.push(idx)
+      rowAnchorIndices.set(a.row, list)
+    })
+    for (const [r, indices] of rowAnchorIndices) {
+      const repByComp = new Map<number, number>()
+      for (const idx of indices) {
+        const root = uf.find(idx)
+        const prev = repByComp.get(root)
+        if (prev === undefined || (anchors[idx].isRail && !anchors[prev].isRail)) {
+          repByComp.set(root, idx)
+        }
+      }
+      const unique = Array.from(repByComp.values()).sort((ia, ib) => anchors[ia].x - anchors[ib].x)
+      for (let k = 1; k < unique.length; k++) {
+        const ia = unique[k - 1]
+        const ib = unique[k]
+        const a = anchors[ia]
+        const b = anchors[ib]
+        if (Math.abs(a.x - b.x) < 1) {
+          connect(a.pin, b.pin)
+          uf.union(ia, ib)
+          continue
+        }
+        uf.union(ia, ib)
+        const list = bridgesByRow.get(r) ?? []
+        list.push({
+          netIdx,
+          row: r,
+          a,
+          b,
+          minX: Math.min(a.x, b.x),
+          maxX: Math.max(a.x, b.x),
+        })
+        bridgesByRow.set(r, list)
+      }
+    }
+
+    netStates.push({ anchors, uf })
+  }
+
+  // Allocate non-overlapping above/below bypass corridors per row, deterministic across net ordering.
+  const attachToEndpointOrRail = (netIdx: number, anchor: Anchor, cornerPin: string, cornerY: number) => {
+    if (anchor.isRail) {
+      const seg = railSegments.find(
+        (s) =>
+          s.netIdx === netIdx &&
+          s.x === anchor.x &&
+          cornerY > s.points[0].y &&
+          cornerY < s.points[s.points.length - 1].y
+      )
+      if (seg) {
+        seg.points.push({ y: cornerY, pin: cornerPin })
+        seg.points.sort((p, q) => p.y - q.y)
+        return
+      }
+    }
+    connect(anchor.pin, cornerPin)
+  }
+
+  for (const [r, tasks] of Array.from(bridgesByRow.entries()).sort(([a], [b]) => a - b)) {
+    tasks.sort((p, q) => p.minX - q.minX || p.maxX - q.maxX || p.netIdx - q.netIdx)
+    const occupied = new Map<string, { minX: number; maxX: number }[]>()
+    for (const task of tasks) {
+      let placed = false
+      for (let lane = 0; lane < 8 && !placed; lane++) {
+        for (const side of ['above', 'below'] as const) {
+          const key = `${side}:${lane}`
+          const spans = occupied.get(key) ?? []
+          if (spans.some((s) => task.minX <= s.maxX && s.minX <= task.maxX)) {
+            continue
+          }
+          const rawY =
+            side === 'above' ? rowYs[r] - 74 - lane * 24 : rowYs[r] + 74 + lane * 24
+          const corridorY = Math.max(14, rawY)
+          const jcA = addJunction(task.a.x, corridorY)
+          const jcB = addJunction(task.b.x, corridorY)
+          if (jcA && jcB) {
+            attachToEndpointOrRail(task.netIdx, task.a, jcA, corridorY)
+            attachToEndpointOrRail(task.netIdx, task.b, jcB, corridorY)
+            connect(jcA, jcB)
+          } else {
+            connect(task.a.pin, task.b.pin)
+          }
+          spans.push({ minX: task.minX, maxX: task.maxX })
+          occupied.set(key, spans)
+          placed = true
+          break
+        }
+      }
+      if (!placed) {
+        connect(task.a.pin, task.b.pin)
+      }
+    }
+  }
+
+  // Emit outer vertical rail segments (including any split corridor junctions).
+  for (const seg of railSegments) {
+    for (let i = 1; i < seg.points.length; i++) {
+      connect(seg.points[i - 1].pin, seg.points[i].pin)
+    }
+  }
+
+  // Fallback Manhattan nearest-neighbor for any remaining cross-row connections within a net.
+  for (const { anchors, uf } of netStates) {
+    while (true) {
+      let bestPair: [number, number, number] | undefined
+      for (let i = 0; i < anchors.length; i++) {
+        for (let j = i + 1; j < anchors.length; j++) {
+          if (uf.find(i) === uf.find(j)) {
+            continue
+          }
+          const dist = Math.abs(anchors[i].x - anchors[j].x) + Math.abs(anchors[i].y - anchors[j].y)
+          if (!bestPair || dist < bestPair[2]) {
+            bestPair = [i, j, dist]
+          }
+        }
+      }
+      if (!bestPair) {
+        break
+      }
+      const [ia, ib] = bestPair
+      connect(anchors[ia].pin, anchors[ib].pin)
+      uf.union(ia, ib)
+    }
+  }
+
+  return { ...applyEdits(graph, wiring), changes: undefined }
+}

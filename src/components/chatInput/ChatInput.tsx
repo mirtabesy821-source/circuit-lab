@@ -1,13 +1,13 @@
 import clsx from 'clsx'
 import { memo, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import type { ReactNode, RefObject, TextareaHTMLAttributes } from 'react'
 import {
   IconGlobeLanguageOutline14,
-  IconPaperclipOutline16,
   IconSendOutline16,
   IconStopFill16,
   IconThinkOutline14,
 } from '../base/icons.js'
-import { setSearch, setThinking, useSettings } from '../../services/settings.js'
+import { setChatModel, setSearch, setThinking, useSettings } from '../../services/settings.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
 import {
@@ -20,7 +20,6 @@ import {
   setDraftText,
   useDrafts,
 } from '../../services/chat/drafts.js'
-import { stopReadAloud } from '../../services/speech/readAloud.js'
 import { IconButton } from '../base/IconButton.js'
 import { Tooltip } from '../base/Tooltip.js'
 import { ensureApiKey } from '../settings/settingsDialogState.js'
@@ -50,6 +49,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     (state) => sessionId !== null && Object.hasOwn(state.streaming, sessionId)
   )
   const thinking = useSettings((state) => state.thinking)
+  const model = useSettings((state) => state.model)
   const importingHistory = useChatStore((state) => state.importingHistory)
   const isMobile = useIsMobile()
   const search = useSettings((state) => state.search)
@@ -144,7 +144,6 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     if (!ensureApiKey() || !sendMessage(sessionId)) {
       return
     }
-    stopReadAloud()
     if (isMobile) {
       textareaRef.current?.blur()
     } else {
@@ -162,44 +161,40 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
       }}
     >
       <DraftAttachments items={attachments} onRetry={retryFile} onRemove={removeFile} />
-      <div className={styles.textareaWrapper}>
-        <textarea
-          ref={textareaRef}
-          className={clsx(styles.textarea, recording && isMobile && styles.textareaHidden)}
-          placeholder={t('chatInputPlaceholderChat')}
-          rows={2}
-          // 移动端不自动聚焦，避免一打开就弹出键盘
-          autoFocus={!isMobile}
-          disabled={importingHistory}
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          onMouseDown={(event) => {
-            // 首次点击时手动聚焦，避免 Safari 把整个页面滚到输入框位置。
-            if (isMobile && event.button === 0 && document.activeElement !== event.currentTarget) {
-              event.preventDefault()
-              event.currentTarget.focus({ preventScroll: true })
-            }
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault()
-              send()
-            }
-          }}
-          onPaste={(event) => {
-            const files = Array.from(event.clipboardData.files)
-            if (files.length > 0) {
-              event.preventDefault()
-              acceptFiles(files)
-            }
-          }}
-        />
+      <ChatTextarea
+        textareaRef={textareaRef}
+        isMobile={isMobile}
+        className={recording && isMobile ? styles.textareaHidden : undefined}
+        placeholder={t('chatInputPlaceholderChat')}
+        // 移动端不自动聚焦，避免一打开就弹出键盘
+        autoFocus={!isMobile}
+        disabled={importingHistory}
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        onSend={send}
+        onPaste={(event) => {
+          const files = Array.from(event.clipboardData.files)
+          if (files.length > 0) {
+            event.preventDefault()
+            acceptFiles(files)
+          }
+        }}
+      >
         {recording && isMobile ? <Spectrum getAnalyser={voice.getAnalyser} /> : null}
-        <div className={styles.mirror} aria-hidden>
-          {`${text}\n`}
-        </div>
-      </div>
+      </ChatTextarea>
       <div className={styles.functionRow}>
+        <IconButton
+          size="m"
+          tone="primary"
+          icon={
+            <span className={styles.uploadPlus} aria-hidden="true">
+              +
+            </span>
+          }
+          tooltip={t('uploadPicture')}
+          disabled={importingHistory}
+          onClick={() => ensureApiKey() && fileInputRef.current?.click()}
+        />
         {/* 深度思考 / 智能搜索开关，tooltip 在按钮上方 */}
         <div ref={togglesRef} className={styles.toggles}>
           <Tooltip content={t('deactivatedThinkTooltip')}>
@@ -228,6 +223,19 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
           </Tooltip>
         </div>
         <div className={styles.right}>
+          <select
+            className={styles.modelPicker}
+            aria-label={t('chooseModel')}
+            value={model}
+            onChange={(event) =>
+              setChatModel(
+                event.target.value === 'deepseek-v4-pro' ? 'deepseek-v4-pro' : 'deepseek-flash'
+              )
+            }
+          >
+            <option value="deepseek-flash">DeepSeek Flash</option>
+            <option value="deepseek-v4-pro">DeepSeek V4 Pro</option>
+          </select>
           <VoiceButton
             status={voice.status}
             disabled={!voice.available}
@@ -240,14 +248,6 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
                 void voice.toggle()
               }
             }}
-          />
-          <IconButton
-            size="m"
-            tone="primary"
-            icon={<IconPaperclipOutline16 />}
-            tooltip={t('uploadFile')}
-            disabled={importingHistory}
-            onClick={() => ensureApiKey() && fileInputRef.current?.click()}
           />
           <input
             ref={fileInputRef}
@@ -265,10 +265,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
               type="button"
               className={styles.sendButton}
               aria-label={t('chatInputStopButtonTooltip')}
-              onClick={() => {
-                stopReadAloud()
-                stopReply(sessionId)
-              }}
+              onClick={() => stopReply(sessionId)}
             >
               <IconStopFill16 />
             </button>
@@ -289,3 +286,46 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     </div>
   )
 }
+
+const ChatTextarea = ({
+  textareaRef,
+  isMobile,
+  value,
+  onSend,
+  children,
+  className,
+  ...props
+}: TextareaHTMLAttributes<HTMLTextAreaElement> & {
+  textareaRef: RefObject<HTMLTextAreaElement>
+  isMobile: boolean
+  value: string
+  onSend: () => void
+  children?: ReactNode
+}) => (
+  <div className={styles.textareaWrapper}>
+    <textarea
+      {...props}
+      ref={textareaRef}
+      className={clsx(styles.textarea, className)}
+      rows={2}
+      value={value}
+      onMouseDown={(event) => {
+        // 首次点击时手动聚焦，避免 Safari 把整个页面滚到输入框位置。
+        if (isMobile && event.button === 0 && document.activeElement !== event.currentTarget) {
+          event.preventDefault()
+          event.currentTarget.focus({ preventScroll: true })
+        }
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+          event.preventDefault()
+          onSend()
+        }
+      }}
+    />
+    {children}
+    <div className={styles.mirror} aria-hidden>
+      {`${value}\n`}
+    </div>
+  </div>
+)

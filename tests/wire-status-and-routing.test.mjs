@@ -1,0 +1,228 @@
+import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
+import { test } from 'node:test'
+
+const resolver = registerHooks({
+  resolve(id, ctx, next) {
+    if (
+      ctx.parentURL?.includes('/features/experiment/') &&
+      id.startsWith('./') &&
+      id.endsWith('.js')
+    ) {
+      return next(id.slice(0, -3) + '.ts', ctx)
+    }
+    return next(id, ctx)
+  },
+})
+const { applyEdits, emptyGraph, newPiece, pairKey, templateWorkspace } =
+  await import('../src/features/experiment/editorGraph.ts')
+const { inspectCircuit } = await import('../src/features/experiment/inspectCircuit.ts')
+const { routeCircuit } = await import('../src/features/experiment/wireRoute.ts')
+const { describeWireStatus } = await import('../src/features/experiment/wireStatus.ts')
+resolver.deregister()
+
+test('drag preview bends a wire around a component moved into its path', () => {
+  const ends = [newPiece('junction', 'J1', { x: 40, y: 100 }), newPiece('junction', 'J2', { x: 360, y: 100 })]
+  const wire = [['J1.a', 'J2.a']]
+  const preview = (y) => routeCircuit([...ends, newPiece('lamp', 'L', { x: 200, y })], wire, 300, 460, { fast: true }).routes[0]
+  assert.equal(preview(210).points.length, 2)
+  const detour = preview(100)
+  assert.deepEqual(detour.points[0], { x: 40, y: 100 })
+  assert.deepEqual(detour.points.at(-1), { x: 360, y: 100 })
+  assert.ok(detour.points.some((p) => p.y < 70 || p.y > 124))
+})
+
+test('moving a part carries the adjoining elbow along its rail without moving the branch tap', () => {
+  const parts = [
+    newPiece('switch', 'S', { x: 180, y: 90 }),
+    newPiece('junction', 'J1', { x: 40, y: 90 }),
+    newPiece('junction', 'J2', { x: 40, y: 220 }),
+  ]
+  const graph = { ...emptyGraph(), parts, wires: [['S.a', 'J1.a'], ['J1.a', 'J2.a']] }
+  const moved = applyEdits(graph, [{ op: 'move', id: 'S', x: 200, y: 145 }])
+  assert.equal(moved.parts[1].y, 145)
+  assert.equal(moved.parts[1].x, 40)
+  assert.deepEqual(moved.parts[2], parts[2])
+  assert.deepEqual(moved.wires, graph.wires)
+  const atTap = applyEdits(graph, [{ op: 'move', id: 'S', x: 200, y: 220 }])
+  assert.ok(Math.abs(atTap.parts[1].y - atTap.parts[2].y) >= 10)
+  const away = applyEdits(atTap, [{ op: 'move', id: 'S', x: 200, y: 145 }])
+  assert.deepEqual(away.parts, moved.parts)
+})
+
+test('an unrelated move preserves settled wire detours in the preview', () => {
+  const parts = [[40, 150], [400, 150], [220, 48], [220, 275]].map(([x, y], i) =>
+    newPiece('junction', 'J' + i, { x, y }))
+  const wires = [['J0.a', 'J1.a'], ['J2.a', 'J3.a']]
+  const lamp = newPiece('lamp', 'L', { x: 85, y: 255 })
+  const settled = routeCircuit([...parts, lamp], wires, 340, 460)
+  const preview = routeCircuit([...parts, { ...lamp, x: 95 }], wires, 340, 460, {
+    fast: true, settled: settled.routes,
+  })
+  assert.deepEqual(preview.routes.map((r) => r.visible), settled.routes.map((r) => r.visible))
+})
+
+test('photo-2 rheostat tap to L2.a routes cleanly in <= 3 orthogonal segments with zero crossings', () => {
+  const parts = [
+    newPiece('junction', 'Jleft0', { x: 30, y: 85 }),
+    newPiece('switch', 'S', { x: 135, y: 85 }),
+    newPiece('cell', 'E', { x: 325, y: 85 }),
+    newPiece('junction', 'Jright0', { x: 430, y: 85 }),
+    newPiece('junction', 'Jleft1', { x: 30, y: 183 }),
+    newPiece('lamp', 'L1', { x: 135, y: 183 }),
+    newPiece('lamp', 'L2', { x: 325, y: 183 }),
+    newPiece('junction', 'Jright1', { x: 430, y: 183 }),
+    newPiece('rheostat', 'Rp1', { x: 135, y: 315 }),
+  ]
+  const wires = [
+    ['Jleft0.a', 'S.a'],
+    ['S.b', 'E.a'],
+    ['E.b', 'Jright0.a'],
+    ['Jleft0.a', 'Jleft1.a'],
+    ['Jright0.a', 'Jright1.a'],
+    ['Jleft1.a', 'L1.a'],
+    ['L1.b', 'L2.a'],
+    ['L2.b', 'Jright1.a'],
+    ['Jleft1.a', 'Rp1.a'],
+    ['Rp1.d', 'L2.a'],
+  ]
+  const routed = routeCircuit(parts, wires, 380)
+  assert.equal(routed.crowded, false)
+  for (const r of routed.routes) {
+    assert.equal(r.full, r.visible, 'should have zero wire crossings')
+  }
+  const tapRoute = routed.routes.at(-1)
+  assert.ok(
+    tapRoute.points.length <= 4,
+    `expected at most 3 segments (4 points), got ${tapRoute.points.length}: ${JSON.stringify(tapRoute.points)}`
+  )
+})
+
+test('rip-up and reroute eliminates avoidable crossings on multi-loop planar wiring', () => {
+  const graph = applyEdits(emptyGraph(), [
+    { op: 'add', id: 'E', kind: 'cell', x: 230, y: 310 },
+    { op: 'add', id: 'S', kind: 'switch', x: 95, y: 310 },
+    { op: 'add', id: 'L1', kind: 'lamp', x: 130, y: 95 },
+    { op: 'add', id: 'L2', kind: 'lamp', x: 330, y: 95 },
+    { op: 'add', id: 'R1', kind: 'resistor', x: 130, y: 195 },
+    { op: 'add', id: 'V', kind: 'voltmeter', x: 330, y: 195 },
+    // Crossed order between lower row and upper parts; router should detour without crossing.
+    { op: 'connect', from: 'E.a', to: 'L2.b' },
+    { op: 'connect', from: 'E.b', to: 'S.a' },
+    { op: 'connect', from: 'S.b', to: 'L1.a' },
+    { op: 'connect', from: 'L1.b', to: 'L2.a' },
+    { op: 'connect', from: 'R1.a', to: 'L1.a' },
+    { op: 'connect', from: 'R1.b', to: 'L2.b' },
+    { op: 'connect', from: 'V.a', to: 'R1.a' },
+    { op: 'connect', from: 'V.b', to: 'R1.b' },
+  ])
+  const routed = routeCircuit(graph.parts, graph.wires, 380)
+  assert.equal(routed.crowded, false)
+  for (const r of routed.routes) {
+    assert.equal(r.full, r.visible, 'avoidable crossings should be rerouted cleanly')
+  }
+})
+
+test('describeWireStatus distinguishes live, blocked, idle, short, bypass and changed states', () => {
+  const base = applyEdits(emptyGraph(), [
+    { op: 'add', id: 'E', kind: 'cell', x: 230, y: 260 },
+    { op: 'add', id: 'S', kind: 'switch', x: 120, y: 260 },
+    { op: 'add', id: 'L1', kind: 'lamp', x: 135, y: 90 },
+    { op: 'add', id: 'L2', kind: 'lamp', x: 325, y: 90 },
+    { op: 'connect', from: 'E.a', to: 'S.b' },
+    { op: 'connect', from: 'S.a', to: 'L1.a' },
+    { op: 'connect', from: 'L1.b', to: 'L2.a' },
+    { op: 'connect', from: 'L2.b', to: 'E.b' },
+  ])
+
+  // Open switch: all wires are idle (gray).
+  const openInspect = inspectCircuit(base)
+  const idleStatus = describeWireStatus(['S.a', 'L1.a'], base, openInspect)
+  assert.equal(idleStatus.category, 'idle')
+  assert.equal(idleStatus.colorName, '深灰色')
+
+  // Closed switch + removed L1: S.a -> L1.a is blocked (orange dashed).
+  const closed = applyEdits(base, [{ op: 'set', id: 'S', closed: true }])
+  const broken = applyEdits(closed, [{ op: 'set', id: 'L1', closed: false }])
+  const brokenInspect = inspectCircuit(broken)
+  const blockedStatus = describeWireStatus(['S.a', 'L1.a'], broken, brokenInspect)
+  assert.equal(blockedStatus.category, 'blocked')
+  assert.equal(blockedStatus.colorName, '橙色虚线')
+  assert.match(blockedStatus.summary, /L1/)
+
+  // Closed switch: normal green current with numeric current & direction.
+  const closedInspect = inspectCircuit(closed)
+  const liveStatus = describeWireStatus(['S.a', 'L1.a'], closed, closedInspect)
+  assert.equal(liveStatus.category, 'live')
+  assert.equal(liveStatus.colorName, '绿色')
+  assert.match(liveStatus.currentText, /0\.15\s*A/)
+  assert.ok(liveStatus.directionText?.includes('→'))
+
+  // Bypass L1: bypass wire marked red ('局部短接') and flagged as changed ('本次修改').
+  const bypassed = applyEdits(closed, [{ op: 'connect', from: 'L1.a', to: 'L1.b' }])
+  const bypassInspect = inspectCircuit(bypassed)
+  const bypassStatus = describeWireStatus(['L1.a', 'L1.b'], bypassed, bypassInspect)
+  assert.equal(bypassStatus.category, 'bypass')
+  assert.equal(bypassStatus.colorName, '红色')
+  assert.equal(bypassStatus.changed, true)
+  assert.ok(bypassed.changes?.wires.includes(pairKey('L1.a', 'L1.b')))
+
+  // Direct supply short: red ('电源短路').
+  const shorted = applyEdits(closed, [{ op: 'connect', from: 'E.a', to: 'E.b' }])
+  const shortInspect = inspectCircuit(shorted)
+  const shortStatus = describeWireStatus(['E.a', 'E.b'], shorted, shortInspect)
+  assert.equal(shortStatus.category, 'short')
+  assert.equal(shortStatus.colorName, '红色')
+})
+
+test('describeWireStatus maps junction rail wires to schematic terminal labels without exposing Jright/Jleft IDs', () => {
+  const parallel = applyEdits(
+    templateWorkspace({
+      action: 'open_experiment',
+      circuit: 'two_lamps_parallel',
+      switchPosition: 'main',
+    }).graphs[0],
+    [{ op: 'set', id: 'S', closed: true }]
+  )
+  const insp = inspectCircuit(parallel)
+  const railStatus = describeWireStatus(['Jright0.a', 'Jright1.a'], parallel, insp)
+  assert.doesNotMatch(railStatus.endpointsText, /Jright|接线点/)
+  assert.match(railStatus.endpointsText, /E−/)
+  assert.match(railStatus.endpointsText, /L1右/)
+  if (railStatus.directionText) {
+    assert.doesNotMatch(railStatus.directionText, /Jright|接线点/)
+  }
+})
+
+test('disconnect and remove auto-prune orphaned junctions while newly added standalone junctions stay', () => {
+  const parallel = templateWorkspace({
+    action: 'open_experiment',
+    circuit: 'two_lamps_parallel',
+    switchPosition: 'main',
+  }).graphs[0]
+
+  // Remove all wires connected to Jright2 (last row) -> Jright2 must auto-disappear.
+  const wiresAtJright2 = parallel.wires.filter((w) => w.includes('Jright2.a'))
+  assert.ok(wiresAtJright2.length > 0)
+  const afterDisconnect = applyEdits(
+    parallel,
+    wiresAtJright2.map(([from, to]) => ({ op: 'disconnect', from, to }))
+  )
+  assert.equal(afterDisconnect.parts.some((p) => p.id === 'Jright2'), false)
+  assert.equal(afterDisconnect.changes?.removedParts.includes('Jright2'), false)
+
+  // Removing a load attached to a 2-wire junction then disconnecting the remaining wire removes the junction too.
+  const afterRemoveL2 = applyEdits(parallel, [{ op: 'remove', id: 'L2' }])
+  const remainingAtJleft2 = afterRemoveL2.wires.filter((w) => w.includes('Jleft2.a'))
+  const afterClearJleft2 = applyEdits(
+    afterRemoveL2,
+    remainingAtJleft2.map(([from, to]) => ({ op: 'disconnect', from, to }))
+  )
+  assert.equal(afterClearJleft2.parts.some((p) => p.id === 'Jleft2'), false)
+
+  // Manually adding a standalone junction keeps it on the canvas until wired.
+  const withNewJunction = applyEdits(afterDisconnect, [
+    { op: 'add', kind: 'junction', id: 'J99', x: 200, y: 150 },
+  ])
+  assert.equal(withNewJunction.parts.some((p) => p.id === 'J99'), true)
+})
