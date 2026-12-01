@@ -143,7 +143,23 @@ export class UploadedCircuits {
 
   tools(available: ClientToolDefinition[]) {
     if (this.awaitingRead) {
-      return [readSource]
+      const { title, components, nets, cases } = available.find(t => t.name === 'compose_circuit')!.input_schema.properties
+      const { edits } = available.find(t => t.name === 'edit_circuit')!.input_schema.properties
+      return [{
+        ...readSource,
+        input_schema: {
+          ...readSource.input_schema,
+          properties: {
+            ...readSource.input_schema.properties,
+            drawing: {
+              type: 'object',
+              required: ['title'],
+              properties: { title, components, nets, edits, cases },
+              description: '单幅图接线清楚时，本次同时提交候选图供程序与 diagrams 核对。普通布局用 components 和 nets；需要保留跨线走向时用 edits 指定原图坐标、接点和拐角。多幅图只登记 diagrams。',
+            },
+          },
+        },
+      }]
     }
     const allowed = available.filter((tool) => this.allows(tool.name))
     return this.needsAnswer ? [...allowed, answerOptions] : allowed

@@ -485,9 +485,10 @@ test('edit_circuit with rearrange: false preserves uploaded inline bridge parall
     },
   ]
 
+  const drawing = { title: '三灯一字跨线并联', edits, cases }
   const preserved = executeCircuitTool(
     'edit_circuit',
-    { title: '三灯一字跨线并联', rearrange: false, edits, cases },
+    { ...drawing, rearrange: false },
     emptyWorkspace()
   )
   assert.equal(preserved.isError, false, preserved.output)
@@ -505,6 +506,21 @@ test('edit_circuit with rearrange: false preserves uploaded inline bridge parall
   assert.equal(report.layoutQuality.crowded, false)
   assert.equal(report.layoutQuality.crossingGaps, 0)
   assert.equal(report.verification.status, 'pass')
+
+  const diagram = {
+    label: '原图', rows: [['S', 'E'], ['L1', 'L2', 'L3']], openSwitches: ['S'],
+    nets: [['S.b', 'E.a'], ['S.a', 'L1.a', 'L2.b', 'L3.a'], ['E.b', 'L1.b', 'L2.a', 'L3.b']],
+  }
+  const readWithDrawing = drawing => executeCircuitTool('read_uploaded_circuits',
+    { choice: false, diagrams: [diagram], drawing }, emptyWorkspace(), { upload: new UploadedCircuits(false) })
+  const embedded = readWithDrawing(drawing)
+  assert.equal(embedded.isError, false, embedded.output)
+  assert.deepEqual(embedded.workspace.graphs[0].parts, graph.parts)
+  assert.deepEqual(embedded.workspace.graphs[0].wires, graph.wires)
+  assert.deepEqual(JSON.parse(embedded.output).verification, report.verification)
+  const untitled = readWithDrawing({ edits, cases })
+  assert.equal(untitled.isError, true)
+  assert.match(JSON.parse(untitled.output).error, /title/)
 
   const rearranged = executeCircuitTool(
     'edit_circuit',

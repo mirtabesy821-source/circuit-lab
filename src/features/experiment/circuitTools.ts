@@ -1217,7 +1217,24 @@ export function executeCircuitTool(
       throw new Error('请按本轮可用工具先读原图，再按原编号画齐所有电路并逐图判读。')
     }
     if (upload && name === 'read_uploaded_circuits') {
-      return { workspace, output: JSON.stringify(upload.read(input)), isError: false, readOnly: true }
+      const observation = upload.read(input)
+      if (input.drawing === undefined) {
+        return { workspace, output: JSON.stringify(observation), isError: false, readOnly: true }
+      }
+      const drawing = input.drawing
+      if (observation.diagrams.length !== 1 || !isRecord(drawing)) {
+        throw new Error('原图已登记。单幅图可随读图提交 drawing，多幅图请用 compose_circuits 一次画齐。')
+      }
+      if (drawing.edits !== undefined) {
+        if (drawing.title === undefined) {
+          throw new Error('单幅原图的 drawing 需要电路标题 title。')
+        }
+        if (drawing.components !== undefined || drawing.nets !== undefined || drawing.rearrange === true) {
+          throw new Error('用 edits 还原原图时请保留坐标，并只提交一套绘图数据。')
+        }
+        return executeCircuitTool('edit_circuit', { ...drawing, rearrange: false }, workspace, options)
+      }
+      return executeCircuitTool('compose_circuit', drawing, workspace, options)
     }
     if (upload && name === 'answer_uploaded_options') {
       return { workspace, output: '已完成逐项判读。', finalText: upload.answer(input), isError: false, readOnly: true }

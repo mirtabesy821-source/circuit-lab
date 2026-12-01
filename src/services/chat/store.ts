@@ -220,12 +220,17 @@ const updateSession = (id: string, update: (session: Session) => Session) =>
     }
   })
 
-const updateReply = (sessionId: string, reply: AssistantMessage) =>
+const updateReply = (sessionId: string, reply: AssistantMessage, keepCanvasEdits = false) =>
   updateSession(sessionId, (session) => ({
     ...session,
     messages: session.messages.map((message) =>
       message.id === reply.id
-        ? { ...reply, parentId: message.parentId, selectedChildId: message.selectedChildId }
+        ? {
+            ...reply,
+            ...(keepCanvasEdits && message.role === 'assistant' ? { workspace: message.workspace } : {}),
+            parentId: message.parentId,
+            selectedChildId: message.selectedChildId,
+          }
         : message
     ),
   }))
@@ -1318,11 +1323,12 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   }
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
   let reply = initial
+  let publishedWorkspace: Workspace | undefined
   let frame = 0
   const flush = () => {
     cancelAnimationFrame(frame)
     frame = 0
-    updateReply(sessionId, reply)
+    updateReply(sessionId, reply, Boolean(publishedWorkspace))
   }
   streamFlushes.set(sessionId, flush)
 
@@ -1376,7 +1382,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               (prepared.question.files.length > 0
                 ? realLabMeta
                   ? '\n\n本轮附件为学生真实实验桌的实拍照片，请忠实按照片中的实际接线（含错接、反接或短路）调用 compose_circuit 或 edit_circuit 还原数字孪生电路，并调用 register_real_lab_twin 登记识别摘要与存疑接线点，最后结合桌面实测现象给出排查建议。'
-                  : '\n\n请先调用 read_uploaded_circuits 登记题图，收到工具结果后再按原图排布、实际端子和开关初态绘图。多幅电路依次登记并全部绘制；将读数或电流分析所需的操作写入 cases。缺少决定接法的条件时，请说明具体疑点。'
+                  : '\n\n请调用 read_uploaded_circuits 登记原图。清楚的单幅图在同一次调用中填写 drawing，按原图排布、实际端子和开关初态绘图；多幅图先全部登记，再按序画齐。读数或电流分析所需的操作写入 cases。缺少决定接法的条件时，请说明具体疑点。'
                 : '') +
               '\n\n画布协议 editable-v1。' +
               (upload ? '' : graph.parts.length === 0
@@ -1393,7 +1399,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         const uploadedLayoutAddendum = upload
           ? [
               '本轮先看完整题面再解题。调用 read_uploaded_circuits 登记每幅原图（含所有错误选项）和各排元件；只含表盘或文字的选项不单独建电路。若图不清晰，用 clarify 指出需要确认的接点。纯文字设计题可登记题意需要的布局。',
-              '按登记顺序和原图实际端子逐图绘制，保留错接、断点、表极性、开关初态和跨线。走线形状有辨识意义时可用 edits 明确转角与接点。工具验图后再作答。等效画法留在「换种画法」。',
+              '清楚的单幅图直接在读图工具的 drawing 中绘制，收到验图结果后即可作答。按登记顺序和实际端子保留错接、断点、元件朝向及开关初态。走线形状有辨识意义时用 edits 明确上下跨线、转角与接点。等效画法留在「换种画法」。',
               inquiryMode ? '按探究模式提出预测问题。' : '图形选择题验图后必须调用 answer_uploaded_options，逐个说明应选或不选的具体依据。这个工具直接显示最终回答。不要在正文重复或附加绘图代码。',
             ].join('\n')
           : ''
@@ -1610,6 +1616,21 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               workingWorkspace = outcome.workspace
               usedCircuitTool = true
               explanationOnly = Boolean(outcome.isExplanationOnly)
+              if (upload && !upload.awaitingRead && !upload.awaitingDrawing) {
+                const current = drawingFor(sessionId)?.workspace
+                if (current !== (publishedWorkspace ?? base)) {
+                  const sameGraphs = current && publishedWorkspace &&
+                    current.graphs.length === publishedWorkspace.graphs.length &&
+                    publishedWorkspace.graphs.every((graph, index) => graph === current.graphs[index])
+                  if (!sameGraphs) {
+                    throw new Error('生成期间画布已有新修改，请按当前接线重新提问。')
+                  }
+                  workingWorkspace = { ...workingWorkspace, active: current.active, version: current.version + 1 }
+                }
+                publishedWorkspace = workingWorkspace
+                updateReply(sessionId, { ...reply, workspace: publishedWorkspace })
+                persist(sessionId)
+              }
             }
             toolResults.push({
               type: 'tool_result',
@@ -1638,7 +1659,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           )
           reply = { ...reply, stopReason: undefined }
         }
-        if (drawingFor(sessionId)?.workspace !== base) {
+        if (!publishedWorkspace && drawingFor(sessionId)?.workspace !== base) {
           throw new Error('生成期间画布已有新修改，请按当前接线重新提问。')
         }
         if (usedCircuitTool && realLabMeta) {
@@ -1693,7 +1714,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         }
         if (error instanceof ApiError && error.kind === 'interrupted' && reply.stopReason && reply.stopReason !== 'tool_use') {
           // 已收到 message_delta 的结束原因，只是缺了结尾的 message_stop
-          if (drawingFor(sessionId)?.workspace !== base) {
+          if (!publishedWorkspace && drawingFor(sessionId)?.workspace !== base) {
             reply = settleReply(reply, 'error', Date.now(), {
               kind: 'protocol',
               message: '画布已更新，请重新提问。',
@@ -1727,8 +1748,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   } finally {
     titleRequests.delete(controller)
     streamFlushes.delete(sessionId)
-    cancelAnimationFrame(frame)
-    updateReply(sessionId, reply)
+    flush()
     set((state) => ({
       streaming: Object.fromEntries(
         Object.entries(state.streaming).filter(([id]) => id !== sessionId)

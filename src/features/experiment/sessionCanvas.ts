@@ -306,12 +306,16 @@ export const getSessionCanvas = (session: Session, t: typeof translate): CanvasS
         state.notice = describeReply(reply) ?? {
           text:
             reply.stopReason === 'max_tokens'
-              ? '模型回复达到输出上限，绘图指令未能确认完整。请重新生成。'
+              ? (uploaded && reply.workspace ? '解析达到输出上限，已保留电路图。' : '模型回复达到输出上限，绘图指令未能确认完整。请重新生成。')
               : t(reply.status === 'stopped' ? 'drawingStopped' : 'drawingFailed'),
         }
         if (reply.stopReason !== 'refusal') {
           state.retryId = reply.id
         }
+      }
+      if (uploaded && reply.workspace && reply.stopReason !== 'refusal') {
+        state.drawing = { replyId: reply.id, workspace: reply.workspace }
+        break
       }
       continue
     }
