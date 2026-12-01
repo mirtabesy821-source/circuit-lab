@@ -1,4 +1,4 @@
-name: Refresh standalone HTML
+name: Refresh standalone HTML and publish to FlowerShell
 
 on:
   push:
@@ -7,7 +7,6 @@ on:
 
 permissions:
   contents: write
-  id-token: write
 
 concurrency:
   group: standalone-html
@@ -65,47 +64,12 @@ jobs:
             fi
           done
           exit 1
-      - name: Publish and verify the anonymous website
+      - name: Install the FlowerShell CLI
         if: steps.sync.outputs.published == 'true'
-        shell: bash
         run: |
-          set -euo pipefail
-          site='https://circuit-lab.mirtabesy821.chatgpt.site'
-          endpoint="$site/_release/html"
-          file=循图问电.html
-          sha=$(sha256sum "$file" | cut -d ' ' -f 1)
-          token=$(curl --fail --silent --show-error --get --data-urlencode "audience=$endpoint" \
-            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er '.value')
-          echo "::add-mask::$token"
-          result=$(curl --fail --silent --show-error --retry 3 -X PUT \
-            -H "X-Circuit-Publish-Token: $token" -H "X-Content-Sha256: $sha" \
-            -H 'Content-Type: text/html; charset=utf-8' --data-binary "@$file" "$endpoint")
-          test "$result" = "$sha"
-          page="$RUNNER_TEMP/circuit-live.html"
-          served=$(curl --fail --silent --show-error --retry 3 -o "$page" -w '%header{x-release-sha256}' "$site/")
-          test "$served" = "$sha"
-          node --input-type=module - "$file" "$page" <<'JS'
-          import assert from 'node:assert/strict'
-          import { readFileSync } from 'node:fs'
-          const [built, live] = process.argv.slice(2).map(path => readFileSync(path, 'utf8'))
-          // Sites appends a platform script just before the closing body tag.
-          const end = built.lastIndexOf('</body>')
-          assert(end > 0 && live.startsWith(built.slice(0, end)) && live.endsWith(built.slice(end)),
-            'The public page does not contain the complete released HTML')
-          JS
-      - name: Prepare the two deployment uploads
-        id: prepare_mirrors
-        if: ${{ !cancelled() && steps.sync.outputs.published == 'true' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/circuit-release"
-          cp -- 循图问电.html "$RUNNER_TEMP/circuit-release/index.html"
-          npm install --prefix "$RUNNER_TEMP/circuit-deploy-tools" --no-audit --no-fund \
-            @aweray/hsk-cli@0.11.1 vercel@68.0.0
-          echo 'ready=true' >> "$GITHUB_OUTPUT"
+          npm install --prefix "$RUNNER_TEMP/circuit-deploy-tools" --no-audit --no-fund @aweray/hsk-cli@0.11.1
       - name: Update the existing FlowerShell Drop site
-        if: ${{ !cancelled() && steps.prepare_mirrors.outputs.ready == 'true' }}
+        if: steps.sync.outputs.published == 'true'
         env:
           HSK_FILE_HOSTING_API_KEY: ${{ secrets.HSK_FILE_HOSTING_API_KEY }}
         shell: bash
@@ -126,18 +90,8 @@ jobs:
               --context "$context" | \
             jq -e '.success == true and .mode == "update" and
               .resourceId == "1795918274785437671" and .publicUrl == "https://5km5k6.gicp.fun"' >/dev/null
-      - name: Update the existing Vercel production site
-        if: ${{ !cancelled() && steps.prepare_mirrors.outputs.ready == 'true' }}
-        env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_DEPLOY_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          : "${VERCEL_TOKEN:?Configure VERCEL_DEPLOY_TOKEN in Actions secrets}"
-          "$RUNNER_TEMP/circuit-deploy-tools/node_modules/.bin/vercel" deploy "$RUNNER_TEMP/circuit-release" \
-            --prod --yes --scope mirtabesy821-4235s-projects --project prj_b6YLOjmT86hCVxTcyrP0OAxEpOAx
-      - name: Verify both original public URLs
-        if: ${{ !cancelled() && steps.prepare_mirrors.outputs.ready == 'true' }}
+      - name: Verify the FlowerShell page and assets
+        if: steps.sync.outputs.published == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -153,11 +107,8 @@ jobs:
             echo "::error::$url did not serve $expected"
             return 1
           }
-          failed=0
           hsk_url='https://5km5k6.gicp.fun/'
-          verify_file "$hsk_url" dist/index.html || failed=1
+          verify_file "$hsk_url" dist/index.html
           for asset in dist/static/js/*.js dist/static/css/*.css; do
-            verify_file "${hsk_url}${asset#dist/}" "$asset" || failed=1
+            verify_file "${hsk_url}${asset#dist/}" "$asset"
           done
-          verify_file 'https://circuit-lab-seven.vercel.app/' "$RUNNER_TEMP/circuit-release/index.html" || failed=1
-          exit "$failed"

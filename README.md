@@ -1,6 +1,6 @@
 # 循图问电 · circuit-lab
 
-[打开循图问电](https://circuit-lab.mirtabesy821.chatgpt.site/)。访客可以直接使用电路画布，开发分支每次成功发布后，刷新此网址即可看到新版。
+[打开循图问电（花生壳）](https://5km5k6.gicp.fun/)。访客可以直接使用电路画布，开发分支每次成功发布后，刷新此网址即可看到新版。
 
 [下载单文件演示版](https://github.com/mirtabesy821-source/circuit-lab/raw/refs/heads/main/循图问电.html)。保存后双击 HTML 即可手动搭电路。AI 画图和追问需要联网，并在设置中填写自己的 DeepSeek API Key。
 
