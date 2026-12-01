@@ -31,7 +31,7 @@ import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
 import { uploadedToolStream } from '../api/uploadedToolStream.js'
 import { PhotoReadingFormatError, photoReadingStream } from '../api/photoReadingStream.js'
-import { createPhotoDrawingCheck } from '../photoDrawingCheck.js'
+import { createPhotoDrawingChecks } from '../photoDrawingCheck.js'
 import type {
   AssistantBlockParam,
   ChatModel,
@@ -98,6 +98,8 @@ const photoReadingPrompt = [
   '若学生指定了题号（如“12题”），只读并只画该题对应的原图，忽略页内其他题目。局部无电源电路（如试触法、局部测电阻图）只抄原图现有元件，用 testPoints 标出 a/b/c 等具名测点，勿编造电源，系统会自动补齐虚线演示回路。',
   '保留原图印刷字母作 id（如 E、S、A、B、L1、R、Rx），勿擅自加前缀。先看开关刀片与触点是否有空隙，按图面初态填 openSwitches，不要按题干“闭合开关后”改为闭合。沿长横线走到转角再沿竖线走到接入点；相邻元件可能经跨线连到不同母线。',
   '调用 read_uploaded_circuits 填写 diagrams。rows 从上到下、从左到右填元件对象（id、kind）；若各排元件数不等或含竖放元件需与上下排对齐，加填递增列序 col（0 起，如左侧竖放电源 col:0、上下横放元件 col:1、右侧竖放并联支路 col:2,3）。只抄看清的参数。',
+  '多幅选项按印刷顺序逐图框出完整电路，region 是相对整张附件的 [左,上,右,下]，坐标范围 0–1000。对每个电表的两个端子分别沿导线追到接点，经过 T 形接点时把所有分支记入同一 net，遇到元件就停。并排竖支路分列记录；同一竖线上首尾串接的元件才共列。保留题图的串联、反接及开关初态。收到某选项的图像核对提示后，按原照片重查该图，重新提交全部选项。',
+  '电压表标有正负端时照图记录。如果只印了圆圈 V，先确定两端的原图节点；当它直接跨接电池且未标极性时，以连接电池正极的一端作为仿真的 a 端，按该端所在方位填写 aSide。',
   '所有竖放元件均填 aSide: "top" 或 "bottom"（不仅电源/开关，竖放灯/电阻/变阻器也填）；横放元件默认 a 在左、b 在右（电源正极长线和开关固定支点仍须填 aSide）。滑动变阻器(rheostat)必追滑片 P（a/b 为两端，c 靠 a 端、d 靠 b 端）；若滑片连到同侧母线或端头，把该端与 .c/.d 一并填入同一 net，勿漏连。',
   'bridges 填同行跨线的 row、pin 和 above/below；openSwitches 与 bridges 无则填 []。一次交齐即可出图；仅当行序和跨线不足以定位时用 preciseLayout:true。接点有决定性歧义时用 ```circuit 代码块输出 {"action":"clarify","question":"具体的疑点"}。',
 ].join('\n')
@@ -1479,7 +1481,11 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       try {
         if (attempt === 0 && singlePhoto && upload && typeof createImageBitmap === 'function') {
           const blob = sourceBlob ?? await db.loadFile(singlePhoto.id)
-          if (blob) upload.photoCheck = await createPhotoDrawingCheck(blob, controller.signal)
+          if (blob) {
+            const checks = await createPhotoDrawingChecks(blob, controller.signal)
+            upload.photoCheck = checks?.single
+            upload.regionMeter = checks?.regionMeter
+          }
           throwIfAborted(controller.signal)
         }
         const prepared = await prepareFiles(sessionId, requestWithFiles, controller.signal)

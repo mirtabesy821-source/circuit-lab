@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { registerHooks, stripTypeScriptTypes } from 'node:module'
 import { test } from 'node:test'
 import { threeLampPaper } from './fixtures/printed-paper.mjs'
+import { optionRegions, printedOptions } from './fixtures/printed-options.mjs'
 
 const src = new URL('../src/', import.meta.url).href
 globalThis.__API_ORIGIN__ = ''
@@ -31,6 +32,7 @@ const { addDraftFiles, getDraft, setDraftText } = await import('../src/services/
 const { useUploads } = await import('../src/services/attachments.ts')
 const { conversationText, getSessionCanvas } = await import('../src/features/experiment/sessionCanvas.ts')
 const { editGraph } = await import('../src/features/experiment/editorGraph.ts')
+const { wireNodeGroups } = await import('../src/features/experiment/inspectCircuit.ts')
 const { photoTimeAtSave, timePhotoRound } = await import('../src/services/chat/photoTiming.ts')
 resolver.deregister()
 delete globalThis.__API_ORIGIN__
@@ -171,8 +173,7 @@ async function sendPhoto(t, responseBlocks, firstResponse = stream([native('read
   assert.deepEqual(requests[0].messages.at(-1).content[0], {
     type: 'image', source: { type: 'file', file_id: fileId },
   })
-  if (raster) assert.deepEqual(requests[0].tools, [])
-  else assert.ok(requests[0].tools.some(tool => tool.name === 'read_uploaded_circuits'))
+  if (!raster) assert.ok(requests[0].tools.some(tool => tool.name === 'read_uploaded_circuits'))
   const leak = visible.find(text => /DSML|[｜|]|compose_circuit/.test(text))
   assert.equal(leak, undefined, `displayed protocol text: ${leak?.slice(0, 80)}`)
   return { requests, reply, drawingsAtRequest, timingsAtRequest, skillLoads, sessionId: activeId }
@@ -202,6 +203,7 @@ test('checked photo retries preserve AI-observed voltage and defer thinking unti
   assert.equal(reply.status, 'done', reply.error?.message)
   assert.ok(requests[0].system.includes('"openSwitches":["S"]'))
   assert.ok(requests[0].system.includes('"rowGapRatio":0.37'))
+  assert.deepEqual(requests[0].tools, [])
   assert.deepEqual(requests.map(request => request.thinking.type), ['disabled', 'disabled', 'disabled', 'enabled'])
   assert.equal(requests[3].tools.some(tool => tool.name === 'deepseek_web_search'), false)
   assert.equal(requests[3].tools.some(tool => tool.name === 'deepseek_read_url'), false)
@@ -566,6 +568,53 @@ test('a later model redraw preserves manual edits made to the verified diagram',
   assert.equal(currentWorkspace(), edited)
   assert.equal(reply.status, 'error')
   assert.match(reply.error.message, /画布/)
+})
+
+test('a misread voltmeter branch in a printed choice is corrected before any diagram is shown', async t => {
+  const part = (id, kind, aSide = 'left', col) => ({ id, kind, aSide, col })
+  const cell = part('E', 'cell'), meter = part('V', 'voltmeter'), sw = part('S', 'switch')
+  const left = part('L1', 'lamp'), right = part('L2', 'lamp')
+  const option = (label, rows, nets) => ({ label, region: optionRegions[label], rows, nets, openSwitches: ['S'], bridges: [] })
+  const diagrams = [
+    option('A', [[left, meter], [right], [cell, sw]],
+      [['E.a', 'L1.a'], ['L1.b', 'V.a', 'L2.a'], ['V.b', 'L2.b', 'S.b'], ['E.b', 'S.a']]),
+    option('B', [[left, right], [part('V', 'voltmeter', 'top')], [cell, sw]],
+      [['E.a', 'L1.a'], ['L1.b', 'L2.a', 'V.a'], ['L2.b', 'S.b'], ['E.b', 'S.a', 'V.b']]),
+    option('C', [[right], [part('S', 'switch', 'top'), meter], [cell, left]],
+      [['S.a', 'L2.a'], ['L2.b', 'V.b', 'L1.b'], ['S.b', 'E.a', 'V.a'], ['E.b', 'L1.a']]),
+    option('D', [[part('L1', 'lamp', 'top', 0), part('E', 'cell', 'top', 1),
+      part('V', 'voltmeter', 'top', 2), part('L2', 'lamp', 'top', 3)], [sw]],
+      [['E.a', 'L1.a', 'V.a', 'L2.a'], ['E.b', 'V.b', 'L2.b', 'S.b'], ['L1.b', 'S.a']]),
+  ]
+  const incorrect = { ...diagrams[3], nets: [
+    ['E.a', 'L1.a', 'L2.a'], ['E.b', 'V.a'], ['V.b', 'L2.b', 'S.b'], ['L1.b', 'S.a'],
+  ] }
+  const read = options => native('read_uploaded_circuits', { choice: true, diagrams: options })
+  const compose = native('compose_circuits', { circuits: diagrams.map(d => ({
+    title: d.label, nets: d.nets, components: d.rows.flatMap((row, i) => row.map(p => ({
+      id: p.id, kind: p.kind, col: p.col, row: i, rotation: p.aSide === 'top' ? 270 : undefined,
+      flipped: p.aSide === 'top', closed: p.kind === 'switch' ? false : undefined,
+    }))),
+  })) })
+  const options = diagrams.map(({ label }) => ({
+    label, correct: label === 'D', reason: label === 'D' ? '闭合后表与 L1 跨同一对节点。' : '闭合后表与 L2 跨同一对节点。',
+  }))
+  const { requests, reply, drawingsAtRequest } = await sendPhoto(t, round => {
+    if (round === 2) return [read(diagrams)]
+    if (round === 3) return [compose]
+    return [native('answer_uploaded_options', { options })]
+  }, stream([read([...diagrams.slice(0, 3), incorrect])]), { raster: printedOptions() })
+  const correction = requests[1].messages.at(-1).content[0]
+  assert.equal(correction.is_error, true)
+  assert.match(correction.content, /原图 D.*独立并联支路/)
+  assert.deepEqual(drawingsAtRequest.slice(0, 3), [undefined, undefined, undefined])
+  assert.equal(reply.status, 'done', reply.error?.message)
+  const graph = reply.workspace.graphs[3], nodes = wireNodeGroups(graph)
+  assert.equal(nodes.get('E.a'), nodes.get('V.a'))
+  assert.equal(nodes.get('E.b'), nodes.get('V.b'))
+  assert.notEqual(nodes.get('E.a'), nodes.get('E.b'))
+  assert.ok(graph.parts.find(p => p.id === 'E').x < graph.parts.find(p => p.id === 'V').x)
+  assert.equal(graph.parts.find(p => p.id === 'S').closed, false)
 })
 
 test('switching to option B during a redraw preserves the selection through the answer', async t => {

@@ -1,16 +1,14 @@
-import {
-  checkPrintedWiring,
-  type PhotoDrawingCheck,
-} from '../features/experiment/checkPrintedWiring.js'
+import { checkPrintedWiring } from '../features/experiment/checkPrintedWiring.js'
+import { printedParallelMeter, type PhotoRegion } from '../features/experiment/printedParallelMeter.js'
 import { throwIfAborted } from '../utils/abort.js'
 
 /** Keep pixel scans bounded on large camera photos; the model still receives the original attachment. */
 const maxEdge = 1800
 
-export async function createPhotoDrawingCheck(
+export async function createPhotoDrawingChecks(
   blob: Blob,
   signal: AbortSignal
-): Promise<PhotoDrawingCheck | undefined> {
+) {
   throwIfAborted(signal)
   if (
     typeof createImageBitmap !== 'function' ||
@@ -37,7 +35,12 @@ export async function createPhotoDrawingCheck(
     context.fillStyle = 'white'
     context.fillRect(0, 0, canvas.width, canvas.height)
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-    return checkPrintedWiring(context.getImageData(0, 0, canvas.width, canvas.height))
+    const raster = context.getImageData(0, 0, canvas.width, canvas.height)
+    const single = checkPrintedWiring(raster)
+    return {
+      single,
+      regionMeter: single ? undefined : (region: PhotoRegion) => printedParallelMeter(raster, region),
+    }
   } finally {
     bitmap.close()
     canvas.width = canvas.height = 0

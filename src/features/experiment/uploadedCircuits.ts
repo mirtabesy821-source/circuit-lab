@@ -3,6 +3,7 @@ import { isAuxiliaryWire, terminals, type CircuitGraph } from './editorGraph.js'
 import { wireNodeGroups } from './inspectCircuit.js'
 import { terminalFields } from './terminalCircuit.js'
 import type { PhotoDrawingCheck } from './checkPrintedWiring.js'
+import type { PhotoRegion, printedParallelMeter } from './printedParallelMeter.js'
 
 const componentFields = terminalFields.components.items.properties
 const visibleKinds = componentFields.kind.enum.filter(kind => kind !== 'junction')
@@ -27,6 +28,10 @@ const readSource: ClientToolDefinition = {
           required: ['label', 'rows', 'nets', 'openSwitches', 'bridges'],
           properties: {
             label: { type: 'string', description: '原题图号，如 A、乙。没有图号时按顺序命名。' },
+            region: {
+              type: 'array', minItems: 4, maxItems: 4, items: { type: 'number', minimum: 0, maximum: 1000 },
+              description: '多图逐幅框选，仅包含本图完整导线与元件。相对于整张原照以 0–1000 填 [左,上,右,下]，单图可省略。',
+            },
             rows: {
               type: 'array',
               description: '从上到下逐行抄元件，每行从左到右；导线接点不列为元件。若含竖放电源/支路或上下行元件数不等，请填 col（0 起递增）保持各行列位对齐。',
@@ -146,6 +151,7 @@ function observedComponent(raw: unknown) {
 
 type Diagram = {
   label: string
+  region?: PhotoRegion
   rows: string[][]
   nets: string[][]
   openSwitches: string[]
@@ -154,6 +160,79 @@ type Diagram = {
   testPoints?: unknown
   rowGapRatio?: number
   preciseLayout?: boolean
+}
+
+type MeterEvidence = NonNullable<ReturnType<typeof printedParallelMeter>>
+
+function readRegion(value: unknown, label: string): PhotoRegion {
+  if (!Array.isArray(value) || value.length !== 4 ||
+      !value.every(n => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1000) ||
+      value[0] >= value[2] || value[1] >= value[3]) {
+    throw new Error(`原图 ${label} 的图框 region 应为整张照片 0–1000 坐标的 [左,上,右,下]，请框全本图导线与元件。`)
+  }
+  return [value[0], value[1], value[2], value[3]]
+}
+
+function overlapFraction(a: PhotoRegion, b: PhotoRegion) {
+  const width = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]))
+  const height = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]))
+  const area = (r: PhotoRegion) => (r[2] - r[0]) * (r[3] - r[1])
+  return width * height / Math.min(area(a), area(b))
+}
+
+function verifyMeterPosition(label: string, evidence: MeterEvidence, offset: number) {
+  const side = { left: '左方', right: '右方', above: '上方', below: '下方' }[evidence.meterPosition]
+  const direction = evidence.meterPosition === 'right' || evidence.meterPosition === 'below' ? 1 : -1
+  if (Math.sign(offset) !== direction) {
+    throw new Error(`原图 ${label}：电源和电压表是两条独立并联支路。请复核行序和列位 col，电压表应在电池${side}。`)
+  }
+}
+
+function verifyMeterReading(diagram: Diagram, evidence: MeterEvidence) {
+  const { label, components, rows, nets } = diagram
+  const problem = `原图 ${label}：电源和电压表是两条独立并联支路。`
+  const cells = components?.filter(p => p.kind === 'cell'), meters = components?.filter(p => p.kind === 'voltmeter')
+  if (!cells?.length || !meters?.length) {
+    throw new Error(problem + '请用包含 id、kind、aSide 的元件对象逐行登记图中可辨认的电池和电压表。')
+  }
+  // The optical observation identifies two symbols, not their IDs in a multi-source or multi-meter circuit.
+  if (cells.length > 1 || meters.length > 1) {
+    return
+  }
+  const [cell] = cells, [meter] = meters
+  const [first, second] = evidence.rails
+  const cellSide = cell.aSide, meterSide = meter.aSide ?? 'left'
+  if ((cellSide !== first && cellSide !== second) || (meterSide !== first && meterSide !== second)) {
+    throw new Error(problem + `请按两支路实际朝向填写 ${cell.id}、${meter.id} 的 aSide（${first}/${second}），保留表的原始接法。`)
+  }
+  if (evidence.positiveSide && cellSide !== evidence.positiveSide) {
+    throw new Error(problem + `电池 ${cell.id} 长极板在 ${evidence.positiveSide} 侧，请复核 aSide。`)
+  }
+  const firstCellPin = cell.id + (first === cellSide ? '.a' : '.b')
+  const secondCellPin = cell.id + (first === cellSide ? '.b' : '.a')
+  const firstMeterPin = meter.id + (first === meterSide ? '.a' : '.b')
+  const secondMeterPin = meter.id + (first === meterSide ? '.b' : '.a')
+  const firstNet = nets.find(net => net.includes(firstCellPin))
+  const secondNet = nets.find(net => net.includes(secondCellPin))
+  if (!firstNet?.includes(firstMeterPin) || !secondNet?.includes(secondMeterPin)) {
+    throw new Error(problem + `请沿两条连续导线复核：${firstCellPin} 与 ${firstMeterPin} 直接共点，${secondCellPin} 与 ${secondMeterPin} 直接共点；开关两端分别登记。`)
+  }
+  const cellRow = rows.findIndex(row => row.includes(cell.id)), meterRow = rows.findIndex(row => row.includes(meter.id))
+  let offset = meterRow - cellRow
+  if (evidence.axis === 'vertical') {
+    if (cellRow === meterRow) {
+      offset = rows[cellRow].indexOf(meter.id) - rows[cellRow].indexOf(cell.id)
+      if (cell.col !== undefined && meter.col !== undefined) {
+        verifyMeterPosition(label, evidence, meter.col - cell.col)
+      }
+    } else {
+      if (cell.col === undefined || meter.col === undefined) {
+        throw new Error(problem + `跨行的 ${cell.id} 与 ${meter.id} 请分别填写明确的 col，保持原图的列位。`)
+      }
+      offset = meter.col - cell.col
+    }
+  }
+  verifyMeterPosition(label, evidence, offset)
 }
 
 function netSignature(groups: string[][]) {
@@ -191,6 +270,8 @@ export class UploadedCircuits {
   private drawn = false
   private readonly inquiry: boolean
   photoCheck?: PhotoDrawingCheck
+  regionMeter?: (region: PhotoRegion) => ReturnType<typeof printedParallelMeter>
+  private readonly confirmedMeters = new Map<string, { region: PhotoRegion; evidence: MeterEvidence }>()
   constructor(inquiry: boolean) {
     this.inquiry = inquiry
   }
@@ -242,6 +323,69 @@ export class UploadedCircuits {
       name === 'explain_fault' ||
       (this.inquiry && (name === 'set_inquiry_prompt' || name === 'highlight_clue'))
     )
+  }
+
+  private verifyRegions(diagrams: Diagram[]) {
+    const probe = this.regionMeter
+    if (!probe || (diagrams.length === 1 && !this.confirmedMeters.size)) {
+      return
+    }
+    for (const label of this.confirmedMeters.keys()) {
+      if (diagrams.length < 2 || !diagrams.some(d => d.label === label)) {
+        throw new Error(`请保留原图 ${label} 及各选项图框，按原编号重读全部电路。`)
+      }
+    }
+    const regions = diagrams.map(d => d.region)
+    for (let i = 0; i < regions.length; i++) {
+      const region = regions[i]
+      if (!region) {
+        continue
+      }
+      for (let j = 0; j < i; j++) {
+        const other = regions[j]
+        if (other && overlapFraction(region, other) > 0.5) {
+          throw new Error(`原图 ${diagrams[i].label} 和 ${diagrams[j].label} 的图框大面积重叠，请分别框选各自完整电路。`)
+        }
+      }
+    }
+    for (const [i, region] of regions.entries()) {
+      if (!region) {
+        continue
+      }
+      const label = diagrams[i].label
+      const known = this.confirmedMeters.get(label)
+      if (known) {
+        if (overlapFraction(known.region, region) < 0.5) {
+          throw new Error(`原图 ${label} 的图框移离已核实的电路，请在原位置重读接线。`)
+        }
+        continue
+      }
+      // A tight model crop may clip the outer wire by a few pixels. Never enlarge into another option.
+      const dx = (region[2] - region[0]) * 0.06, dy = (region[3] - region[1]) * 0.06
+      const padded: PhotoRegion = [Math.max(0, region[0] - dx), Math.max(0, region[1] - dy),
+        Math.min(1000, region[2] + dx), Math.min(1000, region[3] + dy)]
+      const evidence = probe(region) ?? (regions.some((r, j) => j !== i && r && overlapFraction(r, padded) > 0)
+        ? undefined : probe(padded))
+      if (evidence) {
+        this.confirmedMeters.set(label, { region, evidence })
+      }
+    }
+    const mentionsMeter = diagrams.some(d => d.components
+      ? d.components.some(p => p.kind === 'voltmeter')
+      : d.rows.some(row => row.some(id => /^V\d*$/i.test(id))))
+    if (mentionsMeter || this.confirmedMeters.size) {
+      for (const d of diagrams) {
+        if (!d.region) {
+          throw new Error(`原图 ${d.label} 缺少图框 region，请分别框选各幅图的完整导线与元件。`)
+        }
+      }
+    }
+    for (const diagram of diagrams) {
+      const known = this.confirmedMeters.get(diagram.label)
+      if (known) {
+        verifyMeterReading(diagram, known.evidence)
+      }
+    }
   }
 
   read(input: Record<string, unknown>) {
@@ -312,6 +456,7 @@ export class UploadedCircuits {
       }
       return {
         label: d.label.trim(), rows, nets: d.nets, openSwitches,
+        ...(d.region !== undefined ? { region: readRegion(d.region, d.label) } : {}),
         ...(components && { components, bridges: d.bridges, preciseLayout: d.preciseLayout === true }),
         ...(d.testPoints !== undefined && { testPoints: d.testPoints }),
         ...(this.photoCheck && diagrams.length === 1 && typeof d.rowGapRatio === 'number' && { rowGapRatio: d.rowGapRatio }),
@@ -320,6 +465,7 @@ export class UploadedCircuits {
     if (new Set(observations.map((d) => d.label)).size !== observations.length) {
       throw new Error('原图图号重复。')
     }
+    this.verifyRegions(observations)
     this.diagrams = observations
     this.choice = choice
     return {
@@ -354,6 +500,15 @@ export class UploadedCircuits {
       }
       if (netSignature(drawingNets(g)) !== netSignature(nets)) {
         throw new Error(label + ' 的物理端子接线与原图记录不一致，应为 ' + JSON.stringify(nets))
+      }
+      const known = this.confirmedMeters.get(label)
+      if (known) {
+        const cells = g.parts.filter(p => !p.auxiliary && p.kind === 'cell')
+        const meters = g.parts.filter(p => !p.auxiliary && p.kind === 'voltmeter')
+        if (cells.length === 1 && meters.length === 1) {
+          const offset = known.evidence.axis === 'vertical' ? meters[0].x - cells[0].x : meters[0].y - cells[0].y
+          verifyMeterPosition(label, known.evidence, offset)
+        }
       }
       const open = g.parts.filter((p) => p.kind === 'switch' && !p.closed).map((p) => p.id)
       if (netSignature([open]) !== netSignature([openSwitches])) {
