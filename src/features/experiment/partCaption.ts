@@ -1,6 +1,6 @@
 import { isSupply, partDisplayAliases, type Piece } from './editorGraph.js'
 import { applianceNames } from './contract.js'
-import { displayPartName } from './partParams.js'
+import { displayPartName, usesBenchSupply } from './partParams.js'
 
 export type Caption = {
   title: string
@@ -82,7 +82,11 @@ export function planPartCaptions(parts: Piece[], width: number) {
       }
       const symbol = (aliases.get(p.id) ?? p.id).replace(/\d/g, (n) => '₀₁₂₃₄₅₆₇₈₉'[Number(n)])
       const title =
-        isSupply(p) || (physical && Object.hasOwn(applianceNames, p.kind)) ? displayPartName(p, parts) : symbol
+        !physical && p.kind === 'cell' && p.name === '电池' && !usesBenchSupply(p, parts)
+          ? symbol
+          : isSupply(p) || (physical && Object.hasOwn(applianceNames, p.kind))
+            ? displayPartName(p, parts)
+            : symbol
       const description =
         !physical || isSupply(p) || title === p.name
           ? title

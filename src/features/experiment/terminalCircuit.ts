@@ -213,7 +213,7 @@ function readBridgeHints(raw: unknown, names: Map<string, string>, nets: string[
     if (netIdx < 0) throw new Error('跨线端子未连接到任何已登记节点：' + hint.pin)
     const heightRatio = hint.heightRatio
     return { row: hint.row, pin: hint.pin, netIdx, side: hint.side,
-      ...(typeof heightRatio === 'number' && heightRatio >= 0.5 && heightRatio <= 2 && { heightRatio }) }
+      ...(typeof heightRatio === 'number' && heightRatio >= 0.06 && heightRatio <= 0.5 && { heightRatio }) }
   })
 }
 
@@ -335,18 +335,44 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
     : lines.map((_, r) => 84 + r * 116)
 
   const columnPitch = 144
-  const ratio = raw.rowGapRatio
-  const twoPhotoRows = hasExplicitRows && lines.length === 2 && rows.size === 2 &&
-    lines.some(row => row.some((part, i) => part.kind === 'lamp' && row[i + 1]?.kind === 'lamp'))
-  if (twoPhotoRows && typeof ratio === 'number' && ratio >= 0.5 && ratio <= 4) {
-    // Keep the clearance reserved for wiring even if the photo packs its rows closer.
-    rowYs[1] = Math.max(rowYs[1], rowYs[0] + Math.round(ratio * columnPitch))
-  }
   const width = Math.max(460, Math.max(...lines.map((row) => row.length)) * columnPitch + 104)
+  const itemX = (rowLen: number, col: number) =>
+    Math.round(width / 2 + (col - (rowLen - 1) / 2) * columnPitch)
+  const leftEdgeXs: number[] = []
+  const rightEdgeXs: number[] = []
+  for (const row of lines) {
+    row.forEach((item, col) => {
+      const x = itemX(row.length, col)
+      for (const offset of portsFor(item.kind, item.rotation, item.flipped)) {
+        const side = Math.sign(offset.x)
+        if (col === 0 && side < 0) {
+          leftEdgeXs.push(x + offset.x)
+        }
+        if (col === row.length - 1 && side > 0) {
+          rightEdgeXs.push(x + offset.x)
+        }
+      }
+    })
+  }
+  const leftRailX = leftEdgeXs.length ? Math.max(26, Math.round(Math.min(...leftEdgeXs) - 46)) : 34
+  const rightRailX = rightEdgeXs.length
+    ? Math.round(Math.max(...rightEdgeXs) + 46)
+    : width - 34
+  const loopWidth = Math.max(240, rightRailX - leftRailX)
+  const ratio = raw.rowGapRatio
+  const twoPhotoRows =
+    hasExplicitRows &&
+    lines.length === 2 &&
+    rows.size === 2 &&
+    lines.some((row) => row.some((part) => part.kind === 'lamp'))
+  if (twoPhotoRows && typeof ratio === 'number' && ratio >= 0.2 && ratio <= 1.2) {
+    // Keep the clearance reserved for wiring even if the photo packs its rows closer.
+    rowYs[1] = Math.max(rowYs[1], rowYs[0] + Math.min(260, Math.round(ratio * loopWidth)))
+  }
   const edits: Edit[] = []
   lines.forEach((row, r) => {
     row.forEach((item, i) => {
-      const x = Math.round(width / 2 + (i - (row.length - 1) / 2) * columnPitch)
+      const x = itemX(row.length, i)
       edits.push({
         op: 'add',
         id: item.id,
@@ -450,17 +476,6 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
   }
 
   // Explicit row mode: preserve visual rows and route outer rails + zero-crossing bypass corridors.
-  const leftEdgePins = Object.values(positions).filter((p) => p.col === 0 && p.side < 0)
-  const rightEdgePins = Object.values(positions).filter(
-    (p) => p.col === p.rowLen - 1 && p.side > 0
-  )
-  const leftRailX = leftEdgePins.length
-    ? Math.max(26, Math.round(Math.min(...leftEdgePins.map((p) => p.x)) - 46))
-    : 34
-  const rightRailX = rightEdgePins.length
-    ? Math.round(Math.max(...rightEdgePins.map((p) => p.x)) + 46)
-    : width - 34
-
   const netStates: { anchors: Anchor[]; uf: ReturnType<typeof createDisjointSet> }[] = []
   const bridgesByRow = new Map<number, BridgeTask[]>()
   const railSegments: RailSegment[] = []
@@ -647,13 +662,6 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
     const separateSides = twoPhotoRows && bridgesByRow.size === 1 && tasks.every(t => t.side) &&
       new Set(tasks.map(t => t.side)).size === tasks.length
     for (const task of tasks) {
-      let offset = 74
-      if (separateSides && task.heightRatio !== undefined) {
-        const nextRowY = rowYs[task.side === 'above' ? r - 1 : r + 1]
-        // Preserve enough clearance around the other row's components and captions.
-        const limit = nextRowY === undefined ? Infinity : Math.abs(nextRowY - rowYs[r]) - 64
-        offset = Math.max(offset, Math.min(limit, Math.round(columnPitch * task.heightRatio)))
-      }
       let placed = false
       for (let lane = 0; lane < 8 && !placed; lane++) {
         for (const side of task.side ? [task.side] : ['above', 'below']) {
@@ -661,6 +669,14 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
           const spans = occupied.get(key) ?? []
           if (spans.some((s) => task.minX <= s.maxX && s.minX <= task.maxX)) {
             continue
+          }
+          const minOffset = side === 'above' ? 54 : 62
+          let offset = minOffset
+          if (separateSides && task.heightRatio !== undefined) {
+            const nextRowY = rowYs[side === 'above' ? r - 1 : r + 1]
+            // Preserve enough clearance around the other row's components and captions.
+            const limit = nextRowY === undefined ? Infinity : Math.abs(nextRowY - rowYs[r]) - 60
+            offset = Math.max(minOffset, Math.min(limit, Math.round(loopWidth * task.heightRatio)))
           }
           const rawY = rowYs[r] + (side === 'above' ? -1 : 1) * (offset + lane * 24)
           const corridorY = Math.max(14, rawY)

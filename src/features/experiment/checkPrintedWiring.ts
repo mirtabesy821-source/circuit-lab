@@ -285,8 +285,16 @@ function unions(n: number) {
 type Contact = Dot & { h: number; v: number; ambiguous: boolean }
 type ReadPart = { id: string; kind: string; flipped?: boolean; rotation?: number; closed?: boolean }
 type Reading = { rows: string[][]; components?: ReadPart[]; nets: string[][]; openSwitches: string[] }
+export type PrintedPhotoDraft = {
+  rows: { id: string; kind: 'cell' | 'switch' | 'lamp'; aSide?: 'left' | 'right' }[][]
+  nets: string[][]
+  openSwitches: string[]
+  bridges: { row: number; pin: string; side: 'above' | 'below'; heightRatio?: number }[]
+  rowGapRatio?: number
+}
 export type PhotoDrawingCheck = {
   landmarks: string
+  draft: PrintedPhotoDraft
   verify(graph: CircuitGraph): void
   reviewRejectedReading(reading: Reading): string[]
 }
@@ -582,33 +590,162 @@ function traceDiagram(
     const groups = new Map(reading.nets.flatMap(net => net.map(pin => [pin, net[0]] as const)))
     return findings(modelRows, groups)
   }
-  const landmarks = rows.flatMap((row, i) => row.flatMap((part, j) => {
-    const side = part.flipped ? '右' : '左'
-    if (part.kind === 'cell') return [`第${i + 1}排第${j + 1}个元件长极板在${side}`]
-    if (part.kind === 'switch') return [`第${i + 1}排第${j + 1}个元件刀片断开，支点在${side}`]
-    return []
-  }))
-  const lampSpacings = rows.flatMap(row => row.flatMap((part, i) =>
-    part.kind === 'lamp' && row[i + 1]?.kind === 'lamp' ? [row[i + 1].x - part.x] : []))
-  const meanSpacing = rows.length === 2 && lampSpacings.length && Math.max(...lampSpacings) <= 1.15 * Math.min(...lampSpacings)
-    ? lampSpacings.reduce((total, gap) => total + gap, 0) / lampSpacings.length : undefined
-  if (meanSpacing) {
-    const ratio = (rows[1][0].y - rows[0][0].y) / meanSpacing
-    landmarks.push(`两排中心线间距约为相邻灯泡中心距的 ${ratio.toFixed(2)} 倍，请对照原照片确认`)
-  }
-  for (const row of rows.filter(parts => parts.some(p => p.kind === 'lamp'))) {
-    for (const above of [true, false]) {
-      const crossings = lines.map(i => allLines[i]).filter(line => line.h && (line.at < row[0].y) === above &&
-        !rows.some(other => Math.abs(line.at - other[0].y) <= r) &&
-        row.some(p => p.kind === 'lamp' && p.x - r > line.lo && p.x + r < line.hi))
-      if (crossings.length) {
-        const height = meanSpacing && crossings.length === 1
-          ? `，距灯泡中心线约为相邻灯距的 ${(Math.abs(crossings[0].at - row[0].y) / meanSpacing).toFixed(2)} 倍` : ''
-        landmarks.push(`灯泡排${above ? '上方' : '下方'}有跨过灯泡的长横线${height}，请从原图核对两端接点`)
+  let switchCount = 0
+  let lampCount = 0
+  const totalSwitches = rows.flat().filter((p) => p.kind === 'switch').length
+  const partIds = new Map<typeof parts[number], string>()
+  const draftRows = rows.map((row) =>
+    row.map((part) => {
+      const id =
+        part.kind === 'cell'
+          ? 'E'
+          : part.kind === 'switch'
+            ? totalSwitches === 1
+              ? 'S'
+              : `S${++switchCount}`
+            : `L${++lampCount}`
+      partIds.set(part, id)
+      return {
+        id,
+        kind: part.kind,
+        ...(part.kind !== 'lamp'
+          ? { aSide: (part.flipped ? 'right' : 'left') as 'left' | 'right' }
+          : {}),
+      }
+    })
+  )
+  const netGroups = new Map<number, string[]>()
+  const rowPins = rows.map((row) => {
+    const list: { source: number; pin: string }[] = []
+    for (const part of row) {
+      const id = partIds.get(part) ?? ''
+      for (const [suffix, line] of [
+        ['.left', part.left],
+        ['.right', part.right],
+      ] as const) {
+        const source = nets.root(line)
+        const pin = id + suffix
+        list.push({ source, pin })
+        const group = netGroups.get(source)
+        if (group) {
+          group.push(pin)
+        } else {
+          netGroups.set(source, [pin])
+        }
       }
     }
+    return list
+  })
+  const draftNets = [...netGroups.values()].filter((group) => group.length >= 2)
+  const draftOpenSwitches = rows
+    .flat()
+    .filter((p) => p.kind === 'switch')
+    .map((p) => partIds.get(p) ?? '')
+
+  let minX = Infinity
+  let maxX = -Infinity
+  for (const i of lines) {
+    const s = allLines[i]
+    if (s.h) {
+      minX = Math.min(minX, s.lo)
+      maxX = Math.max(maxX, s.hi)
+    } else {
+      minX = Math.min(minX, s.at)
+      maxX = Math.max(maxX, s.at)
+    }
   }
-  return { verify, reviewRejectedReading, landmarks: landmarks.join('。') }
+  const frameWidth = maxX - minX >= 2 * r ? maxX - minX : undefined
+
+  const landmarks = rows.flatMap((row, i) =>
+    row.flatMap((part, j) => {
+      const side = part.flipped ? '右' : '左'
+      if (part.kind === 'cell') {
+        return [`第${i + 1}排(row:${i})第${j + 1}个元件长极板在${side}`]
+      }
+      if (part.kind === 'switch') {
+        return [`第${i + 1}排(row:${i})第${j + 1}个元件刀片断开，支点在${side}`]
+      }
+      return []
+    })
+  )
+
+  let rowGapRatio: number | undefined
+  if (rows.length === 2 && frameWidth !== undefined) {
+    const rawRatio = (rows[1][0].y - rows[0][0].y) / frameWidth
+    if (rawRatio >= 0.2 && rawRatio <= 1.2) {
+      rowGapRatio = Number(rawRatio.toFixed(2))
+      landmarks.push(`两排中心线间距约为整图宽度的 ${rowGapRatio.toFixed(2)} 倍，请对照原照片确认`)
+    }
+  }
+
+  const draftBridges: PrintedPhotoDraft['bridges'] = []
+  for (const [rowIndex, row] of rows.entries()) {
+    if (!row.some((p) => p.kind === 'lamp')) {
+      continue
+    }
+    for (const above of [true, false]) {
+      const crossings = lines
+        .map((i) => allLines[i])
+        .filter(
+          (line) =>
+            line.h &&
+            (line.at < row[0].y) === above &&
+            !rows.some((other) => Math.abs(line.at - other[0].y) <= r) &&
+            row.some((p) => p.kind === 'lamp' && p.x - r > line.lo && p.x + r < line.hi)
+        )
+      if (!crossings.length) {
+        continue
+      }
+      const byNet = new Map<number, Line[]>()
+      for (const stroke of crossings) {
+        const lineIdx = allLines.indexOf(stroke)
+        const source = nets.root(lineIdx)
+        const list = byNet.get(source)
+        if (list) {
+          list.push(stroke)
+        } else {
+          byNet.set(source, [stroke])
+        }
+      }
+      const side = above ? 'above' : 'below'
+      let sideHeightHint = ''
+      for (const [source, netStrokes] of byNet) {
+        const group = netGroups.get(source)
+        if (!group || group.length < 2) {
+          continue
+        }
+        const pin = rowPins[rowIndex].find((entry) => entry.source === source)?.pin ?? group[0]
+        let heightRatio: number | undefined
+        if (netStrokes.length === 1 && frameWidth !== undefined) {
+          const rawH = Math.abs(netStrokes[0].at - row[0].y) / frameWidth
+          if (rawH >= 0.06 && rawH <= 0.45) {
+            heightRatio = Number(rawH.toFixed(2))
+          }
+        }
+        draftBridges.push({
+          row: rowIndex,
+          pin,
+          side,
+          ...(heightRatio !== undefined && { heightRatio }),
+        })
+        if (crossings.length === 1 && heightRatio !== undefined) {
+          sideHeightHint = `，距灯泡中心线约为整图宽度的 ${heightRatio.toFixed(2)} 倍`
+        }
+      }
+      landmarks.push(
+        `灯泡排(row:${rowIndex})${above ? '上方' : '下方'}有跨过灯泡的长横线${sideHeightHint}，请从原图核对两端接点`
+      )
+    }
+  }
+
+  const draft: PrintedPhotoDraft = {
+    rows: draftRows,
+    nets: draftNets,
+    openSwitches: draftOpenSwitches,
+    bridges: draftBridges,
+    ...(rowGapRatio !== undefined && { rowGapRatio }),
+  }
+  return { verify, reviewRejectedReading, landmarks: landmarks.join('。'), draft }
 }
 
 /** Recognize a single, axis-aligned printed schematic made of crossed-circle lamps,

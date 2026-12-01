@@ -225,6 +225,7 @@ function Circuit({
   const leaderRef = useRef<SVGLineElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
   const stageMetaRef = useRef<HTMLDivElement>(null)
+  const dockRef = useRef<HTMLDivElement>(null)
   const pendingCenter = useRef<{ point: Point; drawing: Drawing }>()
   const drag = useRef<{
     id: string
@@ -367,6 +368,7 @@ function Circuit({
     }
     const viewport = viewportRef.current
     const sheet = viewport?.closest('[data-canvas-sheet]')
+    const dock = dockRef.current
     const measure = () => {
       const w = Math.floor(probe.getBoundingClientRect().width)
       if (w > 0) {
@@ -378,7 +380,11 @@ function Circuit({
           // Fit a single diagram below its toolbar at 100%, even when a saved sheet is scrolled.
           const panel = probe.closest('section')
           const start = panel && workspace.graphs.length > 1 ? panel.getBoundingClientRect().top : rect.top - sheet.scrollTop
-          const h = Math.max(120, Math.floor(sheet.clientHeight - (viewport.getBoundingClientRect().top - start) - 24))
+          const dockReserve = dock ? Math.min(68, Math.ceil(dock.getBoundingClientRect().height) + 10) : 0
+          const h = Math.max(
+            120,
+            Math.floor(sheet.clientHeight - (viewport.getBoundingClientRect().top - start) - dockReserve - 24)
+          )
           setStageHeight((previous) => (previous === h ? previous : h))
         }
       }
@@ -388,6 +394,9 @@ function Circuit({
     observer.observe(probe)
     if (sheet) {
       observer.observe(sheet)
+    }
+    if (dock) {
+      observer.observe(dock)
     }
     return () => observer.disconnect()
   }, [workspace.graphs.length])
@@ -1776,8 +1785,8 @@ function Circuit({
                             {!junction && Boolean(badge.text) && (
                               <text
                                 className={ui.pinLabel}
-                                data-edit-detail={!physical && !inquiryMode && connectedPins[i] &&
-                                  ['cell', 'switch', 'lamp', 'resistor'].includes(p.kind) || undefined}
+                                data-edit-detail={(!physical && connectedPins[i] &&
+                                  ['cell', 'switch', 'lamp', 'resistor'].includes(p.kind)) || undefined}
                                 data-polarity={badge.polarity}
                                 textAnchor={p.rotation === 270 ? 'start' : 'middle'}
                                 x={p.rotation === 270 ? x + 6 : x}
@@ -1948,7 +1957,7 @@ function Circuit({
           )}
         </div>
       </div>
-      <div className={ui.dock}>
+      <div className={ui.dock} ref={dockRef}>
         {selectedWireContext && (
           <section className={ui.wireCard} aria-label="导线状态">
             <div className={ui.wireCardHeader}>

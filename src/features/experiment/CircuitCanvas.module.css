@@ -104,9 +104,16 @@ body[data-ds-dark-theme] .circuit {
   font-family: inherit;
 }
 .viewBar {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 92%, transparent);
+  backdrop-filter: blur(6px);
+  padding-block: 4px;
+  margin-block-start: -4px;
   width: 100%;
   min-width: 0;
-  padding: 0;
+  padding-inline: 0;
   border: 0;
   display: flex;
   flex-wrap: wrap;

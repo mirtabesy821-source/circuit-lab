@@ -180,9 +180,9 @@ async function sendPhoto(t, responseBlocks, firstResponse = stream([native('read
 
 const nativeCompose = native('compose_circuit', circuit)
 test('checked photo retries preserve AI-observed voltage and defer thinking until answer', async t => {
-  const { thinking } = useSettings.getState()
-  useSettings.setState({ thinking: true })
-  t.after(() => useSettings.setState({ thinking }))
+  const { thinking, search } = useSettings.getState()
+  useSettings.setState({ thinking: true, search: true })
+  t.after(() => useSettings.setState({ thinking, search }))
   const candidate = {
     label: '原图',
     rows: [[{ id: 'E', kind: 'cell', aSide: 'right', params: { voltage: 4.5 } },
@@ -200,7 +200,12 @@ test('checked photo retries preserve AI-observed voltage and defer thinking unti
     ? [JSON.stringify({ replace: corrections[round - 2] })] : [finalText],
     stream([JSON.stringify(candidate)]), { raster: threeLampPaper() })
   assert.equal(reply.status, 'done', reply.error?.message)
+  assert.ok(requests[0].system.includes('"openSwitches":["S"]'))
+  assert.ok(requests[0].system.includes('"rowGapRatio":0.37'))
   assert.deepEqual(requests.map(request => request.thinking.type), ['disabled', 'disabled', 'disabled', 'enabled'])
+  assert.equal(requests[3].tools.some(tool => tool.name === 'deepseek_web_search'), false)
+  assert.equal(requests[3].tools.some(tool => tool.name === 'deepseek_read_url'), false)
+  assert.match(requests[3].system, /禁止在正文中出现 \.a\/\.b/)
   assert.deepEqual(drawingsAtRequest.slice(0, 3), [undefined, undefined, undefined])
   const graph = drawingsAtRequest[3].graphs[0]
   assert.equal(graph.parts.find(part => part.id === 'E').params.voltage, 4.5)

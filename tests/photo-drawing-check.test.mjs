@@ -178,9 +178,11 @@ test('unclear and blank photos have no optical veto', () => {
 test('a verified two-row photo uses an optional AI row spacing without changing symbols or jumpers', async () => {
   const photo = threeLampPaper()
   const check = checkPrintedWiring(photo)
-  assert.match(check.landmarks, /相邻灯泡中心距的 2\.29 倍/)
-  assert.match(check.landmarks, /上方[^。]*1\.11 倍/)
-  assert.match(check.landmarks, /下方[^。]*0\.63 倍/)
+  assert.match(check.landmarks, /整图宽度的 0\.37 倍/)
+  assert.match(check.landmarks, /上方[^。]*0\.18 倍/)
+  assert.match(check.landmarks, /下方[^。]*0\.10 倍/)
+  assert.equal(check.draft.rowGapRatio, 0.37)
+  assert.deepEqual(check.draft.openSwitches, ['S'])
   const candidate = {
     label: '原图',
     rows: [[{ id: 'E', kind: 'cell', aSide: 'right' }, { id: 'S', kind: 'switch', aSide: 'right' }],
@@ -199,22 +201,63 @@ test('a verified two-row photo uses an optional AI row spacing without changing 
     return result.workspace.graphs[0]
   }
   const legacy = await draw()
-  const spaced = await draw(2.29)
+  const spaced = await draw(0.37)
   const part = (graph, id) => graph.parts.find(p => p.id === id)
   const gap = graph => part(graph, 'L1').y - part(graph, 'E').y
-  assert.equal(gap(spaced), Math.round(2.29 * (part(legacy, 'L2').x - part(legacy, 'L1').x)))
+  assert.equal(gap(spaced), Math.round(0.37 * (496 - 40)))
   assert.ok(gap(spaced) > gap(legacy))
   assert.deepEqual(spaced.wires, legacy.wires)
   assert.deepEqual(spaced.parts.map(({ y, ...p }) => p), legacy.parts.map(({ y, ...p }) => p))
   assert.equal(part(spaced, 'S').closed, false)
-  const shaped = await draw(2.29, candidate.bridges.map(b => ({ ...b, heightRatio: b.side === 'above' ? 1.11 : 0.63 })))
+  const shaped = await draw(0.37, candidate.bridges.map(b => ({ ...b, heightRatio: b.side === 'above' ? 0.18 : 0.10 })))
   assert.deepEqual(shaped.wires, spaced.wires)
   const lampY = part(shaped, 'L1').y
   const strokeYs = shaped.parts.filter(p => p.kind === 'junction').map(p => p.y)
-  assert.ok(strokeYs.includes(lampY - Math.round(144 * 1.11)))
-  assert.ok(strokeYs.includes(lampY + Math.round(144 * 0.63)))
-  assert.deepEqual(await draw(2.29, candidate.bridges.map(b => ({ ...b, heightRatio: 1000 }))), spaced)
-  for (const unusable of [0.5, -1, 1000, '2.29']) {
+  assert.ok(strokeYs.includes(lampY - Math.round((496 - 40) * 0.18)))
+  assert.ok(strokeYs.includes(lampY + 62))
+  assert.deepEqual(await draw(0.37, candidate.bridges.map(b => ({ ...b, heightRatio: 1000 }))), spaced)
+  for (const unusable of [0.1, -1, 10, '0.37']) {
     assert.deepEqual(await draw(unusable), legacy)
   }
+})
+
+test('optical drafts from printed photos pass single-turn reading and verification, including single fenced JSON prose', async () => {
+  const shortedTwoLamp = schematic([150, 310])
+  shortedTwoLamp.stroke(105, 230, 105, 190)
+  shortedTwoLamp.stroke(105, 190, 195, 190)
+  shortedTwoLamp.stroke(195, 190, 195, 230)
+
+  for (const photo of [threeLampPaper(), shortedTwoLamp]) {
+    const check = checkPrintedWiring(photo)
+    assert.ok(check?.draft)
+    const rawEvents = await readCandidate(JSON.stringify({ label: '原图', ...check.draft }))
+    const rawBlock = rawEvents[0].content_block
+    const uploadRaw = new UploadedCircuits(false)
+    uploadRaw.photoCheck = check
+    const rawRes = executeCircuitTool(rawBlock.name, rawBlock.input, emptyWorkspace(), { upload: uploadRaw })
+    assert.equal(rawRes.isError, false, rawRes.output)
+
+    const annotated = {
+      label: '原图',
+      ...check.draft,
+      rows: check.draft.rows.map(row => row.map(part =>
+        part.kind === 'cell' ? { ...part, params: { voltage: 6 } } : part)),
+    }
+    const proseEvents = await readCandidate('已核对原图如下：\n```json\n' + JSON.stringify(annotated) + '\n```')
+    const proseBlock = proseEvents[0].content_block
+    const uploadProse = new UploadedCircuits(false)
+    uploadProse.photoCheck = check
+    const proseRes = executeCircuitTool(proseBlock.name, proseBlock.input, emptyWorkspace(), { upload: uploadProse })
+    assert.equal(proseRes.isError, false, proseRes.output)
+    assert.equal(proseRes.workspace.graphs[0].parts.find(p => p.kind === 'cell').params.voltage, 6)
+  }
+
+  await assert.rejects(
+    readCandidate('```json\n{"a":1}\n```\n```json\n{"b":2}\n```'),
+    PhotoReadingFormatError
+  )
+  await assert.rejects(
+    readCandidate('说明如下：\n```json\n{"rows":[],"rows":[]}\n```'),
+    PhotoReadingFormatError
+  )
 })

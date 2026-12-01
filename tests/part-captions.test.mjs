@@ -28,6 +28,8 @@ test('model-generated part IDs have consistent classroom labels without changing
   ]
   const wire = ['lamp1.b', 'lamp2.a']
   const { labels, pins } = routeCircuit(parts, [wire], 320)
+  assert.equal(labels.get('cell1').schematic.title, 'E₁')
+  assert.equal(labels.get('cell1').physical.title, '电池')
   assert.deepEqual(parts.slice(2).map(p => labels.get(p.id).schematic.title), ['L₁', 'L₂', 'L₃'])
   assert.equal(labels.get('switch1').schematic.title, 'S₁')
   assert.equal(formatPinShort('cell1.a', parts), 'E1+')

@@ -18,7 +18,13 @@ function modelDiagram(text: string, previousDiagram?: Record<string, unknown>): 
     const calls = parseDsmlCalls(trimmed.slice(marker), new Set(['read_uploaded_circuits']))
     if (calls?.length === 1) value = calls[0].input
   } else {
-    value = parseArgumentJson(trimmed.replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i, '$1'))
+    value = parseArgumentJson(trimmed.replace(/^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```$/i, '$1'))
+    if (value === undefined) {
+      const blocks = [...trimmed.matchAll(/```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```/gi)]
+      if (blocks.length === 1) {
+        value = parseArgumentJson(blocks[0][1])
+      }
+    }
   }
   if (!record(value))
     throw new PhotoReadingFormatError('AI 读图数据不完整，请只返回要求的 JSON 对象。')
