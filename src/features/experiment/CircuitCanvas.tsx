@@ -1776,6 +1776,8 @@ function Circuit({
                             {!junction && Boolean(badge.text) && (
                               <text
                                 className={ui.pinLabel}
+                                data-edit-detail={!physical && !inquiryMode && connectedPins[i] &&
+                                  ['cell', 'switch', 'lamp', 'resistor'].includes(p.kind) || undefined}
                                 data-polarity={badge.polarity}
                                 textAnchor={p.rotation === 270 ? 'start' : 'middle'}
                                 x={p.rotation === 270 ? x + 6 : x}

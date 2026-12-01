@@ -84,6 +84,7 @@ export const zh = {
   photoReadRound: '读图',
   photoDrawRound: '绘图',
   photoCorrectRound: '校正',
+  photoValidationIssue: '需要校正的原因：{reason}',
   photoAnswerRound: '解答',
   circuitConversation: 'AI 对话',
   emptyConversation: '上传题目后在这里读分析。看图时可以接着问，例如“断开 S1 后，L2 为什么还亮？”',

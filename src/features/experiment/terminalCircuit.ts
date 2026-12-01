@@ -59,6 +59,7 @@ export const terminalFields = {
         row: { type: 'integer', minimum: 0, maximum: 15 },
         pin: { type: 'string' },
         side: { type: 'string', enum: ['above', 'below'] },
+        heightRatio: { type: 'number', description: '可选：横跨线与灯泡排的垂直距离除以相邻灯泡的水平中心距。' },
       },
     },
   },
@@ -93,8 +94,8 @@ type Placement = { row: number; col: number; rowLen: number }
 type PinInfo = { x: number; y: number; side: number; row: number; col: number; rowLen: number }
 type Anchor = { pin: string; x: number; y: number; row: number; col: number; rowLen: number; side: number; isRail?: boolean }
 type BridgeSide = 'above' | 'below'
-type BridgeHint = { row: number; netIdx: number; pin: string; side: BridgeSide }
-type BridgeTask = { netIdx: number; row: number; a: Anchor; b: Anchor; minX: number; maxX: number; side?: BridgeSide }
+type BridgeHint = { row: number; netIdx: number; pin: string; side: BridgeSide; heightRatio?: number }
+type BridgeTask = { netIdx: number; row: number; a: Anchor; b: Anchor; minX: number; maxX: number; side?: BridgeSide; heightRatio?: number }
 type RailSegment = { netIdx: number; x: number; points: { y: number; pin: string }[] }
 
 function pinOwnerId(pin: string): string {
@@ -210,7 +211,9 @@ function readBridgeHints(raw: unknown, names: Map<string, string>, nets: string[
     const pin = names.get(hint.pin)
     const netIdx = pin === undefined ? -1 : nets.findIndex(pins => pins.includes(pin))
     if (netIdx < 0) throw new Error('跨线端子未连接到任何已登记节点：' + hint.pin)
-    return { row: hint.row, pin: hint.pin, netIdx, side: hint.side }
+    const heightRatio = hint.heightRatio
+    return { row: hint.row, pin: hint.pin, netIdx, side: hint.side,
+      ...(typeof heightRatio === 'number' && heightRatio >= 0.5 && heightRatio <= 2 && { heightRatio }) }
   })
 }
 
@@ -333,11 +336,9 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
 
   const columnPitch = 144
   const ratio = raw.rowGapRatio
-  if (
-    hasExplicitRows && lines.length === 2 && rows.size === 2 &&
-    typeof ratio === 'number' && ratio >= 0.5 && ratio <= 4 &&
+  const twoPhotoRows = hasExplicitRows && lines.length === 2 && rows.size === 2 &&
     lines.some(row => row.some((part, i) => part.kind === 'lamp' && row[i + 1]?.kind === 'lamp'))
-  ) {
+  if (twoPhotoRows && typeof ratio === 'number' && ratio >= 0.5 && ratio <= 4) {
     // Keep the clearance reserved for wiring even if the photo packs its rows closer.
     rowYs[1] = Math.max(rowYs[1], rowYs[0] + Math.round(ratio * columnPitch))
   }
@@ -637,12 +638,22 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
     if (candidates.length > 1) throw new Error(`第 ${hint.row} 行的 ${hint.pin} 节点有多条跨线，请用 edits 指定拐角`)
     if (candidates[0].side) throw new Error(`第 ${hint.row} 行的 ${hint.pin} 节点重复指定跨线`)
     candidates[0].side = hint.side
+    candidates[0].heightRatio = hint.heightRatio
   }
   for (const [r, tasks] of Array.from(bridgesByRow.entries()).sort(([a], [b]) => a - b)) {
     tasks.sort((p, q) => Number(Boolean(q.side)) - Number(Boolean(p.side)) ||
       p.minX - q.minX || p.maxX - q.maxX || p.netIdx - q.netIdx)
     const occupied = new Map<string, { minX: number; maxX: number }[]>()
+    const separateSides = twoPhotoRows && bridgesByRow.size === 1 && tasks.every(t => t.side) &&
+      new Set(tasks.map(t => t.side)).size === tasks.length
     for (const task of tasks) {
+      let offset = 74
+      if (separateSides && task.heightRatio !== undefined) {
+        const nextRowY = rowYs[task.side === 'above' ? r - 1 : r + 1]
+        // Preserve enough clearance around the other row's components and captions.
+        const limit = nextRowY === undefined ? Infinity : Math.abs(nextRowY - rowYs[r]) - 64
+        offset = Math.max(offset, Math.min(limit, Math.round(columnPitch * task.heightRatio)))
+      }
       let placed = false
       for (let lane = 0; lane < 8 && !placed; lane++) {
         for (const side of task.side ? [task.side] : ['above', 'below']) {
@@ -651,8 +662,7 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
           if (spans.some((s) => task.minX <= s.maxX && s.minX <= task.maxX)) {
             continue
           }
-          const rawY =
-            side === 'above' ? rowYs[r] - 74 - lane * 24 : rowYs[r] + 74 + lane * 24
+          const rawY = rowYs[r] + (side === 'above' ? -1 : 1) * (offset + lane * 24)
           const corridorY = Math.max(14, rawY)
           const jcA = addJunction(task.a.x, corridorY)
           const jcB = addJunction(task.b.x, corridorY)

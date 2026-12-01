@@ -103,7 +103,7 @@ export const CanvasWorkspace = ({
           <span>{t('circuitConversation')}</span>
         </button>
       </header>
-      <section className={styles.sheet} data-canvas-sheet="" aria-label={t('canvasName')}>
+      <section className={styles.sheet} data-canvas-sheet="" data-photo-reading={Boolean(!building && canvas?.drawing?.uploadId)} aria-label={t('canvasName')}>
         <div className={styles.board}>
           <CircuitCanvas
             key={(session?.id ?? 'new') + '/' + (canvas?.drawing?.uploadId ?? '')}

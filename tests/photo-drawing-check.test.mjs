@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { test } from 'node:test'
+import { paper, schematic, threeLampPaper } from './fixtures/printed-paper.mjs'
 
 const resolver = registerHooks({
   resolve(id, context, next) {
@@ -14,7 +15,7 @@ const { emptyWorkspace } = await import('../src/features/experiment/editorGraph.
 const { photoReadingStream, PhotoReadingFormatError } = await import('../src/services/api/photoReadingStream.ts')
 resolver.deregister()
 
-async function readCandidate(text, stop_reason = 'end_turn') {
+async function readCandidate(text, stop_reason = 'end_turn', previousDiagram) {
   async function* events() {
     yield { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }
     for (let i = 0; i < text.length; i += 9) {
@@ -24,7 +25,7 @@ async function readCandidate(text, stop_reason = 'end_turn') {
     yield { type: 'message_delta', delta: { stop_reason } }
     yield { type: 'message_stop' }
   }
-  return Array.fromAsync(photoReadingStream(events()))
+  return Array.fromAsync(photoReadingStream(events(), previousDiagram))
 }
 
 test('a complete private photo reading emits only the model candidate, including split double-bar tool text', async () => {
@@ -53,61 +54,49 @@ test('a complete private photo reading emits only the model candidate, including
   assert.match(clarified[0].content_block.text, /交点是否有实心点/)
 })
 
-function paper(width = 510, height = 310) {
-  const data = new Uint8ClampedArray(width * height * 4).fill(255)
-  function stroke(x, y, u, v, size = 3, color = 0) {
-    const dx = u - x,
-      dy = v - y,
-      squared = dx * dx + dy * dy
-    for (
-      let py = Math.max(0, Math.floor(Math.min(y, v) - size));
-      py <= Math.min(height - 1, Math.max(y, v) + size);
-      py++
-    ) {
-      for (
-        let px = Math.max(0, Math.floor(Math.min(x, u) - size));
-        px <= Math.min(width - 1, Math.max(x, u) + size);
-        px++
-      ) {
-        const t = squared ? Math.max(0, Math.min(1, ((px - x) * dx + (py - y) * dy) / squared)) : 0
-        if (Math.hypot(px - x - t * dx, py - y - t * dy) <= size / 2)
-          data.fill(color, (py * width + px) * 4, (py * width + px) * 4 + 3)
-      }
-    }
+test('photo-side pins and explicit AI corrections preserve all other observed fields', async () => {
+  const candidate = {
+    label: '原图',
+    rows: [[{ id: 'E', kind: 'cell', aSide: 'right', params: { voltage: 4.5 } },
+      { id: 'S', kind: 'switch', aSide: 'right' }],
+      ['L1', 'L2', 'L3'].map(id => ({ id, kind: 'lamp' }))],
+    nets: [['E.right', 'S.left'], ['E.left', 'L1.left'], ['S.right', 'L3.right']],
+    openSwitches: ['S'], bridges: [], rowGapRatio: 2.4,
   }
-  function circle(x, y, r) {
-    for (let i = 0; i < 90; i++) {
-      const a = (i * Math.PI) / 45,
-        b = ((i + 1) * Math.PI) / 45
-      stroke(x + r * Math.cos(a), y + r * Math.sin(a), x + r * Math.cos(b), y + r * Math.sin(b))
-    }
+  const previous = (await readCandidate(JSON.stringify(candidate)))[0].content_block.input.diagrams[0]
+  const replace = {
+    nets: [['E.right', 'S.left'], ['E.left', 'L1.left', 'L2.right', 'L3.left'],
+      ['S.right', 'L1.right', 'L2.left', 'L3.right']],
+    bridges: [{ row: 1, pin: 'L1.left', side: 'below', heightRatio: 0.65 },
+      { row: 1, pin: 'S.right', side: 'above', heightRatio: 0.85 }],
   }
-  return { width, height, data, stroke, circle }
-}
-
-function schematic(lamps) {
-  const p = paper()
-  const { stroke, circle } = p
-  stroke(40, 70, 150, 70)
-  stroke(150, 56, 150, 84)
-  stroke(168, 49, 168, 91)
-  stroke(168, 70, 237, 70)
-  stroke(237, 48, 275, 70)
-  circle(275, 70, 8)
-  stroke(283, 70, 470, 70)
-  stroke(40, 70, 40, 230)
-  stroke(470, 70, 470, 230)
-  let end = 40
-  for (const x of lamps) {
-    stroke(end, 230, x - 22, 230)
-    circle(x, 230, 22)
-    stroke(x - 12, 218, x + 12, 242)
-    stroke(x - 12, 242, x + 12, 218)
-    end = x + 22
+  const full = (await readCandidate(JSON.stringify({ ...candidate, ...replace })))[0].content_block.input
+  const patch = JSON.stringify({ replace })
+  const fixed = (await readCandidate(patch, 'end_turn', previous))[0].content_block.input
+  assert.deepEqual(fixed, full)
+  const [diagram] = fixed.diagrams
+  assert.deepEqual(diagram.nets, [['E.a', 'S.b'], ['E.b', 'L1.a', 'L2.b', 'L3.a'], ['S.a', 'L1.b', 'L2.a', 'L3.b']])
+  assert.deepEqual(diagram.bridges, [{ ...replace.bridges[0], pin: 'L1.a' }, { ...replace.bridges[1], pin: 'S.a' }])
+  assert.equal(diagram.rows[0][0].params.voltage, 4.5)
+  assert.deepEqual(previous.nets[1], ['E.b', 'L1.a'])
+  const draw = diagram => executeCircuitTool('read_uploaded_circuits', { choice: false, diagrams: [diagram] },
+    emptyWorkspace(), { upload: new UploadedCircuits(false) })
+  assert.equal(draw(diagram).isError, false)
+  const duplicate = (await readCandidate(JSON.stringify({ ...candidate, nets: [['E.right', 'E.a']] })))[0].content_block.input.diagrams[0]
+  assert.match(draw(duplicate).output, /同一个端子/)
+  await assert.rejects(readCandidate(patch), /首次读图/)
+  for (const invalid of ['{"replace":{}}', '{"replace":{"unknown":[]}}', '{"replace":{"nets":[]},"rows":[]}',
+    '{"replace":{"__proto__":{}}}', '{"nets":[]}']) {
+    await assert.rejects(readCandidate(invalid, 'end_turn', previous), PhotoReadingFormatError)
   }
-  stroke(end, 230, 470, 230)
-  return p
-}
+  const rotated = { ...candidate, rows: [[{ id: 'E', kind: 'cell', aSide: 'top' }, { id: 'S', kind: 'switch', aSide: 'bottom' }]],
+    nets: [['E.top', 'S.top'], ['E.bottom', 'S.bottom']] }
+  assert.deepEqual((await readCandidate(JSON.stringify(rotated)))[0].content_block.input.diagrams[0].nets,
+    [['E.a', 'S.b'], ['E.b', 'S.a']])
+  for (const pin of ['E.top', 'missing.left']) {
+    await assert.rejects(readCandidate(JSON.stringify({ ...candidate, nets: [[pin, 'L1.a']] })), PhotoReadingFormatError)
+  }
+})
 
 test('photo auditing can reject an AI drawing but only an AI tool call can publish one', () => {
   const paper = schematic([125, 335])
@@ -150,7 +139,20 @@ test('photo auditing can reject an AI drawing but only an AI tool call can publi
   assert.equal(wrong.isError, true)
   assert.match(wrong.output, /刀片有可见间隙/)
   assert.match(wrong.output, /连续导线漏录/)
+  assert.match(wrong.output, /A 上方.*跨线/)
   assert.equal(wrong.workspace, base)
+  assert.ok(upload.awaitingRead)
+  const unbuildable = model(
+    [['B.a', 'K.b'], ['B.b', 'A.a'], ['A.b', 'D.a'], ['D.b', 'K.a']],
+    [],
+    [{ row: 1, pin: 'D.b', side: 'below' }]
+  )
+  assert.equal(unbuildable.isError, true)
+  assert.match(unbuildable.output, /没有属于 D.b 节点的跨线/)
+  assert.match(unbuildable.output, /刀片有可见间隙/)
+  assert.match(unbuildable.output, /连续导线漏录/)
+  assert.match(unbuildable.output, /A 上方.*跨线/)
+  assert.equal(unbuildable.workspace, base)
   assert.ok(upload.awaitingRead)
   const nets = [
     ['B.a', 'K.b'],
@@ -174,14 +176,11 @@ test('unclear and blank photos have no optical veto', () => {
 })
 
 test('a verified two-row photo uses an optional AI row spacing without changing symbols or jumpers', async () => {
-  const photo = schematic([150, 220, 290])
-  photo.stroke(185, 230, 185, 152)
-  photo.stroke(185, 152, 470, 152)
-  photo.stroke(40, 230, 40, 274)
-  photo.stroke(40, 274, 255, 274)
-  photo.stroke(255, 274, 255, 230)
+  const photo = threeLampPaper()
   const check = checkPrintedWiring(photo)
   assert.match(check.landmarks, /相邻灯泡中心距的 2\.29 倍/)
+  assert.match(check.landmarks, /上方[^。]*1\.11 倍/)
+  assert.match(check.landmarks, /下方[^。]*0\.63 倍/)
   const candidate = {
     label: '原图',
     rows: [[{ id: 'E', kind: 'cell', aSide: 'right' }, { id: 'S', kind: 'switch', aSide: 'right' }],
@@ -190,8 +189,8 @@ test('a verified two-row photo uses an optional AI row spacing without changing 
     openSwitches: ['S'],
     bridges: [{ row: 1, pin: 'L1.a', side: 'below' }, { row: 1, pin: 'L1.b', side: 'above' }],
   }
-  async function draw(rowGapRatio) {
-    const events = await readCandidate(JSON.stringify({ ...candidate, rowGapRatio }))
+  async function draw(rowGapRatio, bridges = candidate.bridges) {
+    const events = await readCandidate(JSON.stringify({ ...candidate, bridges, rowGapRatio }))
     const block = events[0].content_block
     const upload = new UploadedCircuits(false)
     upload.photoCheck = check
@@ -208,6 +207,13 @@ test('a verified two-row photo uses an optional AI row spacing without changing 
   assert.deepEqual(spaced.wires, legacy.wires)
   assert.deepEqual(spaced.parts.map(({ y, ...p }) => p), legacy.parts.map(({ y, ...p }) => p))
   assert.equal(part(spaced, 'S').closed, false)
+  const shaped = await draw(2.29, candidate.bridges.map(b => ({ ...b, heightRatio: b.side === 'above' ? 1.11 : 0.63 })))
+  assert.deepEqual(shaped.wires, spaced.wires)
+  const lampY = part(shaped, 'L1').y
+  const strokeYs = shaped.parts.filter(p => p.kind === 'junction').map(p => p.y)
+  assert.ok(strokeYs.includes(lampY - Math.round(144 * 1.11)))
+  assert.ok(strokeYs.includes(lampY + Math.round(144 * 0.63)))
+  assert.deepEqual(await draw(2.29, candidate.bridges.map(b => ({ ...b, heightRatio: 1000 }))), spaced)
   for (const unusable of [0.5, -1, 1000, '2.29']) {
     assert.deepEqual(await draw(unusable), legacy)
   }

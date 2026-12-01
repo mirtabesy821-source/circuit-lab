@@ -69,7 +69,7 @@ const Turn = memo(function Turn({
                   stage: t(roundLabels[round.stage]), output: seconds(round.firstOutputMs), content: seconds(round.firstContentMs),
                   remaining: seconds(round.durationMs !== undefined && round.firstOutputMs !== undefined
                     ? round.durationMs - round.firstOutputMs : undefined), total: seconds(round.durationMs),
-                })}</li>)}
+                })}{round.validationIssue && <div>{t('photoValidationIssue', { reason: round.validationIssue })}</div>}</li>)}
               </ol>
             </>}
           </details>

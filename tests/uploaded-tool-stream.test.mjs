@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { registerHooks, stripTypeScriptTypes } from 'node:module'
 import { test } from 'node:test'
+import { threeLampPaper } from './fixtures/printed-paper.mjs'
 
 const src = new URL('../src/', import.meta.url).href
 globalThis.__API_ORIGIN__ = ''
@@ -117,7 +118,21 @@ test('client round timing ignores empty protocol frames and separates initial th
 })
 
 async function sendPhoto(t, responseBlocks, firstResponse = stream([native('read_uploaded_circuits', observation)]),
-  { sessionId = null, fileId = 'file-question', prompt = '' } = {}) {
+  { sessionId = null, fileId = 'file-question', prompt = '', raster } = {}) {
+  if (raster) {
+    const doc = globalThis.document
+    const originalBitmap = globalThis.createImageBitmap
+    globalThis.createImageBitmap = async () => ({ width: raster.width, height: raster.height, close() {} })
+    globalThis.document = { ...doc, createElement(tag) {
+      assert.equal(tag, 'canvas')
+      return { getContext: () => ({ fillRect() {}, drawImage() {}, getImageData: () => raster }) }
+    } }
+    t.after(() => {
+      globalThis.document = doc
+      if (originalBitmap) globalThis.createImageBitmap = originalBitmap
+      else delete globalThis.createImageBitmap
+    })
+  }
   const requests = [], files = [], visible = [], drawingsAtRequest = [], timingsAtRequest = [], skillLoads = []
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url.endsWith('/files')) {
@@ -156,13 +171,46 @@ async function sendPhoto(t, responseBlocks, firstResponse = stream([native('read
   assert.deepEqual(requests[0].messages.at(-1).content[0], {
     type: 'image', source: { type: 'file', file_id: fileId },
   })
-  assert.ok(requests[0].tools.some(tool => tool.name === 'read_uploaded_circuits'))
+  if (raster) assert.deepEqual(requests[0].tools, [])
+  else assert.ok(requests[0].tools.some(tool => tool.name === 'read_uploaded_circuits'))
   const leak = visible.find(text => /DSML|[｜|]|compose_circuit/.test(text))
   assert.equal(leak, undefined, `displayed protocol text: ${leak?.slice(0, 80)}`)
   return { requests, reply, drawingsAtRequest, timingsAtRequest, skillLoads, sessionId: activeId }
 }
 
 const nativeCompose = native('compose_circuit', circuit)
+test('checked photo retries preserve AI-observed voltage and defer thinking until answer', async t => {
+  const { thinking } = useSettings.getState()
+  useSettings.setState({ thinking: true })
+  t.after(() => useSettings.setState({ thinking }))
+  const candidate = {
+    label: '原图',
+    rows: [[{ id: 'E', kind: 'cell', aSide: 'right', params: { voltage: 4.5 } },
+      { id: 'S', kind: 'switch', aSide: 'right' }],
+      ['L1', 'L2', 'L3'].map(id => ({ id, kind: 'lamp' }))],
+    nets: [['E.right', 'S.left'], ['E.left', 'L1.left', 'L2.right', 'L3.left'],
+      ['S.right', 'L1.right', 'L2.left', 'L3.right']],
+    openSwitches: [], bridges: [{ row: 1, pin: 'L1.left', side: 'above' }, { row: 1, pin: 'L1.right', side: 'below' }],
+  }
+  const corrections = [
+    { openSwitches: ['S'] },
+    { bridges: [{ row: 1, pin: 'L1.left', side: 'below' }, { row: 1, pin: 'L1.right', side: 'above' }] },
+  ]
+  const { reply, requests, drawingsAtRequest } = await sendPhoto(t, round => round <= 3
+    ? [JSON.stringify({ replace: corrections[round - 2] })] : [finalText],
+    stream([JSON.stringify(candidate)]), { raster: threeLampPaper() })
+  assert.equal(reply.status, 'done', reply.error?.message)
+  assert.deepEqual(requests.map(request => request.thinking.type), ['disabled', 'disabled', 'disabled', 'enabled'])
+  assert.deepEqual(drawingsAtRequest.slice(0, 3), [undefined, undefined, undefined])
+  const graph = drawingsAtRequest[3].graphs[0]
+  assert.equal(graph.parts.find(part => part.id === 'E').params.voltage, 4.5)
+  assert.equal(graph.parts.find(part => part.id === 'S').closed, false)
+  assert.deepEqual(reply.photoTiming.rounds.map(round => round.stage), ['read', 'correct', 'correct', 'answer'])
+  assert.match(reply.photoTiming.rounds[0].validationIssue, /刀片|断开/)
+  assert.match(reply.photoTiming.rounds[1].validationIssue, /跨线/)
+  assert.equal(reply.photoTiming.rounds[2].validationIssue, undefined)
+})
+
 for (const [name, blocks] of [
   ['an uploaded image draws the recorded circuit from a tool call streamed in text', [envelope]],
   ['double-bar tool markers are consumed without leaking protocol text', [envelope.replaceAll('｜DSML｜', '｜｜DSML｜｜')]],

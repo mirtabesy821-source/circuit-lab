@@ -1266,7 +1266,16 @@ export function executeCircuitTool(
       const result = executeCircuitTool('compose_circuit', {
         ...drawing, components, nets: drawing.nets === undefined ? nets : drawing.nets,
       }, workspace, options)
-      if (automatic && result.isError) upload.discardRejectedReading()
+      if (automatic && result.isError) {
+        // Rendering may fail before the optical check sees a graph. Inspect the submitted
+        // observation too, so the next reading can fix the wiring as well as the layout.
+        const issues = upload.awaitingDrawing ? upload.photoCheck?.reviewRejectedReading(diagram) : undefined
+        upload.discardRejectedReading()
+        if (issues?.length) {
+          const { error } = JSON.parse(result.output)
+          return { ...result, output: JSON.stringify({ error: [error, ...issues].join('；') }) }
+        }
+      }
       return result
     }
     if (upload && name === 'answer_uploaded_options') {

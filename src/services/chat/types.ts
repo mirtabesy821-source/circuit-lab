@@ -85,6 +85,7 @@ export type PhotoRoundTiming = {
   firstOutputMs?: number
   firstContentMs?: number
   durationMs?: number
+  validationIssue?: string
 }
 
 export type PhotoTiming = {

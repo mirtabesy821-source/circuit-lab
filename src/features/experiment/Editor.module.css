@@ -374,6 +374,7 @@ body[data-ds-dark-theme] .pinLabel[data-polarity='pos'] {
   }
 }
 .symbolEditDetail,
+[data-photo-reading='true'] .pinLabel[data-edit-detail='true'],
 .pin[data-spare='true'] .socket,
 .pin[data-spare='true'] .pinLabel,
 [data-measurement='true'] .pin[data-joined='true'][data-dot='false'] .socket {

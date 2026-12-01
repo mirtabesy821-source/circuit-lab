@@ -283,7 +283,13 @@ function unions(n: number) {
 }
 
 type Contact = Dot & { h: number; v: number; ambiguous: boolean }
-export type PhotoDrawingCheck = { landmarks: string; verify(graph: CircuitGraph): void }
+type ReadPart = { id: string; kind: string; flipped?: boolean; rotation?: number; closed?: boolean }
+type Reading = { rows: string[][]; components?: ReadPart[]; nets: string[][]; openSwitches: string[] }
+export type PhotoDrawingCheck = {
+  landmarks: string
+  verify(graph: CircuitGraph): void
+  reviewRejectedReading(reading: Reading): string[]
+}
 
 function traceDiagram(
   m: Mask,
@@ -456,20 +462,18 @@ function traceDiagram(
   }
   rows.forEach((row) => row.sort((a, b) => a.x - b.x))
 
-  // Only evaluate a drawing supplied by the model. No pixel coordinates or wires are exported.
-  function verify(graph: CircuitGraph) {
-    const aiRows = visualRows(graph)
+  function findings(aiRows: ReadPart[][], groups: Map<string, string>, graph?: CircuitGraph) {
     if (aiRows.length !== rows.length || rows.some((row, i) => row.length !== aiRows[i].length)) {
-      throw new Error('元件行列与纸面不符。请按原图从上到下、从左到右核对每行元件。')
+      return ['元件行列与纸面不符。请按原图从上到下、从左到右核对每行元件']
     }
-    const groups = wireNodeGroups(graph)
-    const terminals: { pin: string; source: number; candidate: string | undefined }[] = []
+    const terminals: { label: string; source: number; candidate: string | undefined }[] = []
     const issues: string[] = []
     for (const [i, row] of rows.entries()) {
       for (const [j, symbol] of row.entries()) {
-        const ai = graph.parts.find((p) => p.id === aiRows[i][j])!
+        const ai = aiRows[i][j]
         if (ai.kind !== symbol.kind || (ai.rotation ?? 0) !== 0) {
-          throw new Error(`请重看第 ${i + 1} 排第 ${j + 1} 个元件的类型和放置方向。`)
+          issues.push(`请重看第 ${i + 1} 排第 ${j + 1} 个元件的类型和放置方向`)
+          continue
         }
         if (symbol.kind !== 'lamp' && Boolean(ai.flipped) !== symbol.flipped) {
           issues.push(
@@ -482,45 +486,62 @@ function traceDiagram(
         if (symbol.kind === 'switch' && ai.closed)
           issues.push(ai.id + ' 的刀片有可见间隙，应保留断开初态')
         for (const [k, line] of [symbol.left, symbol.right].entries()) {
-          const expectedA =
-            (k === 0) !== (symbol.kind === 'lamp' ? Boolean(ai.flipped) : symbol.flipped)
-          const pin = ai.id + (expectedA ? '.a' : '.b')
-          terminals.push({ pin, source: nets.root(line), candidate: groups.get(pin) })
+          const left = k === 0
+          const pin = ai.id + (left !== Boolean(ai.flipped) ? '.a' : '.b')
+          terminals.push({ label: ai.id + (left ? ' 左端' : ' 右端'), source: nets.root(line), candidate: groups.get(pin) })
         }
       }
     }
-    let missing = 0,
-      extra = 0
+    const split = new Map<number, string>()
+    const merged = new Map<string, string>()
+    const affected = new Set<number>()
     terminals.forEach((a, i) => {
       for (const b of terminals.slice(i + 1)) {
         const paper = a.source === b.source
         const connected = a.candidate !== undefined && a.candidate === b.candidate
-        if (paper && !connected && missing++ < 2)
-          issues.push(a.pin + ' 与 ' + b.pin + ' 的连续导线漏录')
-        if (!paper && connected && extra++ < 1)
-          issues.push(a.pin + ' 与 ' + b.pin + ' 之间多录了直连')
+        if (paper === connected) continue
+        affected.add(a.source)
+        affected.add(b.source)
+        if (paper && !split.has(a.source))
+          split.set(a.source, a.label + ' 与 ' + b.label + ' 的连续导线漏录')
+        if (a.candidate !== undefined && connected && !merged.has(a.candidate))
+          merged.set(a.candidate, a.label + ' 与 ' + b.label + ' 之间多录了直连')
       }
     })
+    const feedback = [...issues.slice(0, 4), ...[...split.values()].slice(0, 3), ...[...merged.values()].slice(0, 2)]
     // Compare visible horizontal jumpers crossing a lamp's column, including which side they use.
     const lampRows = rows.filter((row) => row.some((part) => part.kind === 'lamp'))
-    if (!issues.length && lampRows.length === 1) {
+    if (lampRows.length === 1) {
       const row = lampRows[0]
       const rowIndex = rows.indexOf(row)
-      const { routes } = routeCircuit(
+      const routes = graph && routeCircuit(
         graph.parts,
         graph.wires,
         Math.max(320, ...graph.parts.map((p) => p.y + 70)),
         Math.max(540, ...graph.parts.map((p) => p.x + 90))
-      )
+      ).routes
+      const bridgeIssues = new Map<string, string>()
       for (const line of lines) {
         const stroke = allLines[line]
         if (!stroke.h || rows.some((parts) => Math.abs(stroke.at - parts[0].y) <= r)) continue
-        const onNet = terminals.find((pin) => pin.source === nets.root(line))
+        const source = nets.root(line)
+        const onNet = terminals.find((pin) => pin.source === source)
         if (!onNet) continue
         for (const [j, lamp] of row.entries()) {
           if (lamp.kind !== 'lamp' || lamp.x - r < stroke.lo || lamp.x + r > stroke.hi) continue
-          const part = graph.parts.find((p) => p.id === aiRows[rowIndex][j])!
+          const ai = aiRows[rowIndex][j]
+          if (ai.kind !== 'lamp' || (ai.rotation ?? 0) !== 0) continue
           const above = stroke.at < lamp.y
+          const key = source + '/' + above
+          if (bridgeIssues.has(key)) continue
+          const where = `经过 ${ai.id} ${above ? '上方' : '下方'}的跨线`
+          // A split or merged node has no single matching route yet. Point out its visible stroke
+          // without attributing a rendered wire to the wrong net.
+          if (!graph || !routes || affected.has(source)) {
+            bridgeIssues.set(key, `沿${where}核对两端转角及接入点`)
+            continue
+          }
+          const part = graph.parts.find((p) => p.id === ai.id)!
           const matched = routes.some(
             (path, i) =>
               groups.get(graph.wires[i][0]) === onNet.candidate &&
@@ -536,12 +557,17 @@ function traceDiagram(
               })
           )
           if (!matched)
-            issues.push(
-              `核对经过 ${part.id} ${above ? '上方' : '下方'}的跨线，检查它实际接入的节点与 bridges.side`
-            )
+            bridgeIssues.set(key, `核对${where}，检查它实际接入的节点与 bridges.side`)
         }
       }
+      feedback.push(...[...bridgeIssues.values()].slice(0, 3))
     }
+    return feedback
+  }
+  function verify(graph: CircuitGraph) {
+    const parts = new Map(graph.parts.map(p => [p.id, p]))
+    const modelRows = visualRows(graph).map(ids => ids.map(id => parts.get(id)!))
+    const issues = findings(modelRows, wireNodeGroups(graph), graph)
     if (issues.length)
       throw new Error(
         '请对照原照片重读，不要套用等效图：' +
@@ -549,32 +575,40 @@ function traceDiagram(
           '。沿各跨线核定两端，用实际行序、nets、openSwitches 与 bridges 重新提交。'
       )
   }
+  function reviewRejectedReading(reading: Reading) {
+    if (!reading.components) return []
+    const parts = new Map(reading.components.map(p => [p.id, { ...p, closed: !reading.openSwitches.includes(p.id) }]))
+    const modelRows = reading.rows.map(ids => ids.map(id => parts.get(id)!))
+    const groups = new Map(reading.nets.flatMap(net => net.map(pin => [pin, net[0]] as const)))
+    return findings(modelRows, groups)
+  }
   const landmarks = rows.flatMap((row, i) => row.flatMap((part, j) => {
     const side = part.flipped ? '右' : '左'
     if (part.kind === 'cell') return [`第${i + 1}排第${j + 1}个元件长极板在${side}`]
     if (part.kind === 'switch') return [`第${i + 1}排第${j + 1}个元件刀片断开，支点在${side}`]
     return []
   }))
-  if (rows.length === 2) {
-    const lampSpacings = rows.flatMap(row => row.flatMap((part, i) =>
-      part.kind === 'lamp' && row[i + 1]?.kind === 'lamp' ? [row[i + 1].x - part.x] : []))
-    if (lampSpacings.length && Math.max(...lampSpacings) <= 1.15 * Math.min(...lampSpacings)) {
-      const meanSpacing = lampSpacings.reduce((total, gap) => total + gap, 0) / lampSpacings.length
-      const ratio = (rows[1][0].y - rows[0][0].y) / meanSpacing
-      landmarks.push(`两排中心线间距约为相邻灯泡中心距的 ${ratio.toFixed(2)} 倍，请对照原照片确认`)
-    }
+  const lampSpacings = rows.flatMap(row => row.flatMap((part, i) =>
+    part.kind === 'lamp' && row[i + 1]?.kind === 'lamp' ? [row[i + 1].x - part.x] : []))
+  const meanSpacing = rows.length === 2 && lampSpacings.length && Math.max(...lampSpacings) <= 1.15 * Math.min(...lampSpacings)
+    ? lampSpacings.reduce((total, gap) => total + gap, 0) / lampSpacings.length : undefined
+  if (meanSpacing) {
+    const ratio = (rows[1][0].y - rows[0][0].y) / meanSpacing
+    landmarks.push(`两排中心线间距约为相邻灯泡中心距的 ${ratio.toFixed(2)} 倍，请对照原照片确认`)
   }
   for (const row of rows.filter(parts => parts.some(p => p.kind === 'lamp'))) {
     for (const above of [true, false]) {
-      const crosses = lines.some(i => {
-        const line = allLines[i]
-        return line.h && (line.at < row[0].y) === above && !rows.some(other => Math.abs(line.at - other[0].y) <= r) &&
-          row.some(p => p.kind === 'lamp' && p.x - r > line.lo && p.x + r < line.hi)
-      })
-      if (crosses) landmarks.push(`灯泡排${above ? '上方' : '下方'}有跨过灯泡的长横线，请从原图核对两端接点`)
+      const crossings = lines.map(i => allLines[i]).filter(line => line.h && (line.at < row[0].y) === above &&
+        !rows.some(other => Math.abs(line.at - other[0].y) <= r) &&
+        row.some(p => p.kind === 'lamp' && p.x - r > line.lo && p.x + r < line.hi))
+      if (crossings.length) {
+        const height = meanSpacing && crossings.length === 1
+          ? `，距灯泡中心线约为相邻灯距的 ${(Math.abs(crossings[0].at - row[0].y) / meanSpacing).toFixed(2)} 倍` : ''
+        landmarks.push(`灯泡排${above ? '上方' : '下方'}有跨过灯泡的长横线${height}，请从原图核对两端接点`)
+      }
     }
   }
-  return { verify, landmarks: landmarks.join('。') }
+  return { verify, reviewRejectedReading, landmarks: landmarks.join('。') }
 }
 
 /** Recognize a single, axis-aligned printed schematic made of crossed-circle lamps,

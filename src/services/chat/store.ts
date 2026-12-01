@@ -104,9 +104,9 @@ const photoReadingPrompt = [
 const singlePhotoPrompt = [
   '你是电路抄图员。直接看原照片，只返回一个 JSON 对象，稍后另行解题。保留题图符号；未标名的电源、开关、灯泡用 E、S、L1/L2 等教材符号。',
   '若只有两排元件，且同排相邻两灯的中心间距清晰、大致等距，可填 rowGapRatio = 两排中心线的垂直距离 ÷ 相邻两灯的水平中心距。核对原照后填数字，估不准则省略。',
-  '字段 label 为图名，rows 为从上到下的元件行，每行从左到右填对象 {id,kind,aSide?,params?}。kind 用 cell、switch 或 lamp。电池正极 a 在长极板侧，开关 a 在刀片固定支点侧，用 aSide 标 left/right/top/bottom。灯默认 a 左 b 右。params 只填看清的 voltage 或 resistance。',
-  'nets 是端子组的数组。沿照片中每条连续导线走过所有转角和支接点，直到元件端子；把同一导线接到的所有 id.a/id.b 放入同一组。元件内部不连入 nets。逐条追踪跨过中间元件的长横线，不能把每对相邻元件简单分为一组。',
-  'openSwitches 填照片中断开的开关 ID。bridges 逐条登记跨线，用 {row,pin,side} 标明跨过的元件行（从 0 起）、该导线上一个已登记端子、所在侧 above/below。没有时填 []。图中初态以照片为准。无法辨认关键接点时只返回 {"question":"具体疑点"}。',
+  '先看题干和图上的数值，把明确给出的电源电压（单位 V）填入该电池的 params.voltage。只录入看清的参数，校正接线时保留它们。label 为图名，rows 从上到下、从左到右填写 {id,kind,aSide?,params?}；kind 用 cell、switch 或 lamp。aSide 标电池长极板或刀片固定支点在纸面的 left/right/top/bottom；灯默认 a 在左。',
+  'nets 按纸面端子方位记录，不必换算 a/b。沿连续导线追过所有转角与支点，把它接到的全部 id.left/id.right（竖放时 id.top/id.bottom）归为一组。逐条追踪跨过灯泡的长线；元件内部不计入导线。',
+  'openSwitches 填原图断开的开关 ID。bridges 逐条用 {row,pin,side} 标明被跨元件行（从 0 起）、该导线上一个纸面端子及 above/below。横线距灯排中心线的垂直距离除以相邻灯泡的水平中心距，能估准时填入该条跨线的 heightRatio。没有跨线或断开开关时相应字段填 []。关键接点辨不清时只返回 {"question":"具体疑点"}。',
 ].join('\n')
 
 function checkedPhotoGraph(graph: CircuitGraph, compact: boolean) {
@@ -1383,6 +1383,15 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   let publishedWorkspace = resumedDrawing
   const startedAt = performance.now() - (priorTiming?.totalMs ?? priorTiming?.drawingMs ?? 0)
   const elapsed = () => Math.round(performance.now() - startedAt)
+  const notePhotoIssue = (message: string) => {
+    const rounds = reply.photoTiming?.rounds
+    const last = rounds?.at(-1)
+    if (rounds && last) {
+      reply = { ...reply, photoTiming: { ...reply.photoTiming, rounds: [
+        ...rounds.slice(0, -1), { ...last, validationIssue: message.slice(0, 360) },
+      ] } }
+    }
+  }
   let requestCount = priorTiming?.rounds?.length ?? 0
   let firstRequestMs = priorTiming?.firstRequestMs
   let firstResponseMs = priorTiming?.firstResponseMs
@@ -1528,6 +1537,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
 
         let correctedStep: ReturnType<typeof pendingStep>
         let previousToolFailure: string | undefined
+        let previousDiagram: Record<string, unknown> | undefined
         let retriedPhotoFormat = false
         for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
           let roundStart = reply.blocks.length
@@ -1550,8 +1560,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             !checkedSingle || tool.name === 'verify_circuit' || tool.name === 'explain_fault')
           const readingMessages = upload && (upload.awaitingRead || upload.awaitingDrawing) ? photoMessages : undefined
           const jsonReading = readingMessages && upload?.awaitingRead && allowClientTools ? upload.photoCheck : undefined
-          // Transcribe a clear photo directly. A rejected candidate can use the student's thinking setting on correction.
-          const useThinking = Boolean(initial.thinking && (!readingMessages || (jsonReading && round > 0)))
+          const useThinking = Boolean(initial.thinking && !readingMessages)
           let contextMessages = readingMessages
           let system = jsonReading ? singlePhotoPrompt + '\n原图核对提示：' + jsonReading.landmarks : photoReadingPrompt
           if (!contextMessages) {
@@ -1563,7 +1572,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               roundStart = 0
             }
             answerPrompt ??= checkedSingle
-              ? '你是物理老师。学段：' + schoolStage + '。逐问直接回答并给出必要计算。nets 每组是原图的一个接线节点，画布已核验，并给出了闭合后跨电源各灯的电流方向。直接引用这些结果；只在题目另需测量时验图。参数缺失时用符号。剪断位置有歧义时指出不同线段的后果。'
+              ? '你是物理老师。学段：' + schoolStage + '。逐问作答，列必要计算。nets 每组是同一导线节点。闭合后电流方向是按已核接线推算的结果，图上是否标了箭头要看原照。判断短接依据灯两端是否被导线直接连通。需要观察电流时，可提示学生点画布的开关闭合，再点恢复。电压、电阻按题干取值，缺失时用符号。剪断位置有歧义时分线段说明。'
               : await loadAnswerPrompt()
             system = answerPrompt
             answerMessages ??= messagesForAnswer(photoMessages && request.history.length > 0
@@ -1581,7 +1590,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               system,
               messages: [...contextMessages, ...loopMessages],
               thinking: { type: useThinking ? 'enabled' : 'disabled' },
-              ...((checkedSingle || jsonReading) && useThinking ? { output_config: { effort: 'low' as const } } : {}),
+              ...(checkedSingle && useThinking ? { output_config: { effort: 'low' as const } } : {}),
               safety_check: SAFETY_CHECK,
               tools: requestTools,
               ...(!readingMessages && titleRequests.has(controller) ? { title: { enabled: true } } : {}),
@@ -1599,7 +1608,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             if (document.visibilityState === 'hidden') flush()
             else frame ||= requestAnimationFrame(flush)
           }) : providerEvents
-          const stream = jsonReading ? photoReadingStream(events) : prepared.question.files.length ? uploadedToolStream(events, clientTools) : events
+          const stream = jsonReading ? photoReadingStream(events, previousDiagram) : prepared.question.files.length ? uploadedToolStream(events, clientTools) : events
           try {
             for await (const event of stream) {
               if (event.type === 'message_start' && firstResponseMs === undefined) {
@@ -1669,7 +1678,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               }
             }
           } catch (error) {
-            if (!jsonReading || !(error instanceof PhotoReadingFormatError) || retriedPhotoFormat || round >= MAX_TOOL_ROUNDS - 1) throw error
+            if (!jsonReading || !(error instanceof PhotoReadingFormatError)) throw error
+            notePhotoIssue(error.message)
+            if (retriedPhotoFormat || round >= MAX_TOOL_ROUNDS - 1) throw error
             retriedPhotoFormat = true
             loopMessages.push({ role: 'user', content: '请对照原图重新提交完整 JSON。' + error.message })
             reply = { ...reply, blocks: reply.blocks.slice(0, roundStart), stopReason: undefined }
@@ -1783,6 +1794,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             break
           }
           if (upload && toolResults.every(result => result.is_error)) {
+            notePhotoIssue(JSON.parse(toolResults[0].content).error)
             const failed = JSON.stringify(toolCalls.map((call, index) =>
               [call.name, call.initialInput, call.jsonChunks.join(''), toolResults[index].content]))
             if (failed === previousToolFailure) {
@@ -1797,8 +1809,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             loopMessages.length = 0
             if (toolResults.some(result => result.is_error)) {
               const feedback = toolResults.map(result => JSON.parse(result.content).error).join('\n')
-              loopMessages.push({ role: 'user', content: '上一版读图为 ' + JSON.stringify(toolCalls[0].initialInput) +
-                '\n核对原图时发现：' + feedback + '\n请沿这些导线追到另一端，并返回修正后的完整 JSON。' })
+              previousDiagram = (toolCalls[0].initialInput.diagrams as Record<string, unknown>[])[0]
+              loopMessages.push({ role: 'user', content: '上一版读图为 ' + JSON.stringify(previousDiagram) +
+                '\n核对原图时发现：' + feedback + '\n请核对原照。只改有误字段可回复 {"replace":{…}}，其中每个数组填修正后的完整数组。也可重交完整图，保留题干参数。' })
             }
           } else {
             loopMessages.push(

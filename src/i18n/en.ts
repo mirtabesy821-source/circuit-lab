@@ -87,6 +87,7 @@ export const en = {
   photoReadRound: 'Reading',
   photoDrawRound: 'Drawing',
   photoCorrectRound: 'Correction',
+  photoValidationIssue: 'Correction needed: {reason}',
   photoAnswerRound: 'Answer',
   circuitConversation: 'AI chat',
   emptyConversation: 'Upload a problem to read its analysis here, or ask about a particular part of the circuit.',
