@@ -20,6 +20,7 @@ const { inspectCircuit } = await import('../src/features/experiment/inspectCircu
 const { generateSchematicVariants } =
   await import('../src/features/experiment/schematicVariants.ts')
 const { routeCircuit } = await import('../src/features/experiment/wireRoute.ts')
+const { layoutWireDrag } = await import('../src/features/experiment/dragLayout.ts')
 resolver.deregister()
 
 function connectedPinGroups(graph, base) {
@@ -240,8 +241,8 @@ test('edited appliance + lamp + switch parallel circuit yields curated clean var
   assert.ok(variants.every((v) => !FORBIDDEN_VARIANT_IDS.has(v.id)))
 })
 
-test('inline bridge-wire three-lamp parallel diagram keeps original first and offers standard layered variant', () => {
-  const inlineBridgeParallel = applyEdits(emptyGraph('三灯一字跨线并联'), [
+function inlineBridgeCircuit() {
+  return applyEdits(emptyGraph('三灯一字跨线并联'), [
     { op: 'add', kind: 'switch', id: 'S', x: 150, y: 85, closed: false },
     { op: 'add', kind: 'cell', id: 'E', x: 310, y: 85 },
     { op: 'add', kind: 'lamp', id: 'L1', x: 110, y: 265 },
@@ -275,6 +276,78 @@ test('inline bridge-wire three-lamp parallel diagram keeps original first and of
     { op: 'connect', from: 'J12.a', to: 'Jdl.a' },
     { op: 'connect', from: 'Jdl.a', to: 'Jdr.a' },
   ])
+}
+
+for (const [width, initialHeight, bottomRow] of [[560, 420, 344], [629, 366, 320]]) {
+  test('dragging lamps out of the hand-drawn row keeps parallel branches readable at width ' + width, () => {
+    const original = inlineBridgeCircuit()
+    let graph = original
+    let height = initialHeight
+    for (const [id, x, y] of [['L3', 161, 137], ['L2', 312, 245], ['L1', 243, bottomRow]]) {
+      const before = graph
+      const moved = { ...before.parts.find(p => p.id === id), x, y }
+      const previous = routeCircuit(graph.parts, graph.wires, height, width)
+      height = Math.max(height, y + partInsets(moved.kind).bottom + 16)
+      graph = { ...graph, parts: layoutWireDrag(graph.parts, graph.wires, moved, height, width, { previous }) }
+      assert.deepEqual(graph.parts.map(p => p.id), original.parts.map(p => p.id))
+      for (const part of graph.parts.filter(p => p.kind !== 'junction')) {
+        const previous = before.parts.find(p => p.id === part.id)
+        assert.deepEqual(part, part.id === id ? moved : previous)
+      }
+      const routed = routeCircuit(graph.parts, graph.wires, height, width)
+      assert.equal(routed.crowded, false, id + ' leaves overlapping wires or an obstructed route')
+      assert.ok(routed.routes.every(r => r.full === r.visible), id + ' leaves crossing wires')
+      const bends = routed.routes.reduce((sum, r) => sum + r.points.length - 2, 0)
+      assert.ok(bends <= 12, id + ' leaves ' + bends + ' bends in the three-lamp drawing')
+    }
+  })
+}
+
+test('nudging a lamp in a saved tangled drawing releases its old wire corners', () => {
+  const graph = applyEdits(inlineBridgeCircuit(), [
+    { op: 'move', id: 'L3', x: 161, y: 137 },
+    { op: 'move', id: 'L2', x: 312, y: 245 },
+    { op: 'move', id: 'L1', x: 243, y: 320 },
+  ])
+  const previous = routeCircuit(graph.parts, graph.wires, 420, 560)
+  assert.ok(previous.crowded)
+  const lamp = graph.parts.find(p => p.id === 'L1')
+  const parts = layoutWireDrag(graph.parts, graph.wires, { ...lamp, x: 252 }, 420, 560, { previous })
+  const routed = routeCircuit(parts, graph.wires, 420, 560)
+  assert.equal(routed.crowded, false)
+  assert.ok(routed.routes.every(r => r.full === r.visible))
+  assert.deepEqual(connectedPinGroups({ ...graph, parts }, graph), connectedPinGroups(graph, graph))
+})
+
+test('a manually dragged junction follows the pointer without moving neighboring components or taps', () => {
+  const { parts, wires } = inlineBridgeCircuit()
+  const tap = parts.find(p => p.id === 'J12')
+  const moved = { ...tap, x: 183, y: 245 }
+  const expected = parts.map(p => p === tap ? moved : p)
+  for (const preview of [true, false]) {
+    assert.deepEqual(layoutWireDrag(parts, wires, moved, 420, 560, { preview }), expected)
+  }
+})
+
+test('moving one of many parallel loads keeps the two shared terminal blocks in place', () => {
+  const graph = applyEdits(emptyGraph(), [
+    { op: 'add', id: 'A', kind: 'junction', x: 30, y: 150 },
+    { op: 'add', id: 'B', kind: 'junction', x: 430, y: 150 },
+    ...Array.from({ length: 12 }, (_, i) => [
+      { op: 'add', id: 'L' + i, kind: 'lamp', x: 230, y: 85 + 75 * i },
+      { op: 'connect', from: 'L' + i + '.a', to: 'A.a' },
+      { op: 'connect', from: 'L' + i + '.b', to: 'B.a' },
+    ]).flat(),
+  ])
+  const moved = { ...graph.parts.find(p => p.id === 'L0'), x: 260, y: 130 }
+  const expected = graph.parts.map(p => p.id === moved.id ? moved : p)
+  for (const preview of [true, false]) {
+    assert.deepEqual(layoutWireDrag(graph.parts, graph.wires, moved, 1000, 460, { preview }), expected)
+  }
+})
+
+test('inline bridge-wire three-lamp parallel diagram keeps original first and offers standard layered variant', () => {
+  const inlineBridgeParallel = inlineBridgeCircuit()
   const variants = assertVariantsValid(inlineBridgeParallel, 4, 5)
   assert.equal(variants[0].id, 'standard')
   assert.equal(variants[0].label, '原图画法')

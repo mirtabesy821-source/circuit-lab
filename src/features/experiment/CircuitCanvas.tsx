@@ -16,7 +16,6 @@ import {
   insertOnWire,
   partInsets,
   markChanges,
-  moveWiredPart,
   terminals,
   pairKey,
   type CircuitGraph,
@@ -27,6 +26,7 @@ import {
 } from './editorGraph.js'
 import { inspectCircuit } from './inspectCircuit.js'
 import { nearestWirePoint, physicalWirePoints, routeCircuit } from './wireRoute.js'
+import { layoutWireDrag } from './dragLayout.js'
 import { captionText } from './partCaption.js'
 import { positionFaultNote } from './faultNoteLayout.js'
 import { compactCircuitLayout, layoutTextbookCircuit } from './textbookLayout.js'
@@ -169,6 +169,7 @@ function Circuit({
   const view = presentation.view ?? (schematicStudy ? 'schematic' : 'physical')
   const [stageWidth, setStageWidth] = useState(VIEW_WIDTH)
   const [stageHeight, setStageHeight] = useState(560)
+  const [editBounds, setEditBounds] = useState({ width: 0, height: 0 })
   const initial = useRef(graph)
   const [selected, select] = useState<Selection>()
   const [startPin, setStartPin] = useState<string>()
@@ -243,28 +244,23 @@ function Circuit({
           ),
     [inspection, graph.checked]
   )
-  const physicalParts = useMemo(() => {
-    if (!preview) {
-      return graph.parts
-    }
-    const part = graph.parts.find((p) => p.id === preview.id)
-    return part ? moveWiredPart(graph.parts, graph.wires, { ...part, ...preview.point }) : graph.parts
-  }, [graph.parts, graph.wires, preview])
-  const schematicParts = isVariantActive ? schematicGraph.parts : physicalParts
   // Keep the coordinate system still while a part is under the pointer.
   const BASE_SINGLE_HEIGHT = 280
   const BASE_STACKED_HEIGHT = 235
   const naturalSheetWidth = Math.max(
     VIEW_WIDTH,
+    editBounds.width,
     ...graph.parts.map((p) => p.x + partInsets(p.kind, p.rotation).right),
     ...schematicGraph.parts.map((p) => p.x + partInsets(p.kind, p.rotation).right)
   )
   const physicalContentHeight = Math.max(
     215,
+    editBounds.height,
     ...graph.parts.map((p) => p.y + partInsets(p.kind, p.rotation).bottom)
   )
   const schematicContentHeight = Math.max(
     215,
+    isVariantActive ? 0 : editBounds.height,
     ...schematicGraph.parts.map((p) => p.y + partInsets(p.kind, p.rotation).bottom)
   )
   const physicalHeight = Math.max(
@@ -324,6 +320,14 @@ function Circuit({
     () => routeCircuit(graph.parts, graph.wires, physicalHeight, sheetWidth),
     [graph.parts, graph.wires, physicalHeight, sheetWidth]
   )
+  const physicalParts = useMemo(() => {
+    const part = preview && graph.parts.find(p => p.id === preview.id)
+    return part && preview
+      ? layoutWireDrag(graph.parts, graph.wires, { ...part, ...preview.point }, physicalHeight, sheetWidth,
+          { preview: true, previous: settledRoutes })
+      : graph.parts
+  }, [graph.parts, graph.wires, preview, physicalHeight, sheetWidth, settledRoutes])
+  const schematicParts = isVariantActive ? schematicGraph.parts : physicalParts
   const physicalPaths = useMemo(
     () => settledRoutes.routes.map(route => physicalWirePoints(route.points, physicalHeight, sheetWidth)),
     [settledRoutes, physicalHeight, sheetWidth]
@@ -495,6 +499,23 @@ function Circuit({
       setFeedback(e instanceof Error ? e.message : String(e))
     }
   }
+  function placePart(id: string, point: Point) {
+    const part = graph.parts.find(p => p.id === id)
+    if (!part) {
+      setFeedback('画布已更新，找不到元件 ' + id)
+      return
+    }
+    const nextHeight = Math.max(physicalHeight, point.y + partInsets(part.kind, part.rotation).bottom + 16)
+    const parts = layoutWireDrag(graph.parts, graph.wires, { ...part, ...point }, nextHeight, sheetWidth, {
+      previous: settledRoutes,
+    })
+    if (parts === graph.parts) {
+      return
+    }
+    // Folding wire runs inward must leave the same space available for the next drag.
+    setEditBounds({ width: naturalSheetWidth, height: physicalContentHeight })
+    commit(markChanges(graph, { ...graph, parts }))
+  }
   function connect(pin: string, drawing: Drawing) {
     if (drawing === 'schematic' && isVariantActive) {
       setFeedback('当前处于电路图不同画法练习模式，点击“恢复原画法”后可自由改线。')
@@ -603,7 +624,7 @@ function Circuit({
           insert(target.wire, target.hit, gesture.id)
         } else {
           select({ type: 'part', id: gesture.id })
-          change([{ op: 'move', id: gesture.id, ...point }])
+          placePart(gesture.id, point)
         }
       }
     } else if (gesture.moved) {
@@ -1635,30 +1656,10 @@ function Circuit({
                                 return
                               }
                               e.preventDefault()
-                              change([
-                                {
-                                  op: 'move',
-                                  id: p.id,
-                                  ...editablePosition(
-                                    {
-                                      x:
-                                        p.x +
-                                        (e.key === 'ArrowLeft'
-                                          ? -5
-                                          : e.key === 'ArrowRight'
-                                            ? 5
-                                            : 0),
-                                      y:
-                                        p.y +
-                                        (e.key === 'ArrowUp' ? -5 : e.key === 'ArrowDown' ? 5 : 0),
-                                    },
-                                    p.kind,
-                                    p.rotation,
-                                    sheetWidth,
-                                    activeHeight
-                                  ),
-                                },
-                              ])
+                              placePart(p.id, editablePosition({
+                                x: p.x + (e.key === 'ArrowLeft' ? -5 : e.key === 'ArrowRight' ? 5 : 0),
+                                y: p.y + (e.key === 'ArrowUp' ? -5 : e.key === 'ArrowDown' ? 5 : 0),
+                              }, p.kind, p.rotation, sheetWidth, activeHeight))
                             }
                           }}
                         >

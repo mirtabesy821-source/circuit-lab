@@ -32,6 +32,25 @@ test('drag preview bends a wire around a component moved into its path', () => {
   assert.ok(detour.points.some((p) => p.y < 70 || p.y > 124))
 })
 
+test('an unrelated wire clears the visible leads of horizontal and rotated lamps', () => {
+  const lamp = newPiece('lamp', 'L', { x: 200, y: 150 })
+  for (const [part, start, end, axis] of [
+    [lamp, { x: 165, y: 55 }, { x: 165, y: 245 }, 'x'],
+    [{ ...lamp, rotation: 270 }, { x: 65, y: 180 }, { x: 335, y: 180 }, 'y'],
+  ]) {
+    const parts = [part, newPiece('junction', 'A', start), newPiece('junction', 'B', end)]
+    const across = axis === 'x' ? 'y' : 'x'
+    for (const fast of [true, false]) {
+      const [wire] = routeCircuit(parts, [['A.a', 'B.a']], 300, 460, { fast }).routes
+      assert.ok(wire.points.slice(1).every((b, i) => {
+        const a = wire.points[i]
+        return a[axis] !== b[axis] || Math.abs(a[axis] - part[axis]) > 38 ||
+          Math.min(a[across], b[across]) > part[across] || Math.max(a[across], b[across]) < part[across]
+      }))
+    }
+  }
+})
+
 test('moving a part carries the adjoining elbow along its rail without moving the branch tap', () => {
   const parts = [
     newPiece('switch', 'S', { x: 180, y: 90 }),
@@ -60,6 +79,22 @@ test('an unrelated move preserves settled wire detours in the preview', () => {
     fast: true, settled: settled.routes,
   })
   assert.deepEqual(preview.routes.map((r) => r.visible), settled.routes.map((r) => r.visible))
+})
+
+test('drag preview routes changed wires around settled wires regardless of their array order', () => {
+  const parts = [[40, 140], [180, 70], [100, 100], [100, 180]].map(([x, y], i) =>
+    newPiece('junction', 'J' + i, { x, y }))
+  const moved = parts.map((p, i) => i === 1 ? { ...p, y: 140 } : p)
+  const horizontal = ['J0.a', 'J1.a'], vertical = ['J2.a', 'J3.a']
+  for (const wires of [[horizontal, vertical], [vertical, horizontal]]) {
+    const settled = routeCircuit(parts, wires, 280)
+    const preview = routeCircuit(moved, wires, 280, 460, { fast: true, settled: settled.routes })
+    const fixed = wires.indexOf(vertical)
+    assert.deepEqual(preview.routes[fixed].points, settled.routes[fixed].points)
+    assert.equal(preview.crowded, false)
+    assert.ok(preview.routes.every((r) => r.full === r.visible))
+    assert.ok(preview.routes[wires.indexOf(horizontal)].points.some((p) => p.y < 100 || p.y > 180))
+  }
 })
 
 test('photo-2 rheostat tap to L2.a routes cleanly in <= 3 orthogonal segments with zero crossings', () => {
