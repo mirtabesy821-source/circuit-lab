@@ -32,7 +32,7 @@ const Turn = memo(function Turn({ message }: { message: Message }) {
   return (
     <article className={styles.turn} data-student="false" aria-label="AI 助教">
       <div className={styles.aiHeader}>
-        <span className={styles.aiBadge}>AI 助教</span>
+        <span className={styles.aiBadge}>{message.workspace ? 'AI 助教 · 按答复时的接线分析' : 'AI 助教'}</span>
       </div>
       <div className={styles.aiBody}>
         {text && (

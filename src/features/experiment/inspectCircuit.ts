@@ -16,7 +16,7 @@ import {
   resolvedParams,
 } from './partParams.js'
 
-export type Finding = { id: string; pin: string; title: string; reason: string; correction: string }
+export type Finding = { id: string; pin: string; title: string; reason: string; correction: string; bypassPath?: string[] }
 export type OperatingState = 'off' | 'undervoltage' | 'dim' | 'normal' | 'bright' | 'burned' | 'blown'
 export type PartMetrics = {
   voltage?: number
@@ -67,6 +67,19 @@ function walk(start: string, neighbors: Map<string, string[]>, stopAt?: Set<stri
     }
   }
   return parents
+}
+
+function tracedPath(from: string, to: string, parents: Map<string, string>) {
+  const pins = [to]
+  for (let pin = to; pin !== from;) {
+    const previous = parents.get(pin)
+    if (previous === undefined) {
+      throw new Error('缺少故障路径节点')
+    }
+    pins.push(previous)
+    pin = previous
+  }
+  return pins
 }
 
 export function wireNodeGroups(graph: CircuitGraph) {
@@ -434,6 +447,53 @@ function resistiveEdges(p: Piece): Edge[] {
   return [{ a: p.id + '.a', b: p.id + '.b', key: p.id, weight: 1 / resistance }]
 }
 
+// Contract ideal conductors first. A series branch is bypassed when both ends return
+// to the same net, with no other load or supply connected at an intermediate net.
+function seriesReturns(edges: Edge[], node: (pin: string) => string, supplyPins: string[]) {
+  const incident = new Map<string, Edge[]>()
+  for (const edge of edges) {
+    const ends = [node(edge.a), node(edge.b)]
+    if (ends[0] === ends[1]) {
+      continue
+    }
+    for (const end of ends) {
+      const list = incident.get(end) ?? []
+      list.push(edge)
+      incident.set(end, list)
+    }
+  }
+  const boundaries = new Set(supplyPins.map(node))
+  for (const [net, links] of incident) {
+    if (links.length !== 2) {
+      boundaries.add(net)
+    }
+  }
+  const seen = new Set<Edge>()
+  const branches: { a: string; b: string; loads: Edge[] }[] = []
+  for (const start of boundaries) {
+    for (const first of incident.get(start) ?? []) {
+      let edge = first, net = start
+      const a = node(first.a) === start ? first.a : first.b
+      const loads: Edge[] = []
+      while (!seen.has(edge)) {
+        seen.add(edge)
+        loads.push(edge)
+        const b = node(edge.a) === net ? edge.b : edge.a
+        net = node(b)
+        if (boundaries.has(net)) {
+          if (net === start && a !== b && loads.length > 1) {
+            branches.push({ a, b, loads })
+          }
+          break
+        }
+        const [left, right] = incident.get(net) as Edge[]
+        edge = left === edge ? right : left
+      }
+    }
+  }
+  return branches
+}
+
 function nonIdealMeterEdges(g: CircuitGraph): Edge[] {
   const edges: Edge[] = []
   for (const p of g.parts) {
@@ -577,16 +637,12 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
     )
   }
   function bypassRoute(from: string, to: string, parents: Map<string, string>): Wire | undefined {
-    let pin = to
-    while (pin !== from) {
-      const previous = parents.get(pin)
-      if (previous === undefined) {
-        throw new Error('缺少故障路径节点')
-      }
+    const path = tracedPath(from, to, parents)
+    for (let i = 1; i < path.length; i++) {
+      const pin = path[i - 1], previous = path[i]
       if (g.wires.some(([a, b]) => pairKey(a, b) === pairKey(previous, pin))) {
         return [previous, pin]
       }
-      pin = previous
     }
     return undefined
   }
@@ -688,14 +744,14 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
       }
     }
   }
-  const bypassedPairs: { a: string; b: string; parents: Map<string, string> }[] = []
+  const bypassedPairs: { a: string; b: string; parents: Map<string, string>; targets: string[] }[] = []
   for (const p of loads.filter(
     (p) => p.kind !== 'rheostat' && !(p.kind === 'diode' && diodeDirection === 1)
   )) {
     const [a, b] = terminals(p),
       parents = walk(a, metal)
     if (parents.has(b)) {
-      bypassedPairs.push({ a, b, parents })
+      bypassedPairs.push({ a, b, parents, targets: [p.id] })
       const w = bypassRoute(a, b, parents)
       hint(
         'bypass:' + p.id,
@@ -1171,21 +1227,45 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
       })
     }
 
-    if (s.kind === 'cell') {
-      for (const { a, b, parents } of bypassedPairs) {
-        let pin = b
-        while (pin !== a) {
-          const previous = parents.get(pin)
-          if (previous === undefined) {
-            break
-          }
-          const key = pairKey(previous, pin)
-          if (currents.has(key) && g.wires.some(([u, v]) => pairKey(u, v) === key)) {
-            bypassWires.add(key)
-          }
-          pin = previous
+    const seriesLoads = new Set(loads.filter(p => terminals(p).length === 2).map(p => p.id))
+    const activeMetal = adjacency(activeConductor)
+    const physicalLinks = adjacency([...activeConductor, ...solveEdges, { a: pos, b: neg }])
+    for (const { a, b, loads: chain } of seriesReturns(solveEdges, node, [pos, neg])) {
+      const targets = chain.map(edge => edge.key)
+      if (!targets.every(id => seriesLoads.has(id))) {
+        continue
+      }
+      const parents = walk(a, activeMetal)
+      // A loop attached at a single tap is a dead end. A jumper bridges two distinct taps.
+      if (tracedPath(a, b, parents).filter(pin => (physicalLinks.get(pin)?.length ?? 0) >= 3).length < 2) {
+        continue
+      }
+      const names = targets.join('、')
+      for (const id of targets) {
+        hint('bypass:' + id, id + '.a', id + ' 所在串联支路被短接',
+          `${names} 串联，整段支路的两端被导电通路直接连通，各用电器两端电压均为零。`,
+          `断开电源，检查并移除跨在 ${names} 整段支路两端的旁路导线。`)
+      }
+      bypassedPairs.push({ a, b, parents, targets })
+    }
+    for (const { a, b, parents, targets } of bypassedPairs) {
+      const pins = tracedPath(a, b, parents)
+      const path: string[] = []
+      for (let i = 1; i < pins.length; i++) {
+        const key = pairKey(pins[i - 1], pins[i])
+        if (currents.has(key) && g.wires.some(([u, v]) => pairKey(u, v) === key)) {
+          bypassWires.add(key)
+          path.push(key)
         }
       }
+      for (const id of targets) {
+        const finding = findings.find(f => f.id === 'bypass:' + id)
+        if (finding) {
+          finding.bypassPath = path
+        }
+      }
+    }
+    if (s.kind === 'cell') {
       const hasSwitchedOnSupply = (() => {
         if (switches.length === 0 || live.size > 0 || switches.every((sw) => sw.closed)) {
           return true

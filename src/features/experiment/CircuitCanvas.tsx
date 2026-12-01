@@ -86,6 +86,9 @@ function partState(p: Piece, result: ReturnType<typeof inspectCircuit>) {
   if (result.schematic.has(p.id)) {
     return '仅接线'
   }
+  if (p.closed && result.findings.some(f => f.id === 'bypass:' + p.id)) {
+    return '被短接'
+  }
   switch (p.kind) {
     case 'ammeter':
     case 'voltmeter':
@@ -1527,7 +1530,7 @@ function Circuit({
                     connectedPins[0] !== connectedPins[1] &&
                     connectedPins[2] !== connectedPins[3]
                   const isMeter = ['voltmeter', 'ammeter', 'galvanometer'].includes(p.kind)
-                  const badgeText =
+                  const badgeText = !physical && state === '被短接' ? state :
                     p.kind === 'junction'
                       ? undefined
                       : blindTest && isMeter
@@ -1695,7 +1698,7 @@ function Circuit({
                           {badgeText && (
                             <text
                               className={ui.valueBadge}
-                              data-overloaded={partMetric?.overloaded || undefined}
+                              data-overloaded={partMetric?.overloaded || state === '被短接' || undefined}
                               x={badgeOffset.x}
                               y={badgeOffset.y}
                             >

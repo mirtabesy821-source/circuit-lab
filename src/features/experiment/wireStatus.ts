@@ -154,7 +154,7 @@ export function describeWireStatus(
 
   if (inspection.live.has(key) && inspection.bypassWires.has(key)) {
     const bypassTargets = inspection.findings
-      .filter((f) => f.id.startsWith('bypass:'))
+      .filter((f) => f.id.startsWith('bypass:') && f.bypassPath?.includes(key))
       .map((f) => f.id.slice('bypass:'.length))
     return {
       key,
@@ -164,7 +164,7 @@ export function describeWireStatus(
       category: 'bypass',
       colorName: '红色',
       badgeText: '局部短接',
-      currentText: amps !== undefined ? formatCurrent(amps) : '旁路大电流',
+      currentText: amps !== undefined ? formatCurrent(amps) : '有电流',
       directionText: formatDir(liveDir),
       potentialText,
       summary: bypassTargets.length

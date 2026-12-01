@@ -523,6 +523,33 @@ test('a manual open return receives an exact, verified repair and unchanged comp
   assert.equal(graph.wires.length, 2)
 })
 
+test('a jumper around two series lamps bypasses the entire branch while the first lamp stays lit', () => {
+  const g = assemble([['cell','E'], ['lamp','L1'], ['lamp','L2'], ['lamp','L3'], ['junction','J']], [
+    ['E.a','L1.a'], ['L1.b','L2.a'], ['L2.b','L3.a'], ['L3.b','E.b'],
+    ['L1.b','J.a'], ['J.a','E.b'],
+  ])
+  const result = inspectCircuit(g)
+  assert.deepEqual(result.findings.map(f => f.id).sort(), ['bypass:L2','bypass:L3'])
+  assert.deepEqual([...result.bypassWires].sort(), ['E.b|J.a','J.a|L1.b'])
+  assert.equal(result.live.has('L1'), true)
+  for (const id of ['L2','L3']) {
+    assert.equal(result.live.has(id), false)
+    assert.ok(Math.abs(result.metrics.get(id).current) < 1e-9)
+  }
+  const restored = inspectCircuit(applyEdits(g, [{op:'remove', id:'J'}]))
+  assert.deepEqual(restored.findings, [])
+  assert.ok(['L1','L2','L3'].every(id => restored.live.has(id)))
+})
+
+test('a balanced bridge has an equipotential detector without a bypass wire', () => {
+  const result = inspectCircuit(assemble([['cell','E'], ...['A','B','C','D','M'].map(id => ['resistor',id])], [
+    ['E.a','A.a'], ['E.a','C.a'], ['A.b','B.a'], ['C.b','D.a'], ['B.b','E.b'], ['D.b','E.b'],
+    ['A.b','M.a'], ['C.b','M.b'],
+  ]))
+  assert.ok(result.findings.some(f => f.id === 'equal:M'))
+  assert.equal(result.bypassWires.size, 0)
+})
+
 test('a bypassed lamp stays dark and the other series lamp lights, while a supply short stops both', () => {
   const graph = applyEdits(template('two_lamps_series'), [set('S', true), connect('L1.a', 'L1.b')])
   const { findings, live, bypassWires } = inspectCircuit(graph)
