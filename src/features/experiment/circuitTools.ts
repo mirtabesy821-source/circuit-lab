@@ -1229,12 +1229,33 @@ export function executeCircuitTool(
         if (drawing.title === undefined) {
           throw new Error('单幅原图的 drawing 需要电路标题 title。')
         }
-        if (drawing.components !== undefined || drawing.nets !== undefined || drawing.rearrange === true) {
+        if (drawing.components !== undefined || drawing.nets !== undefined || drawing.bridges !== undefined || drawing.rearrange === true) {
           throw new Error('用 edits 还原原图时请保留坐标，并只提交一套绘图数据。')
         }
         return executeCircuitTool('edit_circuit', { ...drawing, rearrange: false }, workspace, options)
       }
-      return executeCircuitTool('compose_circuit', drawing, workspace, options)
+      if (!Array.isArray(drawing.components)) {
+        throw new Error('单幅原图的 drawing 需要 components 元件列表。')
+      }
+      const { rows, nets, openSwitches } = observation.diagrams[0]
+      const rowById = new Map(rows.flatMap((ids, row) => ids.map(id => [id, row] as const)))
+      const components = drawing.components.map(item => {
+        if (!isRecord(item) || typeof item.id !== 'string' || !rowById.has(item.id)) {
+          throw new Error('drawing 中的每个元件 ID 都应来自本次原图记录。')
+        }
+        const row = rowById.get(item.id)
+        if (item.row !== undefined && item.row !== row) {
+          throw new Error(`元件 ${item.id} 的 row 与读图记录不符，应为 ${row}。`)
+        }
+        return {
+          ...item,
+          row,
+          ...(item.kind === 'switch' && item.closed === undefined ? { closed: !openSwitches.includes(item.id) } : {}),
+        }
+      })
+      return executeCircuitTool('compose_circuit', {
+        ...drawing, components, nets: drawing.nets === undefined ? nets : drawing.nets,
+      }, workspace, options)
     }
     if (upload && name === 'answer_uploaded_options') {
       return { workspace, output: '已完成逐项判读。', finalText: upload.answer(input), isError: false, readOnly: true }

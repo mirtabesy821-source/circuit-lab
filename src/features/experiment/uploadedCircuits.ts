@@ -1,6 +1,7 @@
 import type { ClientToolDefinition } from '../../services/api/types.js'
 import { terminals, type CircuitGraph } from './editorGraph.js'
 import { wireNodeGroups } from './inspectCircuit.js'
+import { terminalFields } from './terminalCircuit.js'
 
 const readSource: ClientToolDefinition = {
   name: 'read_uploaded_circuits',
@@ -39,6 +40,26 @@ const readSource: ClientToolDefinition = {
             },
           },
         },
+      },
+      drawing: {
+        type: 'object',
+        required: ['title', 'components'],
+        properties: {
+          title: { type: 'string' },
+          components: {
+            type: 'array',
+            description: '按 diagrams.rows 的顺序列出元件；只补充可见的朝向、标值或档位。',
+            items: {
+              ...terminalFields.components.items,
+              properties: {
+                ...terminalFields.components.items.properties,
+                row: { type: 'integer', description: '可省略，默认取 diagrams.rows。' },
+              },
+            },
+          },
+          bridges: terminalFields.bridges,
+        },
+        description: '清楚的单幅图填写。行序、接线和开关初态沿用 diagrams；跨接导线用 bridges 标明上方或下方。多图或更复杂的几何先登记，下一步再画。接点不清时追问。',
       },
     },
   },
@@ -121,7 +142,7 @@ function drawingNets(graph: CircuitGraph) {
   return [...nets.values()].filter((group) => group.length > 1)
 }
 
-/** One upload attempt. Keep the observations separate from the proposed drawing. */
+/** Source observations stay fixed while a drawing is checked and corrected. */
 export class UploadedCircuits {
   private diagrams: Diagram[] = []
   private choice = false
@@ -143,23 +164,7 @@ export class UploadedCircuits {
 
   tools(available: ClientToolDefinition[]) {
     if (this.awaitingRead) {
-      const { title, components, nets, cases } = available.find(t => t.name === 'compose_circuit')!.input_schema.properties
-      const { edits } = available.find(t => t.name === 'edit_circuit')!.input_schema.properties
-      return [{
-        ...readSource,
-        input_schema: {
-          ...readSource.input_schema,
-          properties: {
-            ...readSource.input_schema.properties,
-            drawing: {
-              type: 'object',
-              required: ['title'],
-              properties: { title, components, nets, edits, cases },
-              description: '单幅图接线清楚时，本次同时提交候选图供程序与 diagrams 核对。普通布局用 components 和 nets；需要保留跨线走向时用 edits 指定原图坐标、接点和拐角。多幅图只登记 diagrams。',
-            },
-          },
-        },
-      }]
+      return [readSource]
     }
     const allowed = available.filter((tool) => this.allows(tool.name))
     return this.needsAnswer ? [...allowed, answerOptions] : allowed

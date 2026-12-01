@@ -50,6 +50,18 @@ export const terminalFields = {
     description:
       '每组为直接由导线连接的接线柱。用 元件ID.a/b/c/d/e 或角色。变阻器 fixedA、fixedB、wiper（c、d 均接滑片）；双掷 common、throwB、throwC；变压器 primary1/2、secondary1/2；继电器 coil1/2、common、contactD/E。每个物理端子最多出现一次，悬空端省略。',
   },
+  bridges: {
+    type: 'array', maxItems: 180,
+    description: '按原图指定同行跨线走向。row 是被跨过的元件行，pin 是该导线所在节点的任一物理端子，above/below 表示从该行上方/下方绕行。只登记能凭行号和节点唯一确定的跨线。',
+    items: {
+      type: 'object', required: ['row', 'pin', 'side'],
+      properties: {
+        row: { type: 'integer', minimum: 0, maximum: 15 },
+        pin: { type: 'string' },
+        side: { type: 'string', enum: ['above', 'below'] },
+      },
+    },
+  },
 }
 
 export function terminalNames(parts: Piece[]) {
@@ -80,7 +92,9 @@ type RawComponent = {
 type Placement = { row: number; col: number; rowLen: number }
 type PinInfo = { x: number; y: number; side: number; row: number; col: number; rowLen: number }
 type Anchor = { pin: string; x: number; y: number; row: number; col: number; rowLen: number; side: number; isRail?: boolean }
-type BridgeTask = { netIdx: number; row: number; a: Anchor; b: Anchor; minX: number; maxX: number }
+type BridgeSide = 'above' | 'below'
+type BridgeHint = { row: number; netIdx: number; pin: string; side: BridgeSide }
+type BridgeTask = { netIdx: number; row: number; a: Anchor; b: Anchor; minX: number; maxX: number; side?: BridgeSide }
 type RailSegment = { netIdx: number; x: number; points: { y: number; pin: string }[] }
 
 function pinOwnerId(pin: string): string {
@@ -114,11 +128,10 @@ function computeExplicitRowYs(
   lines: RawComponent[][],
   parsedNets: string[][],
   placement: Map<string, Placement>,
-  orientations: Map<string, { rotation?: 270; flipped?: boolean }>
-): { rowYs: number[]; needsAbove: boolean[]; needsBelow: boolean[] } {
-  const needsAbove = lines.map(() => false)
-  const needsBelow = lines.map(() => false)
-  const rowJumps = lines.map(() => [] as { minCol: number; maxCol: number }[])
+  orientations: Map<string, { rotation?: 270; flipped?: boolean }>,
+  hints: BridgeHint[]
+): number[] {
+  const rowJumps = lines.map(() => [] as { minCol: number; maxCol: number; netIdx: number }[])
 
   const pinSideOnRow = (pin: string): number => {
     const id = pinOwnerId(pin)
@@ -133,7 +146,7 @@ function computeExplicitRowYs(
     return Math.sign(ports[portIdx]?.x ?? 0)
   }
 
-  for (const pins of parsedNets) {
+  for (const [netIdx, pins] of parsedNets.entries()) {
     const byRow = new Map<number, { col: number; side: number }[]>()
     for (const pin of pins) {
       const place = placement.get(pinOwnerId(pin))
@@ -161,37 +174,44 @@ function computeExplicitRowYs(
         }
       }
       for (let i = 1; i < groups.length; i++) {
-        rowJumps[r].push({ minCol: groups[i - 1].maxCol, maxCol: groups[i].minCol })
+        rowJumps[r].push({ netIdx, minCol: groups[i - 1].maxCol, maxCol: groups[i].minCol })
       }
     }
   }
 
-  for (let r = 0; r < lines.length; r++) {
-    const jumps = rowJumps[r]
-    if (!jumps.length) {
-      continue
-    }
-    needsAbove[r] = true
-    for (let i = 0; i < jumps.length; i++) {
-      for (let j = i + 1; j < jumps.length; j++) {
-        if (jumps[i].minCol <= jumps[j].maxCol && jumps[j].minCol <= jumps[i].maxCol) {
-          needsBelow[r] = true
-        }
+  const lanes = rowJumps.map((jumps, r) => {
+    const prescribed = new Map(hints.filter(h => h.row === lines[r][0].row).map(h => [h.netIdx, h.side]))
+    if (prescribed.size) {
+      // Before actual tap/rail x positions are known, reserve space for overlapping spans.
+      return {
+        above: Math.min(8, jumps.filter(j => prescribed.get(j.netIdx) !== 'below').length),
+        below: Math.min(8, jumps.filter(j => prescribed.get(j.netIdx) !== 'above').length),
       }
     }
+    const overlap = jumps.some((a, i) => jumps.slice(i + 1).some(b => a.minCol <= b.maxCol && b.minCol <= a.maxCol))
+    return { above: jumps.length ? 1 : 0, below: overlap ? 1 : 0 }
+  })
+  const clearance = (count: number) => count ? 40 + 24 * (count - 1) : 0
+  const rowYs = [lanes[0].above ? 76 + clearance(lanes[0].above) : 84]
+  for (let r = 1; r < lines.length; r++) {
+    rowYs.push(rowYs[r - 1] + 116 + clearance(lanes[r - 1].below) + clearance(lanes[r].above))
   }
+  return rowYs
+}
 
-  const rowYs: number[] = []
-  for (let r = 0; r < lines.length; r++) {
-    if (r === 0) {
-      rowYs.push(needsAbove[0] ? 116 : 84)
-    } else {
-      const gap =
-        needsBelow[r - 1] && needsAbove[r] ? 196 : needsBelow[r - 1] || needsAbove[r] ? 156 : 116
-      rowYs.push(rowYs[r - 1] + gap)
+function readBridgeHints(raw: unknown, names: Map<string, string>, nets: string[][]): BridgeHint[] {
+  if (raw === undefined) return []
+  if (!Array.isArray(raw) || raw.length > 180) throw new Error('跨线 bridges 需要至多 180 项')
+  return raw.map(hint => {
+    if (!hint || !Number.isInteger(hint.row) || hint.row < 0 || hint.row > 15 ||
+      (hint.side !== 'above' && hint.side !== 'below') || typeof hint.pin !== 'string') {
+      throw new Error('跨线需要实际行号 row、端子 pin 和走向 above 或 below')
     }
-  }
-  return { rowYs, needsAbove, needsBelow }
+    const pin = names.get(hint.pin)
+    const netIdx = pin === undefined ? -1 : nets.findIndex(pins => pins.includes(pin))
+    if (netIdx < 0) throw new Error('跨线端子未连接到任何已登记节点：' + hint.pin)
+    return { row: hint.row, pin: hint.pin, netIdx, side: hint.side }
+  })
 }
 
 /** Validate and resolve all net terminal names into canonical pin IDs. */
@@ -302,9 +322,13 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
   const preGraph = applyEdits({ ...emptyGraph(), title }, preEdits)
   const names = terminalNames(preGraph.parts)
   const parsedNets = resolveNets(raw.nets, names)
+  const hints = readBridgeHints(raw.bridges, names, parsedNets)
+  if (hints.length && !lines.every(line => line.every(item => item.row !== undefined))) {
+    throw new Error('指定跨线时需要登记每个元件的原图行号')
+  }
 
   const rowYs = hasExplicitRows
-    ? computeExplicitRowYs(lines, parsedNets, placement, orientations).rowYs
+    ? computeExplicitRowYs(lines, parsedNets, placement, orientations, hints)
     : lines.map((_, r) => 84 + r * 116)
 
   const width = Math.max(460, Math.max(...lines.map((row) => row.length)) * 144 + 104)
@@ -596,13 +620,22 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
     connect(anchor.pin, cornerPin)
   }
 
+  for (const hint of hints) {
+    const candidates = [...bridgesByRow].flatMap(([r, tasks]) =>
+      lines[r][0].row === hint.row ? tasks.filter(task => task.netIdx === hint.netIdx) : [])
+    if (!candidates.length) throw new Error(`第 ${hint.row} 行没有属于 ${hint.pin} 节点的跨线`)
+    if (candidates.length > 1) throw new Error(`第 ${hint.row} 行的 ${hint.pin} 节点有多条跨线，请用 edits 指定拐角`)
+    if (candidates[0].side) throw new Error(`第 ${hint.row} 行的 ${hint.pin} 节点重复指定跨线`)
+    candidates[0].side = hint.side
+  }
   for (const [r, tasks] of Array.from(bridgesByRow.entries()).sort(([a], [b]) => a - b)) {
-    tasks.sort((p, q) => p.minX - q.minX || p.maxX - q.maxX || p.netIdx - q.netIdx)
+    tasks.sort((p, q) => Number(Boolean(q.side)) - Number(Boolean(p.side)) ||
+      p.minX - q.minX || p.maxX - q.maxX || p.netIdx - q.netIdx)
     const occupied = new Map<string, { minX: number; maxX: number }[]>()
     for (const task of tasks) {
       let placed = false
       for (let lane = 0; lane < 8 && !placed; lane++) {
-        for (const side of ['above', 'below'] as const) {
+        for (const side of task.side ? [task.side] : ['above', 'below']) {
           const key = `${side}:${lane}`
           const spans = occupied.get(key) ?? []
           if (spans.some((s) => task.minX <= s.maxX && s.minX <= task.maxX)) {
@@ -618,6 +651,7 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
             attachToEndpointOrRail(task.netIdx, task.b, jcB, corridorY)
             connect(jcA, jcB)
           } else {
+            if (task.side) throw new Error('元件和接点已达上限，无法保留指定跨线')
             connect(task.a.pin, task.b.pin)
           }
           spans.push({ minX: task.minX, maxX: task.maxX })
@@ -627,6 +661,7 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
         }
       }
       if (!placed) {
+        if (task.side) throw new Error('指定方向的跨线通道已满，请用 edits 指定拐角')
         connect(task.a.pin, task.b.pin)
       }
     }

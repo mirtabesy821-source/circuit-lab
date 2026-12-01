@@ -28,7 +28,7 @@ const resolver = registerHooks({
 const { readMessageEvent } = await import('../src/services/api/parseEvent.ts')
 const { useSettings } = await import('../src/services/settings.ts')
 const { emptyWorkspace } = await import('../src/features/experiment/editorGraph.ts')
-const { inspectCircuit } = await import('../src/features/experiment/inspectCircuit.ts')
+const { inspectCircuit, wireNodeGroups } = await import('../src/features/experiment/inspectCircuit.ts')
 const { routeCircuit } = await import('../src/features/experiment/wireRoute.ts')
 const { composeCircuit, executeCircuitTool, getCircuitClientTools } =
   await import('../src/features/experiment/circuitTools.ts')
@@ -636,6 +636,60 @@ test('compose_circuit with row-ordered components+nets auto-routes zero-crossing
     assert.equal(new Set([layered.L1.y, layered.L2.y, layered.L3.y]).size, 3)
     assert.ok(layered.S.y > layered.L1.y && layered.S.y > layered.L2.y && layered.S.y > layered.L3.y)
   }
+})
+
+test('source bridge sides preserve the original three-lamp bypasses and flipped battery and switch', () => {
+  const components = [
+    { id: 'E', kind: 'cell', row: 0, flipped: true, params: { voltage: 6 } },
+    { id: 'S', kind: 'switch', row: 0, flipped: true, closed: false },
+    ...['L1', 'L2', 'L3'].map(id => ({ id, kind: 'lamp', row: 1 })),
+  ]
+  const nets = [['E.a', 'S.b'], ['E.b', 'L1.a', 'L2.b', 'L3.a'], ['S.a', 'L1.b', 'L2.a', 'L3.b']]
+  const upper = { row: 1, pin: 'L1.b', side: 'above' }
+  const lower = { row: 1, pin: 'L1.a', side: 'below' }
+  const draw = (bridges, groups = nets) => composeCircuit({ title: '三灯', components, nets: groups, bridges })
+  function bypasses(graph) {
+    const parts = Object.fromEntries(graph.parts.map(p => [p.id, p]))
+    const nodes = wireNodeGroups(graph)
+    assert.equal(parts.E.flipped, true)
+    assert.equal(parts.S.flipped, true)
+    assert.equal(parts.S.closed, false)
+    return Object.fromEntries(graph.wires.flatMap(([a, b]) => {
+      const p = parts[a.split('.')[0]], q = parts[b.split('.')[0]]
+      if (p.kind !== 'junction' || q.kind !== 'junction' || p.y !== q.y || p.y === parts.L1.y) return []
+      const pin = nodes.get(a) === nodes.get('L1.a') ? 'L1.a' : 'L1.b'
+      return [[pin, p.y < parts.L1.y ? 'above' : 'below']]
+    }))
+  }
+  const original = { 'L1.b': 'above', 'L1.a': 'below' }
+  assert.deepEqual(bypasses(draw([upper, lower])), original)
+  assert.deepEqual(bypasses(draw([upper], [...nets].reverse())), original)
+  const mirrored = { 'L1.b': 'below', 'L1.a': 'above' }
+  assert.deepEqual(bypasses(draw([{ ...upper, side: 'below' }, { ...lower, side: 'above' }])), mirrored)
+  assert.deepEqual(bypasses(draw(undefined)), mirrored)
+  for (const invalid of [
+    [upper, { ...upper, pin: 'S.a' }], [{ ...upper, row: 0 }], [{ ...upper, pin: 'L9.a' }],
+    [{ ...upper, pin: 'E.a' }], [{ ...upper, side: 'left' }], [{ ...upper, row: -1 }], {},
+  ]) assert.throws(() => draw(invalid), /跨线/)
+  assert.throws(() => draw([upper], [['L1.a', 'L2.a', 'L3.a'], ['L1.b', 'L2.b', 'L3.b']]), /多条跨线/)
+})
+
+test('overlapping same-side bridges keep separate lanes and leave room for adjacent rows', () => {
+  const components = [0, 1].flatMap(row => Array.from({ length: 6 }, (_, i) =>
+    ({ id: 'R' + row + i, kind: 'resistor', row })))
+  const nets = [0, 1].flatMap(row => [0, 1, 2].map(i => ['R' + row + i + '.a', 'R' + row + (i + 3) + '.b']))
+  const bridges = nets.map(([pin], index) => ({ row: Math.floor(index / 3), pin, side: index < 3 ? 'below' : 'above' }))
+  const graph = composeCircuit({ title: '上下行多根跨线', components, nets, bridges })
+  const nodes = wireNodeGroups(graph)
+  const tracks = bridges.map(({ pin }) => {
+    const ends = graph.parts.filter(p => p.kind === 'junction' && nodes.get(p.id + '.a') === nodes.get(pin))
+    assert.equal(ends.length, 2)
+    assert.equal(ends[0].y, ends[1].y)
+    return ends[0].y
+  })
+  assert.equal(new Set(tracks).size, 6)
+  assert.ok(Math.max(...tracks.slice(0, 3)) < Math.min(...tracks.slice(3)))
+  assert.ok(tracks[0] > graph.parts[0].y && tracks[3] < graph.parts[6].y)
 })
 
 test('the uploaded three-lamp drawing rejects both a layered redraw and a rewired middle lamp', () => {

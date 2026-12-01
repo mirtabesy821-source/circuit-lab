@@ -10,6 +10,7 @@ import styles from './CanvasWorkspace.module.css'
 
 const assistantText = (message: AssistantMessage) =>
   conversationText(message) || describeReply(message)?.text || ''
+const seconds = (ms: number) => (ms / 1000).toFixed(1)
 
 const Turn = memo(function Turn({
   message,
@@ -21,7 +22,7 @@ const Turn = memo(function Turn({
   const t = useTranslate()
   const student = message.role === 'user'
   const text = student ? message.content : (latestReplyText ?? assistantText(message))
-  if (!text && (!student || message.files.length === 0)) {
+  if (!text && (student ? message.files.length === 0 : !message.photoTiming)) {
     return null
   }
   if (student) {
@@ -47,6 +48,16 @@ const Turn = memo(function Turn({
     >
       <div className={styles.aiHeader}>
         <span className={styles.aiBadge}>{message.workspace ? 'AI 助教 · 按答复时的接线分析' : 'AI 助教'}</span>
+        {message.photoTiming && (
+          <small title={t('photoRequestTimes', {
+            start: seconds(message.photoTiming.firstRequestMs),
+            response: message.photoTiming.firstResponseMs === undefined ? '—' : seconds(message.photoTiming.firstResponseMs),
+            rounds: message.photoTiming.requestsToDrawing,
+          })}>
+            {t('photoDrawingTime', { seconds: seconds(message.photoTiming.drawingMs) })}
+            {message.photoTiming.totalMs !== undefined && ' · ' + t('photoTotalTime', { seconds: seconds(message.photoTiming.totalMs) })}
+          </small>
+        )}
       </div>
       <div className={styles.aiBody}>
         {text && (

@@ -25,7 +25,8 @@ const resolver = registerHooks({
   },
 })
 const { saveCanvasEdit, sendMessage, stopReply, useChatStore } = await import('../src/services/chat/store.ts')
-const { addDraftFiles, getDraft } = await import('../src/services/chat/drafts.ts')
+const { useSettings } = await import('../src/services/settings.ts')
+const { addDraftFiles, getDraft, setDraftText } = await import('../src/services/chat/drafts.ts')
 const { useUploads } = await import('../src/services/attachments.ts')
 const { conversationText, getSessionCanvas } = await import('../src/features/experiment/sessionCanvas.ts')
 const { editGraph } = await import('../src/features/experiment/editorGraph.ts')
@@ -61,6 +62,7 @@ const dsml = (tool, input) => [
 ].join('\n')
 const envelope = dsml('compose_circuit', circuit)
 const finalText = '闭合 S 后，三盏灯并联。'
+const cloudInstructions = 'Cloud teaching rules fixture 1729.'
 
 const native = (name, input) => ({ type: 'tool_use', id: 'call_' + name, name, input })
 function stream(blocks, { messageStop = true } = {}) {
@@ -89,43 +91,45 @@ function currentWorkspace() {
   return getSessionCanvas(sessionCache[activeId], key => key).drawing?.workspace
 }
 
-async function sendPhoto(t, responseBlocks, firstResponse = stream([native('read_uploaded_circuits', observation)])) {
+async function sendPhoto(t, responseBlocks, firstResponse = stream([native('read_uploaded_circuits', observation)]),
+  { sessionId = null, fileId = 'file-question', prompt = '' } = {}) {
   const requests = [], files = [], visible = [], drawingsAtRequest = []
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url.endsWith('/files')) {
       files.push(init.body.get('file'))
-      return Response.json({ id: 'file-question' })
+      return Response.json({ id: fileId })
     }
     if (url.endsWith('/circuit-teaching-skill')) {
-      return Response.json({ id: 'middle-school-circuits', protocol: 1, instructions: '按图绘制。' })
+      return Response.json({ id: 'middle-school-circuits', protocol: 1, instructions: cloudInstructions })
     }
     assert.equal(url, '/anthropic/v1/messages')
     requests.push(JSON.parse(init.body))
     drawingsAtRequest.push(currentWorkspace())
     return requests.length === 1 ? firstResponse : stream(responseBlocks(requests.length))
   })
-  useChatStore.setState({ ready: true, activeId: null })
+  useChatStore.setState({ ready: true, activeId: sessionId })
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+yR9sAAAAASUVORK5CYII=', 'base64')
-  assert.equal(addDraftFiles(null, [new File([png], 'question.png', { type: 'image/png' })], ''), null)
-  const attachment = getDraft(null).attachments[0]
+  setDraftText(sessionId, prompt)
+  assert.equal(addDraftFiles(sessionId, [new File([png], 'question.png', { type: 'image/png' })], ''), null)
+  const attachment = getDraft(sessionId).attachments[0]
   await t.waitFor(() => assert.equal(useUploads.getState().tasks[attachment.id]?.status, 'done'))
   const unsubscribe = useChatStore.subscribe(({ activeId, sessionCache }) => {
     const reply = sessionCache[activeId]?.messages.at(-1)
     if (reply?.role === 'assistant') visible.push(conversationText(reply))
   })
   t.after(unsubscribe)
-  assert.equal(sendMessage(null), true)
+  assert.equal(sendMessage(sessionId), true)
   await t.waitFor(() => assert.equal(Object.keys(useChatStore.getState().streaming).length, 0))
   const { activeId, sessionCache } = useChatStore.getState()
   const reply = sessionCache[activeId].messages.at(-1)
   assert.deepEqual(files.map(f => f.name), ['question.png'])
   assert.deepEqual(requests[0].messages.at(-1).content[0], {
-    type: 'image', source: { type: 'file', file_id: 'file-question' },
+    type: 'image', source: { type: 'file', file_id: fileId },
   })
   assert.ok(requests[0].tools.some(tool => tool.name === 'read_uploaded_circuits'))
   const leak = visible.find(text => /DSML|[｜|]|compose_circuit/.test(text))
   assert.equal(leak, undefined, `displayed protocol text: ${leak?.slice(0, 80)}`)
-  return { requests, reply, drawingsAtRequest }
+  return { requests, reply, drawingsAtRequest, sessionId: activeId }
 }
 
 const nativeCompose = native('compose_circuit', circuit)
@@ -140,6 +144,7 @@ for (const [name, blocks] of [
     assert.equal(requests.length, 3)
     assert.equal(drawingsAtRequest[1], undefined)
     assert.equal(drawingsAtRequest[2]?.graphs[0].title, circuit.title)
+    assert.equal(reply.photoTiming.requestsToDrawing, 2)
     assert.ok(requests[1].tools.some(tool => tool.name === 'compose_circuit'))
     const calls = requests[2].messages.at(-2).content.filter(b => b.type === 'tool_use')
     const results = requests[2].messages.at(-1).content
@@ -206,6 +211,99 @@ const rewired = {
   nets: nets.map(net => net.map(pin => pin === 'L2.a' ? 'L2.b' : pin === 'L2.b' ? 'L2.a' : pin)),
 }
 const readWithDrawing = (drawing, format = native) => stream([format('read_uploaded_circuits', { ...observation, drawing })])
+
+test('follow-up photos isolate the current reading, restore history for the answer, and record first-drawing time', async t => {
+  let sessionId
+  const previousPrompt = 'first image question'
+  const currentPrompt = 'follow-up image question'
+  await t.test('establish the previous answered photo', async t => {
+    const previous = await sendPhoto(t, () => [finalText], readWithDrawing(circuit),
+      { fileId: 'file-previous', prompt: previousPrompt })
+    assert.equal(previous.reply.status, 'done')
+    sessionId = previous.sessionId
+  })
+  let firstTiming
+  const { requests, reply } = await sendPhoto(t, () => {
+    firstTiming = useChatStore.getState().sessionCache[sessionId].messages.at(-1).photoTiming
+    return [finalText]
+  }, readWithDrawing(circuit), { sessionId, fileId: 'file-current', prompt: currentPrompt })
+  assert.equal(reply.status, 'done', reply.error?.message)
+  assert.equal(requests.length, 2)
+  const [reading, answer] = requests
+  assert.deepEqual(reading.messages, [{ role: 'user', content: [
+    { type: 'image', source: { type: 'file', file_id: 'file-current' } },
+    { type: 'text', text: currentPrompt },
+  ] }])
+  const questions = answer.messages.filter(message => message.role === 'user' &&
+    Array.isArray(message.content) && message.content.some(block => block.type === 'image'))
+  assert.deepEqual(questions.map(q => q.content.find(b => b.type === 'image').source.file_id),
+    ['file-previous', 'file-current'])
+  assert.equal(questions[0].content.find(b => b.type === 'text').text, previousPrompt)
+  assert.ok(questions[1].content.find(b => b.type === 'text').text.includes(currentPrompt))
+  assert.equal(firstTiming.requestsToDrawing, 1)
+  assert.ok(firstTiming.firstRequestMs >= 0 && firstTiming.firstResponseMs >= firstTiming.firstRequestMs)
+  assert.ok(firstTiming.drawingMs >= firstTiming.firstResponseMs)
+  assert.equal(firstTiming.totalMs, undefined)
+  assert.deepEqual(reply.photoTiming, { ...firstTiming, totalMs: reply.photoTiming.totalMs })
+  assert.ok(reply.photoTiming.totalMs >= firstTiming.drawingMs)
+})
+
+test('a compact first reading draws from the recorded rows and nets, then restores the full answer request', async t => {
+  const { search } = useSettings.getState()
+  useSettings.setState({ search: true })
+  t.after(() => useSettings.setState({ search }))
+  const drawing = {
+    title: circuit.title,
+    components: [
+      { id: 'E', kind: 'cell', flipped: true, params: { voltage: 6 } },
+      { id: 'S', kind: 'switch', flipped: true },
+      ...['L1', 'L2', 'L3'].map(id => ({ id, kind: 'lamp' })),
+    ],
+    bridges: [{ pin: 'L1.a', row: 1, side: 'below' }, { pin: 'L1.b', row: 1, side: 'above' }],
+  }
+  const diagram = {
+    label: '原图', rows: [['E', 'S'], ['L1', 'L2', 'L3']], openSwitches: ['S'],
+    nets: [['E.a', 'S.b'], ['E.b', 'L1.a', 'L2.b', 'L3.a'], ['S.a', 'L1.b', 'L2.a', 'L3.b']],
+  }
+  const first = stream([native('read_uploaded_circuits', { choice: false, diagrams: [diagram], drawing })])
+  const { requests, reply, drawingsAtRequest } = await sendPhoto(t, () => [finalText], first)
+  assert.equal(reply.status, 'done', reply.error?.message)
+  assert.equal(requests.length, 2)
+  const graph = drawingsAtRequest[1].graphs[0]
+  assert.equal(graph.title, circuit.title)
+  assert.equal(graph.parts.find(p => p.id === 'E').flipped, true)
+  assert.equal(graph.parts.find(p => p.id === 'S').closed, false)
+  const [read, answer] = requests
+  assert.deepEqual(read.tools.map(tool => tool.name), ['read_uploaded_circuits'])
+  const schema = read.tools[0].input_schema.properties.drawing
+  assert.deepEqual(Object.keys(schema.properties).sort(), ['bridges', 'components', 'title'])
+  assert.deepEqual(schema.properties.components.items.required, ['id', 'kind'])
+  assert.ok(read.system.length > 0 && read.system.length < 1500)
+  assert.ok(!read.system.includes(cloudInstructions))
+  assert.ok(!JSON.stringify(read.messages).includes('graphTitles'))
+  assert.deepEqual(read.thinking, { type: 'enabled' })
+  assert.deepEqual(read.output_config, { effort: 'low' })
+  assert.equal(read.title, undefined)
+  assert.ok(answer.system.includes(cloudInstructions))
+  assert.deepEqual(answer.thinking, { type: 'enabled' })
+  assert.equal(answer.output_config, undefined)
+  assert.ok(answer.tools.some(tool => tool.name === 'deepseek_web_search'))
+  assert.ok(answer.messages.some(message => Array.isArray(message.content) &&
+    message.content.some(part => part.type === 'image' && part.source.file_id === 'file-question')))
+})
+
+test('a compact drawing with a conflicting explicit row can be corrected using the reading', async t => {
+  const wrongRow = {
+    title: circuit.title,
+    components: circuit.components.map(({ id, kind }) => id === 'L1' ? { id, kind, row: 0 } : { id, kind }),
+  }
+  const { requests, reply, drawingsAtRequest } = await sendPhoto(t,
+    round => round === 2 ? [nativeCompose] : [finalText], readWithDrawing(wrongRow))
+  assert.equal(requests[1].messages.at(-1).content[0].is_error, true)
+  assert.equal(drawingsAtRequest[1], undefined)
+  assert.equal(drawingsAtRequest[2]?.graphs[0].title, circuit.title)
+  assert.equal(reply.status, 'done', reply.error?.message)
+})
 
 for (const format of [native, dsml]) {
   test(`a single uploaded diagram is visible after the first model request (${format.name})`, async t => {

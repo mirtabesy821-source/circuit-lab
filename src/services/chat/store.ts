@@ -32,6 +32,7 @@ import type {
   AssistantBlockParam,
   ChatModel,
   CreateMessageRequest,
+  MessageParam,
   ToolResultBlockParam,
   ToolUseBlockParam,
 } from '../api/types.js'
@@ -86,6 +87,13 @@ const FILE_RETRY_LIMIT = 2
 const FILE_RETRY_BASE_DELAY = 1000
 /** 单次提问允许客户端工具往返的最大轮次，防止死循环 */
 const MAX_TOOL_ROUNDS = 6
+const photoReadingPrompt = [
+  '你正在转录学生上传的电路题图。先看当前附件，只读图与绘图；各小问、计算和验算留到电路显示后。',
+  '先用 read_uploaded_circuits 登记所有独立电路。按视觉顺序逐行记录元件 ID，沿线记录共点的物理端子，登记断开的开关。表盘和文字选项不单独画。纯文字设计题可按题意构图。',
+  '单幅清晰图同时填写 drawing，包含 title 和 components。行序、共点和开关初态使用登记数据。默认横放的 a 在左、b 在右；翻转后位置交换，编号不变。电池正极 a 或开关支点 a 在右时用 flipped:true。参数只抄看清的题设。',
+  '灯排上方或下方绕行的导线用 bridges 标明 row、该共点的一个 pin、side（above 或 below）。程序生成拐角。多幅图或确需单独指定几何时先登记，下一步按原样绘制。',
+  '已经登记后就调用当前提供的绘图工具。接点有决定性歧义时用 ```circuit 代码块输出 {"action":"clarify","question":"具体的疑点"}。不要猜测或提前答题。',
+].join('\n')
 const uploadSteps = {
   read: { retry: '请先用 read_uploaded_circuits 登记原图；题图不清时用 clarify 指出疑点。', error: '模型未完成读图，请重试。' },
   draw: { retry: '请用绘图工具按读图记录画齐全部电路。接线无法确定时，用 clarify 说明存疑处。', error: '模型已读图，但没有生成完整的电路图，请重试。' },
@@ -1324,6 +1332,10 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
   let reply = initial
   let publishedWorkspace: Workspace | undefined
+  const startedAt = performance.now()
+  let requestCount = 0
+  let firstRequestMs: number | undefined
+  let firstResponseMs: number | undefined
   let frame = 0
   const flush = () => {
     cancelAnimationFrame(frame)
@@ -1342,6 +1354,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       let explanationOnly = false
       const upload = request.question.files.length > 0 && !realLabMode ? new UploadedCircuits(inquiryMode) : undefined
       const newPhoto = !request.prefix && request.question.files.some(file => file.isImage)
+      const readCurrentPhoto = Boolean(upload && newPhoto)
+      let requestWithFiles = readCurrentPhoto ? { ...request, history: [] } : request
       let optionAnswer: string | undefined
       const pendingStep = () => {
         if (newPhoto && upload?.awaitingRead) {
@@ -1364,7 +1378,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         return completeCanvasReply(settled, base, Boolean(upload))
       }
       try {
-        const prepared = await prepareFiles(sessionId, request, controller.signal)
+        const prepared = await prepareFiles(sessionId, requestWithFiles, controller.signal)
         preparing = false
         // 附件就绪后获取本轮信息；续写沿用原回答快照，重新生成的快照独立保存。
         const latestReminder = prepared.prefix
@@ -1373,16 +1387,18 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         reply = { ...reply, latestReminder }
         updateReply(sessionId, reply)
         persist(sessionId)
-        const loopMessages = toRequestMessages(
-          prepared.history,
+        const photoMessages = readCurrentPhoto ? toRequestMessages([], prepared.question) : undefined
+        const loopMessages: MessageParam[] = []
+        const messagesForAnswer = (context: Request) => toRequestMessages(
+          context.history,
           {
-            ...prepared.question,
+            ...context.question,
             content:
               prepared.question.content +
               (prepared.question.files.length > 0
                 ? realLabMeta
                   ? '\n\n本轮附件为学生真实实验桌的实拍照片，请忠实按照片中的实际接线（含错接、反接或短路）调用 compose_circuit 或 edit_circuit 还原数字孪生电路，并调用 register_real_lab_twin 登记识别摘要与存疑接线点，最后结合桌面实测现象给出排查建议。'
-                  : '\n\n请调用 read_uploaded_circuits 登记原图。清楚的单幅图在同一次调用中填写 drawing，按原图排布、实际端子和开关初态绘图；多幅图先全部登记，再按序画齐。读数或电流分析所需的操作写入 cases。缺少决定接法的条件时，请说明具体疑点。'
+                  : '\n\n按原题图作答。优先使用本轮绘图工具已返回的电路和观测；需要核算工况时用 verify_circuit。题图不清处请指出具体疑点。'
                 : '') +
               '\n\n画布协议 editable-v1。' +
               (upload ? '' : graph.parts.length === 0
@@ -1395,11 +1411,12 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           initial.thinking ?? false,
           latestReminder
         )
+        let answerMessages: MessageParam[] | undefined
         const basePrompt = await loadTeachingSkill(controller.signal, schoolStage)
         const uploadedLayoutAddendum = upload
           ? [
               '本轮先看完整题面再解题。调用 read_uploaded_circuits 登记每幅原图（含所有错误选项）和各排元件；只含表盘或文字的选项不单独建电路。若图不清晰，用 clarify 指出需要确认的接点。纯文字设计题可登记题意需要的布局。',
-              '清楚的单幅图直接在读图工具的 drawing 中绘制，收到验图结果后即可作答。按登记顺序和实际端子保留错接、断点、元件朝向及开关初态。走线形状有辨识意义时用 edits 明确上下跨线、转角与接点。等效画法留在「换种画法」。',
+              '已验图的单幅图直接作答。按原图的元件朝向、接线与开关初态逐问分析；需要比较读数或改变状态时可调用 verify_circuit。等效画法留在「换种画法」。',
               inquiryMode ? '按探究模式提出预测问题。' : '图形选择题验图后必须调用 answer_uploaded_options，逐个说明应选或不选的具体依据。这个工具直接显示最终回答。不要在正文重复或附加绘图代码。',
             ].join('\n')
           : ''
@@ -1444,23 +1461,36 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           }
           const allowClientTools = round < MAX_TOOL_ROUNDS && !prepared.prefix
           const clientTools = allowClientTools ? getCircuitClientTools(toolOptions) : []
-          const requestTools = [...serverTools(initial.search ?? false), ...clientTools]
+          const readingMessages = upload && (upload.awaitingRead || upload.awaitingDrawing) ? photoMessages : undefined
+          let contextMessages = readingMessages
+          if (!contextMessages) {
+            requestWithFiles = request
+            answerMessages ??= messagesForAnswer(photoMessages && request.history.length > 0
+              ? await prepareFiles(sessionId, requestWithFiles, controller.signal)
+              : prepared)
+            contextMessages = answerMessages
+          }
+          const requestTools = readingMessages ? clientTools : [...serverTools(initial.search ?? false), ...clientTools]
+          requestCount++
+          firstRequestMs ??= Math.round(performance.now() - startedAt)
           const events = streamMessage(
             useSettings.getState().apiKey ?? '',
             {
               model: initial.model ?? MODEL,
-              system: systemPrompt,
-              messages: loopMessages,
+              system: readingMessages ? photoReadingPrompt : systemPrompt,
+              messages: [...contextMessages, ...loopMessages],
               thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
+              ...(readingMessages && initial.thinking ? { output_config: { effort: 'low' as const } } : {}),
               safety_check: SAFETY_CHECK,
               tools: requestTools,
-              ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
+              ...(!readingMessages && titleRequests.has(controller) ? { title: { enabled: true } } : {}),
             },
             controller.signal
           )
           const blockIndexes = new Map<number, number>()
           const roundBlocks = new Map<number, RoundBlock>()
           for await (const event of prepared.question.files.length ? uploadedToolStream(events, clientTools) : events) {
+            if (event.type === 'message_start') firstResponseMs ??= Math.round(performance.now() - startedAt)
             receivedContent ||= event.type === 'content_block_start'
             if (event.type === 'content_block_start') {
               const b = event.content_block
@@ -1627,6 +1657,12 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
                   }
                   workingWorkspace = { ...workingWorkspace, active: current.active, version: current.version + 1 }
                 }
+                if (newPhoto && !publishedWorkspace) {
+                  reply = { ...reply, photoTiming: {
+                    firstRequestMs, firstResponseMs,
+                    drawingMs: Math.round(performance.now() - startedAt), requestsToDrawing: requestCount,
+                  } }
+                }
                 publishedWorkspace = workingWorkspace
                 updateReply(sessionId, { ...reply, workspace: publishedWorkspace })
                 persist(sessionId)
@@ -1703,7 +1739,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         if (
           attempt < FILE_RETRY_LIMIT &&
           !receivedContent &&
-          reuploadInvalidatedFiles(sessionId, request, error)
+          reuploadInvalidatedFiles(sessionId, requestWithFiles, error)
         ) {
           await waitForRetry(attempt, controller.signal)
           if (controller.signal.aborted) {
@@ -1748,6 +1784,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   } finally {
     titleRequests.delete(controller)
     streamFlushes.delete(sessionId)
+    if (reply.photoTiming && request.prefix === undefined) {
+      reply = { ...reply, photoTiming: { ...reply.photoTiming, totalMs: Math.round(performance.now() - startedAt) } }
+    }
     flush()
     set((state) => ({
       streaming: Object.fromEntries(
