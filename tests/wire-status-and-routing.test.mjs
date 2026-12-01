@@ -17,7 +17,8 @@ const resolver = registerHooks({
 const { applyEdits, emptyGraph, newPiece, pairKey, templateWorkspace } =
   await import('../src/features/experiment/editorGraph.ts')
 const { inspectCircuit } = await import('../src/features/experiment/inspectCircuit.ts')
-const { routeCircuit } = await import('../src/features/experiment/wireRoute.ts')
+const { routeCircuit, routingSheet } = await import('../src/features/experiment/wireRoute.ts')
+const { composeTerminals } = await import('../src/features/experiment/terminalCircuit.ts')
 const { describeWireStatus } = await import('../src/features/experiment/wireStatus.ts')
 resolver.deregister()
 
@@ -95,6 +96,29 @@ test('drag preview routes changed wires around settled wires regardless of their
     assert.ok(preview.routes.every((r) => r.full === r.visible))
     assert.ok(preview.routes[wires.indexOf(horizontal)].points.some((p) => p.y < 100 || p.y > 180))
   }
+})
+
+test('photo option A fits its content sheet with the voltmeter and lamp sharing a short outer return', () => {
+  const graph = composeTerminals({
+    components: [
+      { id: 'L1', kind: 'lamp', row: 0, col: 0 },
+      { id: 'V', kind: 'voltmeter', row: 0, col: 2 },
+      { id: 'L2', kind: 'lamp', row: 1, col: 2, rotation: 270, flipped: true },
+      { id: 'E', kind: 'cell', row: 2, col: 0 },
+      { id: 'S', kind: 'switch', row: 2, col: 2 },
+    ],
+    nets: [['E.a', 'L1.a'], ['L1.b', 'V.a', 'L2.a'], ['V.b', 'L2.b', 'S.b'], ['E.b', 'S.a']],
+  }, 'A')
+  const { width, height } = routingSheet(graph.parts)
+  const { routes } = routeCircuit(graph.parts, graph.wires, height, width)
+  let bends = 0
+  for (const wire of routes) {
+    assert.equal(wire.full, wire.visible, 'the two branches can be drawn without a crossing')
+    assert.ok(wire.points.every(p => p.x >= 0 && p.x <= width && p.y >= 0 && p.y <= height))
+    bends += wire.points.length - 2
+  }
+  // Two turns for the outer return, one for each of the vertical lamp's leads.
+  assert.ok(bends <= 4, 'unexpected detour around the voltmeter branch: ' + bends + ' bends')
 })
 
 test('photo-2 rheostat tap to L2.a routes cleanly in <= 3 orthogonal segments with zero crossings', () => {

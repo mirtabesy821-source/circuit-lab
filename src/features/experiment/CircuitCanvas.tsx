@@ -18,7 +18,6 @@ import {
   insertOnWire,
   isAuxiliaryWire,
   partDisplayAliases,
-  partInsets,
   markChanges,
   terminals,
   pairKey,
@@ -29,7 +28,7 @@ import {
   type Workspace,
 } from './editorGraph.js'
 import { inspectCircuit } from './inspectCircuit.js'
-import { nearestWirePoint, physicalWirePoints, routeCircuit } from './wireRoute.js'
+import { nearestWirePoint, physicalWirePoints, routeCircuit, routingSheet } from './wireRoute.js'
 import { layoutWireDrag } from './dragLayout.js'
 import { captionText } from './partCaption.js'
 import { positionFaultNote } from './faultNoteLayout.js'
@@ -67,6 +66,10 @@ type Selection =
   | { type: 'part'; id: string }
   | { type: 'wire'; from: string; to: string; drawing: Drawing; hit: WireHit }
 type WireHit = NonNullable<ReturnType<typeof nearestWirePoint>>
+function dragPart(graph: CircuitGraph, moved: Piece, previous: ReturnType<typeof routeCircuit>, preview = false) {
+  const { width, height } = routingSheet([...graph.parts, moved])
+  return layoutWireDrag(graph.parts, graph.wires, moved, height, width, { previous, preview })
+}
 function coords(svg: SVGSVGElement, x: number, y: number): Point {
   const matrix = svg.getScreenCTM()
   if (!matrix) {
@@ -282,33 +285,14 @@ function Circuit({
           ),
     [inspection, graph.checked]
   )
-  // Keep the coordinate system still while a part is under the pointer.
-  const BASE_SINGLE_HEIGHT = 280
-  const BASE_STACKED_HEIGHT = 235
-  const naturalSheetWidth = Math.max(
-    VIEW_WIDTH,
-    editBounds.width,
-    ...graph.parts.map((p) => p.x + partInsets(p.kind, p.rotation).right),
-    ...schematicGraph.parts.map((p) => p.x + partInsets(p.kind, p.rotation).right)
-  )
-  const physicalContentHeight = Math.max(
-    215,
-    editBounds.height,
-    ...graph.parts.map((p) => p.y + partInsets(p.kind, p.rotation).bottom)
-  )
-  const schematicContentHeight = Math.max(
-    215,
-    isVariantActive ? 0 : editBounds.height,
-    ...schematicGraph.parts.map((p) => p.y + partInsets(p.kind, p.rotation).bottom)
-  )
-  const physicalHeight = Math.max(
-    view === 'compare' ? BASE_STACKED_HEIGHT : BASE_SINGLE_HEIGHT,
-    physicalContentHeight + 16
-  )
-  const schematicHeight = Math.max(
-    view === 'compare' ? BASE_STACKED_HEIGHT : BASE_SINGLE_HEIGHT,
-    schematicContentHeight + 16
-  )
+  // The viewport can grow for editing. Wire routes and captions belong to the drawing itself.
+  const physicalSheet = useMemo(() => routingSheet(graph.parts), [graph.parts])
+  const schematicSheet = useMemo(() => isVariantActive ? routingSheet(schematicGraph.parts) : physicalSheet,
+    [isVariantActive, schematicGraph.parts, physicalSheet])
+  const naturalSheetWidth = Math.max(editBounds.width, physicalSheet.width, schematicSheet.width)
+  const minViewHeight = view === 'compare' ? 0 : 280
+  const physicalHeight = Math.max(minViewHeight, editBounds.height, physicalSheet.height)
+  const schematicHeight = isVariantActive ? Math.max(minViewHeight, schematicSheet.height) : physicalHeight
   const widthScale = Math.min(1.4, stageWidth / naturalSheetWidth)
   const singleHeight = view === 'schematic' ? schematicHeight : physicalHeight
   const singleScale = view === 'compare' ? widthScale : Math.min(widthScale, stageHeight / singleHeight)
@@ -357,39 +341,39 @@ function Circuit({
   }, [view, sideBySide, sheetWidth, physicalHeight])
   const noteDrawing = view === 'compare' ? markerView : view
   const settledRoutes = useMemo(
-    () => routeCircuit(graph.parts, graph.wires, physicalHeight, sheetWidth),
-    [graph.parts, graph.wires, physicalHeight, sheetWidth]
+    () => routeCircuit(graph.parts, graph.wires, physicalSheet.height, physicalSheet.width),
+    [graph.parts, graph.wires, physicalSheet]
   )
   const physicalParts = useMemo(() => {
     const part = preview && graph.parts.find(p => p.id === preview.id)
     return part && preview
-      ? layoutWireDrag(graph.parts, graph.wires, { ...part, ...preview.point }, physicalHeight, sheetWidth,
-          { preview: true, previous: settledRoutes })
+      ? dragPart(graph, { ...part, ...preview.point }, settledRoutes, true)
       : graph.parts
-  }, [graph.parts, graph.wires, preview, physicalHeight, sheetWidth, settledRoutes])
+  }, [graph, preview, settledRoutes])
   const schematicParts = isVariantActive ? schematicGraph.parts : physicalParts
   const physicalPaths = useMemo(
-    () => settledRoutes.routes.map(route => physicalWirePoints(route.points, physicalHeight, sheetWidth)),
-    [settledRoutes, physicalHeight, sheetWidth]
+    () => settledRoutes.routes.map(route => physicalWirePoints(route.points, physicalSheet.height, physicalSheet.width)),
+    [settledRoutes, physicalSheet]
   )
   const physicalRouted = useMemo(() => {
     if (physicalParts === graph.parts) {
       return settledRoutes
     }
+    const { width, height } = routingSheet(physicalParts)
     if (preview?.canInsert) {
       // Move the loose part's pins and captions without pushing its drop targets away.
-      const { pins, labels } = routeCircuit(physicalParts, [], physicalHeight, sheetWidth)
+      const { pins, labels } = routeCircuit(physicalParts, [], height, width)
       return { ...settledRoutes, pins, labels }
     }
-    return routeCircuit(physicalParts, graph.wires, physicalHeight, sheetWidth, {
+    return routeCircuit(physicalParts, graph.wires, height, width, {
       fast: true, settled: settledRoutes.routes,
     })
-  }, [physicalParts, graph.parts, graph.wires, physicalHeight, sheetWidth, settledRoutes, preview?.canInsert])
+  }, [physicalParts, graph.parts, graph.wires, settledRoutes, preview?.canInsert])
   const schematicRouted = useMemo(
     () => isVariantActive
-      ? routeCircuit(schematicGraph.parts, schematicGraph.wires, schematicHeight, sheetWidth)
+      ? routeCircuit(schematicGraph.parts, schematicGraph.wires, schematicSheet.height, schematicSheet.width)
       : physicalRouted,
-    [isVariantActive, schematicGraph.parts, schematicGraph.wires, schematicHeight, sheetWidth, physicalRouted]
+    [isVariantActive, schematicGraph.parts, schematicGraph.wires, schematicSheet, physicalRouted]
   )
   const noteRoutes = noteDrawing === 'schematic' ? schematicRouted.routes : physicalRouted.routes
   const pins = physicalRouted.pins
@@ -566,15 +550,12 @@ function Circuit({
       setFeedback('画布已更新，找不到元件 ' + id)
       return
     }
-    const nextHeight = Math.max(physicalHeight, point.y + partInsets(part.kind, part.rotation).bottom + 16)
-    const parts = layoutWireDrag(graph.parts, graph.wires, { ...part, ...point }, nextHeight, sheetWidth, {
-      previous: settledRoutes,
-    })
+    const parts = dragPart(graph, { ...part, ...point }, settledRoutes)
     if (parts === graph.parts) {
       return
     }
     // Folding wire runs inward must leave the same space available for the next drag.
-    setEditBounds({ width: naturalSheetWidth, height: physicalContentHeight })
+    setEditBounds({ width: naturalSheetWidth, height: Math.max(editBounds.height, physicalSheet.height) })
     commit(markChanges(graph, { ...graph, parts }))
   }
   function connect(pin: string, drawing: Drawing) {
@@ -1504,6 +1485,7 @@ function Circuit({
               const activeInspection = variantView ? schematicInspection : inspection
               const activeTrace = variantView ? schematicTrace : trace
               const activeRouted = physical ? physicalRouted : schematicRouted
+              const activeSheet = variantView ? schematicSheet : physicalSheet
               const activeHeight = physical ? physicalHeight : schematicHeight
               const activeDegree = physical ? physicalDegree : schematicDegree
               const activePins = activeRouted.pins
@@ -1569,7 +1551,7 @@ function Circuit({
                           : undefined
                   const currentLabel = activeGraph.currentLabels?.[key]
                   const currentMark = !physical && arrow && currentLabel
-                    ? currentLabelPoint(arrow, sheetWidth, activeHeight)
+                    ? currentLabelPoint(arrow, activeSheet.width, activeSheet.height)
                     : undefined
                   const chosen =
                     selected?.type === 'wire' &&

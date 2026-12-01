@@ -1,6 +1,6 @@
 import { VIEW_WIDTH, type Point } from './board.js'
 import { portsFor, RHEOSTAT_WIPER_Y } from './teachingParts.js'
-import { terminals, type Piece, type Wire } from './editorGraph.js'
+import { partInsets, terminals, type Piece, type Wire } from './editorGraph.js'
 import { captionBounds, planPartCaptions } from './partCaption.js'
 
 type Segment = { a: Point; b: Point }
@@ -12,6 +12,17 @@ const same = (a: Point, b: Point) => a.x === b.x && a.y === b.y
 const length = (a: Point, b: Point) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y)
 const between = (n: number, a: number, b: number) => n >= Math.min(a, b) && n <= Math.max(a, b)
 const pointAt = (p: Point) => p.x + ' ' + p.y
+
+export function routingSheet(parts: readonly Piece[]) {
+  let width = VIEW_WIDTH, height = 235
+  for (const p of parts) {
+    const inset = partInsets(p.kind, p.rotation)
+    // Leave room beyond the last terminal for the router's outer return tracks.
+    width = Math.max(width, p.x + inset.right + 32)
+    height = Math.max(height, p.y + inset.bottom + 16)
+  }
+  return { width, height }
+}
 
 export function nearestWirePoint(points: Point[], target: Point, radius = Infinity) {
   let nearest: { point: Point; direction: Point; distance: number } | undefined
