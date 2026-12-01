@@ -157,6 +157,7 @@ export const en = {
   toolFindFailTooltip: 'No related content found',
   readingLink: 'Reading',
   commonNetworkErrorToast: 'Network Error. Please check your network status.',
+  replyTimedOut: 'The model stopped responding. Please try again.',
   replyInvalidApiKey:
     'The API Key is invalid or has been deleted. Please replace it and try again.',
   replyInsufficientBalance: 'Insufficient account balance. Please top up and try again.',
@@ -223,6 +224,7 @@ export const en = {
   uploadUnsupportedFormat:
     'The selected files include unsupported formats. Please convert them and try again. Supported: PDF, DOC, XLSX, PPT, images, text, code, and more.',
   uploadFileStatusFailed: 'Upload failed',
+  uploadTimedOut: 'Upload timed out. Please try again.',
   uploadRetry: '{message}. Click to retry',
   chatInputPlaceholderChat: 'Upload a problem or ask about the circuit on the canvas…',
   deactivatedThinkTooltip: 'Think before responding to solve reasoning problems',

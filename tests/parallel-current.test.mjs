@@ -2,16 +2,16 @@ import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { test } from 'node:test'
 import { parseCircuitBlock } from '../src/features/experiment/contract.ts'
-import { loadTeachingSkill } from '../src/features/experiment/teachingSkill.ts'
 
 const hooks = registerHooks({
   resolve(id, context, next) {
-    if (context.parentURL?.includes('/features/experiment/') && id.startsWith('./') && id.endsWith('.js')) {
+    if (context.parentURL?.includes('/features/experiment/') && id.startsWith('.') && id.endsWith('.js')) {
       return next(id.slice(0, -3) + '.ts', context)
     }
     return next(id, context)
   },
 })
+const { loadTeachingSkill } = await import('../src/features/experiment/teachingSkill.ts')
 const { applyEdits, templateWorkspace } = await import('../src/features/experiment/editorGraph.ts')
 const { inspectCircuit } = await import('../src/features/experiment/inspectCircuit.ts')
 const { routeCircuit } = await import('../src/features/experiment/wireRoute.ts')

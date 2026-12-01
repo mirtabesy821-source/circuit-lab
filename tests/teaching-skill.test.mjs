@@ -1,10 +1,20 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import { test } from 'node:test'
 import service from '../cloudfunctions/middle-school-circuits/index.js'
 import { circuitRows } from '../src/features/experiment/board.ts'
 import { parseCircuitBlock, parseExperimentResponse } from '../src/features/experiment/contract.ts'
-import { loadTeachingSkill } from '../src/features/experiment/teachingSkill.ts'
+const hooks = registerHooks({
+  resolve(id, context, next) {
+    if (context.parentURL?.endsWith('/teachingSkill.ts') && id.endsWith('.js')) {
+      return next(id.slice(0, -3) + '.ts', context)
+    }
+    return next(id, context)
+  },
+})
+const { loadTeachingSkill } = await import('../src/features/experiment/teachingSkill.ts')
+hooks.deregister()
 
 test('each generation loads the backend instructions, including after an update', async (t) => {
   const response = await service.main({ httpMethod: 'GET' })
@@ -41,7 +51,7 @@ test('each generation loads the backend instructions, including after an update'
   } of fetch.mock.calls) {
     assert.equal(options.credentials, 'omit')
     assert.equal(options.cache, 'no-store')
-    assert.equal(options.signal, signal)
+    assert.equal(options.signal.aborted, false)
   }
 })
 

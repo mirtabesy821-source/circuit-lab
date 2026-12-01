@@ -1,4 +1,5 @@
 import type { SchoolStage } from '../../services/settings.js'
+import { withRequestTimeout } from '../../utils/abort.js'
 import type { ExperimentCommand } from './contract.js'
 
 const endpoint =
@@ -30,11 +31,18 @@ const topPriorityOriginalRule = [
 ].join('\n')
 
 export async function loadTeachingSkill(signal: AbortSignal, stage: SchoolStage = 'middle'): Promise<string> {
-  const response = await fetch(endpoint, { signal, cache: 'no-store', credentials: 'omit' })
-  if (!response.ok) {
-    throw new Error(`中学物理绘图规则读取失败（HTTP ${response.status}），请重试。`)
-  }
-  const skill: unknown = await response.json()
+  const skill: unknown = await withRequestTimeout(
+    signal,
+    20_000,
+    () => new Error('绘图规则读取超时，请重试。'),
+    async (requestSignal) => {
+      const response = await fetch(endpoint, { signal: requestSignal, cache: 'no-store', credentials: 'omit' })
+      if (!response.ok) {
+        throw new Error(`中学物理绘图规则读取失败（HTTP ${response.status}），请重试。`)
+      }
+      return response.json()
+    }
+  )
   if (
     typeof skill !== 'object' ||
     skill === null ||

@@ -134,12 +134,15 @@ export class UploadedCircuits {
   get needsAnswer() {
     return this.choice && this.drawn && !this.inquiry
   }
+  get awaitingRead() {
+    return this.diagrams.length === 0
+  }
   get awaitingDrawing() {
     return this.diagrams.length > 0 && !this.drawn
   }
 
   tools(available: ClientToolDefinition[]) {
-    if (!this.diagrams.length) {
+    if (this.awaitingRead) {
       return [readSource]
     }
     const allowed = available.filter((tool) => this.allows(tool.name))
@@ -147,7 +150,7 @@ export class UploadedCircuits {
   }
 
   allows(name: string): boolean {
-    if (!this.diagrams.length) {
+    if (this.awaitingRead) {
       return name === readSource.name
     }
     if (name === answerOptions.name) {

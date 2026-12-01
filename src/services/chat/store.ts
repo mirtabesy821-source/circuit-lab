@@ -27,6 +27,7 @@ import { translate } from '../../i18n/index.js'
 import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
+import { uploadedToolStream } from '../api/uploadedToolStream.js'
 import type {
   AssistantBlockParam,
   ChatModel,
@@ -85,6 +86,11 @@ const FILE_RETRY_LIMIT = 2
 const FILE_RETRY_BASE_DELAY = 1000
 /** 单次提问允许客户端工具往返的最大轮次，防止死循环 */
 const MAX_TOOL_ROUNDS = 6
+const uploadSteps = {
+  read: { retry: '请先用 read_uploaded_circuits 登记原图；题图不清时用 clarify 指出疑点。', error: '模型未完成读图，请重试。' },
+  draw: { retry: '请用绘图工具按读图记录画齐全部电路。接线无法确定时，用 clarify 说明存疑处。', error: '模型已读图，但没有生成完整的电路图，请重试。' },
+  answer: { retry: '请调用 answer_uploaded_options 提交全部选项的逐图判读。', error: '模型未完成各选项的判读，请重试。' },
+} as const
 
 /** 阅读链接始终开启，智能搜索开关控制是否另行声明搜索工具（含边想边搜）。 */
 const serverTools = (search: boolean): CreateMessageRequest['tools'] => {
@@ -1329,16 +1335,22 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       let usedCircuitTool = false
       let explanationOnly = false
       const upload = request.question.files.length > 0 && !realLabMode ? new UploadedCircuits(inquiryMode) : undefined
-      const toolOptions = { inquiryMode, realLabMode, upload }
+      const newPhoto = !request.prefix && request.question.files.some(file => file.isImage)
       let optionAnswer: string | undefined
+      const pendingStep = () => {
+        if (newPhoto && upload?.awaitingRead) {
+          return uploadSteps.read
+        }
+        if (upload?.awaitingDrawing) {
+          return uploadSteps.draw
+        }
+        return upload?.needsAnswer && !optionAnswer ? uploadSteps.answer : undefined
+      }
+      const toolOptions = { inquiryMode, realLabMode, upload }
       const finishDrawing = (settled: AssistantMessage) => {
-        if (upload && settled.stopReason !== 'refusal' && settled.stopReason !== 'max_tokens' && !requestsDrawingClarification(settled)) {
-          if (upload?.awaitingDrawing) {
-            throw new Error('尚未按原图记录画齐题中的电路，请重新生成。')
-          }
-          if (upload?.needsAnswer && !optionAnswer) {
-            throw new Error('选项尚未逐项判读完成，请重新生成。')
-          }
+        const step = pendingStep()
+        if (step && settled.stopReason !== 'refusal' && settled.stopReason !== 'max_tokens' && !requestsDrawingClarification(settled)) {
+          throw new Error(step.error)
         }
         if (usedCircuitTool) {
           settled = applyToolWorkspace(settled, upload ? undefined : base, workingWorkspace, explanationOnly)
@@ -1364,10 +1376,10 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               (prepared.question.files.length > 0
                 ? realLabMeta
                   ? '\n\n本轮附件为学生真实实验桌的实拍照片，请忠实按照片中的实际接线（含错接、反接或短路）调用 compose_circuit 或 edit_circuit 还原数字孪生电路，并调用 register_real_lab_twin 登记识别摘要与存疑接线点，最后结合桌面实测现象给出排查建议。'
-                  : '\n\n请结合本轮附件中的题目作答。题意清楚时，同一轮先调用绘图工具按原图排布与实际接线画出电路图，保留开关与滑片初态：【最高优先级】若附图是非标准/变形/跨线排布（如三灯一字排开配上下跨线、电源与开关在上方），必须用 compose_circuit 的 components(显式填 row: 0, 1, 2... 按原图从上到下、从左到右排列) + nets（或 edit_circuit + rearrange: false）忠实保留原图方位和跨线，严禁用 branches+trunk 或 open_experiment 改画成等效标准图；标准画法会在「换种画法」中自动提供。将读数或电流分析所需的操作写入 cases，在副本上按题意检验。多个独立电路用 compose_circuits 按题目顺序绘制并逐图分析。缺少决定接法的条件时，请说明具体疑点。'
+                  : '\n\n请先调用 read_uploaded_circuits 登记题图，收到工具结果后再按原图排布、实际端子和开关初态绘图。多幅电路依次登记并全部绘制；将读数或电流分析所需的操作写入 cases。缺少决定接法的条件时，请说明具体疑点。'
                 : '') +
               '\n\n画布协议 editable-v1。' +
-              (graph.parts.length === 0
+              (upload ? '' : graph.parts.length === 0
                 ? '（当前为空白画布。复原非标准/跨线/手绘原图排布首选 compose_circuit 的 components(带 row)+nets，也可用 edit_circuit 传 rearrange: false；仅纯文字设计或本身标准分层的图才用 open_experiment 或 branches+trunk。同题多图用 compose_circuits。）'
                 : '（修改现图用 edit_circuit，只读验图用 verify_circuit，解释已标记的故障用 explain_fault。）') +
               '以下是当前选中电路的数据快照：\n' +
@@ -1407,6 +1419,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               jsonChunks: string[]
             }
 
+        let correctedStep: ReturnType<typeof pendingStep>
+        let previousToolFailure: string | undefined
         for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
           const roundStart = reply.blocks.length
           if (round > 0) {
@@ -1423,12 +1437,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             }
           }
           const allowClientTools = round < MAX_TOOL_ROUNDS && !prepared.prefix
-          const requestTools = allowClientTools
-            ? [
-                ...serverTools(initial.search ?? false),
-                ...getCircuitClientTools(toolOptions),
-              ]
-            : serverTools(initial.search ?? false)
+          const clientTools = allowClientTools ? getCircuitClientTools(toolOptions) : []
+          const requestTools = [...serverTools(initial.search ?? false), ...clientTools]
           const events = streamMessage(
             useSettings.getState().apiKey ?? '',
             {
@@ -1444,7 +1454,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           )
           const blockIndexes = new Map<number, number>()
           const roundBlocks = new Map<number, RoundBlock>()
-          for await (const event of events) {
+          for await (const event of prepared.question.files.length ? uploadedToolStream(events, clientTools) : events) {
             receivedContent ||= event.type === 'content_block_start'
             if (event.type === 'content_block_start') {
               const b = event.content_block
@@ -1511,14 +1521,16 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             .sort(([a], [b]) => a - b)
             .flatMap(([, block]) => (block.type === 'tool_use' ? [block] : []))
           if (reply.stopReason !== 'tool_use' || toolCalls.length === 0 || !allowClientTools) {
-            if (reply.stopReason === 'end_turn' && allowClientTools &&
-                (upload?.needsAnswer || upload?.awaitingDrawing) && !requestsDrawingClarification(reply)) {
+            const step = pendingStep()
+            if (step && reply.stopReason === 'end_turn' && allowClientTools && !requestsDrawingClarification(reply)) {
+              if (correctedStep === step) {
+                throw new Error(step.error)
+              }
+              correctedStep = step
               const content = [...roundBlocks.values()].filter(b => b.type !== 'tool_use')
               if (content.length) {
                 loopMessages.push({ role: 'assistant', content })
-                loopMessages.push({ role: 'user', content: upload.needsAnswer
-                  ? '请调用 answer_uploaded_options 提交全部选项的逐图判读。'
-                  : '请先用绘图工具按读图记录画齐全部电路。接线无法确定时，用 clarify 说明存疑处。' })
+                loopMessages.push({ role: 'user', content: step.retry })
                 reply = { ...reply, blocks: reply.blocks.slice(0, roundStart), stopReason: undefined }
                 continue
               }
@@ -1609,6 +1621,17 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           if (optionAnswer) {
             break
           }
+          if (upload && toolResults.every(result => result.is_error)) {
+            const failed = JSON.stringify(toolCalls.map((call, index) =>
+              [call.name, call.initialInput, call.jsonChunks.join(''), toolResults[index].content]))
+            if (failed === previousToolFailure) {
+              const detail = JSON.parse(toolResults[0].content).error
+              throw new Error('模型重复提交了未通过校验的电路指令。' + detail + ' 请重试。')
+            }
+            previousToolFailure = failed
+          } else {
+            previousToolFailure = undefined
+          }
           loopMessages.push(
             { role: 'assistant', content: roundAssistantContent },
             { role: 'user', content: toolResults }
@@ -1668,7 +1691,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           }
           continue
         }
-        if (error instanceof ApiError && error.kind === 'interrupted' && reply.stopReason) {
+        if (error instanceof ApiError && error.kind === 'interrupted' && reply.stopReason && reply.stopReason !== 'tool_use') {
           // 已收到 message_delta 的结束原因，只是缺了结尾的 message_stop
           if (drawingFor(sessionId)?.workspace !== base) {
             reply = settleReply(reply, 'error', Date.now(), {

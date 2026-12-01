@@ -1,4 +1,5 @@
 import { translate, type TranslationMessage } from '../../i18n/index.js'
+import { requestDeadline, throwIfAborted, withRequestTimeout } from '../../utils/abort.js'
 import { resizeUploadImage } from '../../utils/resizeUploadImage.js'
 import { readMessageEvent } from './parseEvent.js'
 import { readServerSentEvents } from './sse.js'
@@ -16,6 +17,8 @@ export const API_ORIGIN = __API_ORIGIN__
 const ANTHROPIC_BASE_URL = `${API_ORIGIN}/anthropic/v1`
 /** 引用 Files API 上传的图片、调用 Anthropic 兼容 Files API 时必须携带 */
 const FILES_BETA = 'files-api-2025-04-14'
+const UPLOAD_TIMEOUT_MS = 180_000
+const MESSAGE_IDLE_TIMEOUT_MS = 90_000
 
 export type ApiErrorKind =
   /** 非 2xx 响应 */
@@ -24,7 +27,7 @@ export type ApiErrorKind =
   | 'stream'
   /** 请求没有到达服务端（断网、跨域被拦截等） */
   | 'network'
-  /** 流在 message_stop 之前结束 */
+  /** 流在 message_stop 之前结束或长时间无响应 */
   | 'interrupted'
   /** 响应不符合协议（如非 SSE 响应） */
   | 'protocol'
@@ -108,20 +111,26 @@ export const uploadFile = async (
   file: File,
   purpose: FilePurpose | null,
   signal?: AbortSignal
-): Promise<FileObject> => {
-  const form = new FormData()
-  if (purpose) {
-    form.append('purpose', purpose)
-  }
-  form.append('file', purpose === null ? await resizeUploadImage(file, signal) : file)
-  const response = await request(`${ANTHROPIC_BASE_URL}/files`, {
-    method: 'POST',
-    headers: anthropicHeaders(apiKey, true),
-    body: form,
+): Promise<FileObject> =>
+  withRequestTimeout(
     signal,
-  })
-  return (await response.json()) as FileObject
-}
+    UPLOAD_TIMEOUT_MS,
+    () => new ApiError('network', { key: 'uploadTimedOut' }),
+    async (uploadSignal) => {
+      const form = new FormData()
+      if (purpose) {
+        form.append('purpose', purpose)
+      }
+      form.append('file', purpose === null ? await resizeUploadImage(file, uploadSignal) : file)
+      const response = await request(`${ANTHROPIC_BASE_URL}/files`, {
+        method: 'POST',
+        headers: anthropicHeaders(apiKey, true),
+        body: form,
+        signal: uploadSignal,
+      })
+      return (await response.json()) as FileObject
+    }
+  )
 
 /** DELETE /anthropic/v1/files/{file_id} */
 export const deleteFile = async (apiKey: string, fileId: string): Promise<void> => {
@@ -143,6 +152,51 @@ const hasFile = (body: CreateMessageRequest) =>
  * ping、保活注释与无法解析的内容不产出；中止请求时抛出 signal 的 AbortError。
  */
 export async function* streamMessage(
+  apiKey: string,
+  body: CreateMessageRequest,
+  signal: AbortSignal
+): AsyncGenerator<MessageStreamEvent> {
+  const deadline = requestDeadline(
+    signal,
+    MESSAGE_IDLE_TIMEOUT_MS,
+    () => new ApiError('interrupted', { key: 'replyTimedOut' })
+  )
+  try {
+    for await (const event of receiveMessage(apiKey, body, deadline.signal)) {
+      throwIfAborted(deadline.signal)
+      if (hasReplyProgress(event)) {
+        deadline.reset()
+      }
+      yield event
+    }
+  } catch (error) {
+    throwIfAborted(deadline.signal)
+    throw error
+  } finally {
+    deadline.dispose()
+  }
+}
+
+function hasReplyProgress(event: MessageStreamEvent): boolean {
+  if (event.type !== 'content_block_delta') {
+    return true
+  }
+  const { delta } = event
+  switch (delta.type) {
+    case 'text_delta':
+      return !!delta.text
+    case 'thinking_delta':
+      return !!delta.thinking
+    case 'input_json_delta':
+      return !!delta.partial_json
+    case 'signature_delta':
+      return !!delta.signature
+    case 'citations_delta':
+      return true
+  }
+}
+
+async function* receiveMessage(
   apiKey: string,
   body: CreateMessageRequest,
   signal: AbortSignal

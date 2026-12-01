@@ -153,6 +153,7 @@ export const zh = {
   toolFindFailTooltip: '未查找到相关内容',
   readingLink: '正在阅读',
   commonNetworkErrorToast: '网络异常，请检查你的网络状况',
+  replyTimedOut: '长时间未收到模型响应，请重试。',
   replyInvalidApiKey: 'API Key 无效或已被删除，请更换后重试',
   replyInsufficientBalance: '账户余额不足，请充值后重试',
   replyRateLimited: '请求过于频繁，请稍后再试',
@@ -215,6 +216,7 @@ export const zh = {
   uploadUnsupportedFormat:
     '上传的文件包含暂未支持的文件格式，请转换文件格式后重试。支持 PDF、DOC、XLSX、PPT、图片、文本、代码等。',
   uploadFileStatusFailed: '上传失败',
+  uploadTimedOut: '上传超时，请重试',
   uploadRetry: '{message}，点击重试',
   chatInputPlaceholderChat: '上传题目，或针对画布上的电路提问…',
   deactivatedThinkTooltip: '先思考后回答，解决推理问题',
