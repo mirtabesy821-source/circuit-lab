@@ -35,6 +35,7 @@ export const CanvasWorkspace = ({
   const t = useTranslate()
   const isMobile = useIsMobile()
   const frame = useRef<HTMLDivElement>(null)
+  const [annotationFooter, setAnnotationFooter] = useState<HTMLElement | null>(null)
   const [compact, setCompact] = useState(isMobile)
   useLayoutEffect(() => {
     const el = frame.current
@@ -111,6 +112,7 @@ export const CanvasWorkspace = ({
             replyId={canvas?.drawing?.replyId ?? 'empty'}
             sessionId={session?.id ?? null}
             workspace={canvas?.drawing?.workspace}
+            annotationFooter={annotationFooter}
             onAsk={openChat}
             onOpenRealLab={onOpenRealLab}
           />
@@ -176,6 +178,7 @@ export const CanvasWorkspace = ({
           <ChatInput sessionId={session?.id ?? null} />
         </div>
       </aside>
+      <footer className={styles.annotationFooter} ref={setAnnotationFooter} aria-label="画布标注" />
     </div>
   )
 }

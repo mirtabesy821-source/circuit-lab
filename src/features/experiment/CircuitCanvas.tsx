@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { saveCanvasEdit, sendInquiryMessage } from '../../services/chat/store.js'
 import { getDraft, setDraftText } from '../../services/chat/drafts.js'
 import { setInquiryMode, useSettings } from '../../services/settings.js'
@@ -50,6 +51,7 @@ type Drawing = Exclude<ViewMode, 'compare'>
 type Presentation = { view?: ViewMode; zoom: number; markerView: Drawing }
 type CircuitProps = {
   sessionId: string | null
+  annotationFooter: HTMLElement | null
   workspace: Workspace
   initialDrawing: boolean
   index: number
@@ -131,6 +133,7 @@ function partState(p: Piece, result: ReturnType<typeof inspectCircuit>) {
 }
 function Circuit({
   sessionId,
+  annotationFooter,
   workspace,
   index,
   presentation,
@@ -383,7 +386,8 @@ function Circuit({
           // Fit a single diagram below its toolbar at 100%, even when a saved sheet is scrolled.
           const panel = probe.closest('section')
           const start = panel && workspace.graphs.length > 1 ? panel.getBoundingClientRect().top : rect.top - sheet.scrollTop
-          const dockReserve = dock ? Math.min(68, Math.ceil(dock.getBoundingClientRect().height) + 10) : 0
+          const dockHeight = dock?.getBoundingClientRect().height ?? 0
+          const dockReserve = dockHeight ? Math.min(68, Math.ceil(dockHeight) + 10) : 0
           const h = Math.max(
             120,
             Math.floor(sheet.clientHeight - (viewport.getBoundingClientRect().top - start) - dockReserve - 24)
@@ -2157,7 +2161,10 @@ function Circuit({
             onClose={() => setInspectorOpen(false)}
           />
         )}
-        <div className={ui.hint} role="status">
+      </div>
+      {!initialDrawing && annotationFooter && createPortal(
+        <div className={`${ui.hint} ${styles.annotation}`} role="status" style={{ order: index }}>
+          {workspace.graphs.length > 1 && <strong>{graph.title}　</strong>}
           {graph.changes && (
             <span className={ui.changeKey}>
               紫色标出本次修改。
@@ -2196,8 +2203,9 @@ function Circuit({
               {selectedPart.kind === 'junction' ? '删除接线点' : '删除 ' + (displayAliases.get(selectedPart.id) ?? selectedPart.id)}
             </button>
           )}
-        </div>
-      </div>
+        </div>,
+        annotationFooter
+      )}
     </section>
   )
 }
@@ -2225,6 +2233,7 @@ function CircuitPanel({
 
 export function CircuitCanvas({
   sessionId,
+  annotationFooter,
   workspace,
   replyId,
   schematic = false,
@@ -2232,6 +2241,7 @@ export function CircuitCanvas({
   onOpenRealLab,
 }: {
   sessionId: string | null
+  annotationFooter: HTMLElement | null
   workspace?: Workspace
   replyId: string
   schematic?: boolean
@@ -2282,6 +2292,7 @@ export function CircuitCanvas({
           onAsk={onAsk}
           onOpenRealLab={onOpenRealLab}
           sessionId={sessionId}
+          annotationFooter={annotationFooter}
           workspace={displayed}
           initialDrawing={!workspace}
           index={index}

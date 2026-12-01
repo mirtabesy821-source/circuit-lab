@@ -1,3 +1,10 @@
+.circuit,
+.annotation {
+  --change-color: #7541ae;
+}
+.annotation {
+  flex: none;
+}
 .circuit {
   --wire: var(--dsw-alias-label-primary);
   --live: #087a66;
@@ -6,7 +13,6 @@
   --short-pulse: #fde047;
   --blocked-color: #d97706;
   --blocked-pulse: #fde68a;
-  --change-color: #7541ae;
   --aux-color: #4f6bed;
   display: grid;
   align-content: start;
@@ -62,6 +68,9 @@
 .circuit[data-empty='true'] .viewport {
   overflow: hidden;
 }
+body[data-ds-dark-theme] :is(.circuit, .annotation) {
+  --change-color: #d0a1ff;
+}
 body[data-ds-dark-theme] .circuit {
   --live: #4cd4b8;
   --live-pulse: #b2f5ea;
@@ -69,7 +78,6 @@ body[data-ds-dark-theme] .circuit {
   --short-pulse: #ffe066;
   --blocked-color: #f59f00;
   --blocked-pulse: #ffe066;
-  --change-color: #d0a1ff;
   --aux-color: #7b93ff;
 }
 .heading {
