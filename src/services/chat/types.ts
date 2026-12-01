@@ -79,15 +79,26 @@ export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock
  */
 export type ReplyStatus = 'pending' | 'streaming' | 'done' | 'stopped' | 'error'
 
+export type PhotoRoundTiming = {
+  stage: 'read' | 'draw' | 'correct' | 'answer'
+  startedMs: number
+  firstOutputMs?: number
+  firstContentMs?: number
+  durationMs?: number
+}
+
+export type PhotoTiming = {
+  firstRequestMs?: number
+  firstResponseMs?: number
+  drawingMs?: number
+  requestsToDrawing?: number
+  totalMs?: number
+  rounds?: PhotoRoundTiming[]
+}
+
 export type AssistantMessage = MessageBranch & {
   workspace?: import('../../features/experiment/editorGraph.js').Workspace
-  photoTiming?: {
-    firstRequestMs?: number
-    firstResponseMs?: number
-    drawingMs: number
-    requestsToDrawing: number
-    totalMs?: number
-  }
+  photoTiming?: PhotoTiming
   id: string
   role: 'assistant'
   createdAt: number

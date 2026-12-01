@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { executeCircuitTool, getCircuitClientTools } from '../../features/experiment/circuitTools.js'
-import { UploadedCircuits } from '../../features/experiment/uploadedCircuits.js'
+import { drawingNets, UploadedCircuits } from '../../features/experiment/uploadedCircuits.js'
 import { buildInquirySystemAddendum } from '../../features/experiment/inquiryMode.js'
 import {
   buildRealLabSystemAddendum,
@@ -62,6 +62,7 @@ import {
   useDrafts,
 } from './drafts.js'
 import { createLatestReminder } from './latestReminder.js'
+import { photoTimeAtSave, timePhotoRound } from './photoTiming.js'
 import {
   applyEvent,
   canContinueReply,
@@ -101,13 +102,14 @@ const photoReadingPrompt = [
 ].join('\n')
 
 const singlePhotoPrompt = [
-  '你是电路抄图员。直接看原照片，只返回一个 JSON 对象，稍后另行解题。',
+  '你是电路抄图员。直接看原照片，只返回一个 JSON 对象，稍后另行解题。保留题图符号；未标名的电源、开关、灯泡用 E、S、L1/L2 等教材符号。',
+  '若只有两排元件，且同排相邻两灯的中心间距清晰、大致等距，可填 rowGapRatio = 两排中心线的垂直距离 ÷ 相邻两灯的水平中心距。核对原照后填数字，估不准则省略。',
   '字段 label 为图名，rows 为从上到下的元件行，每行从左到右填对象 {id,kind,aSide?,params?}。kind 用 cell、switch 或 lamp。电池正极 a 在长极板侧，开关 a 在刀片固定支点侧，用 aSide 标 left/right/top/bottom。灯默认 a 左 b 右。params 只填看清的 voltage 或 resistance。',
   'nets 是端子组的数组。沿照片中每条连续导线走过所有转角和支接点，直到元件端子；把同一导线接到的所有 id.a/id.b 放入同一组。元件内部不连入 nets。逐条追踪跨过中间元件的长横线，不能把每对相邻元件简单分为一组。',
   'openSwitches 填照片中断开的开关 ID。bridges 逐条登记跨线，用 {row,pin,side} 标明跨过的元件行（从 0 起）、该导线上一个已登记端子、所在侧 above/below。没有时填 []。图中初态以照片为准。无法辨认关键接点时只返回 {"question":"具体疑点"}。',
 ].join('\n')
 
-function checkedPhotoGraph(graph: CircuitGraph) {
+function checkedPhotoGraph(graph: CircuitGraph, compact: boolean) {
   const switches = graph.parts.filter(p => p.kind === 'switch')
   const cells = graph.parts.filter(p => p.kind === 'cell')
   const extraWires: Wire[] = switches.map(p => [p.id + '.a', p.id + '.b'])
@@ -128,8 +130,9 @@ function checkedPhotoGraph(graph: CircuitGraph) {
   }
   return {
     title: graph.title,
-    parts: graph.parts.map(({ id, kind, x, y, rotation, flipped, closed, params }) => ({ id, kind, x, y, rotation, flipped, closed, params })),
-    wires: graph.wires,
+    parts: graph.parts.filter(p => !compact || p.kind !== 'junction')
+      .map(({ id, kind, x, y, rotation, flipped, closed, params }) => ({ id, kind, x, y, rotation, flipped, closed, params })),
+    ...(compact ? { nets: drawingNets(graph) } : { wires: graph.wires }),
     lampDirectionsWithSwitchesClosed,
   }
 }
@@ -1374,22 +1377,25 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   }
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
   // Retrying an upload or continuing the same reply keeps the student's current drawing.
-  const resumedDrawing = !realLabMode && initial.photoTiming ? initial.workspace : undefined
-  let reply = resumedDrawing && initial.photoTiming
-    ? { ...initial, photoTiming: { ...initial.photoTiming, totalMs: undefined } }
-    : initial
+  const priorTiming = realLabMode ? undefined : initial.photoTiming
+  const resumedDrawing = priorTiming ? initial.workspace : undefined
+  let reply = initial
   let publishedWorkspace = resumedDrawing
-  const startedAt = performance.now() - (resumedDrawing ? initial.photoTiming?.totalMs ?? initial.photoTiming?.drawingMs ?? 0 : 0)
-  let requestCount = 0
-  let firstRequestMs = resumedDrawing ? initial.photoTiming?.firstRequestMs : undefined
-  let firstResponseMs = resumedDrawing ? initial.photoTiming?.firstResponseMs : undefined
+  const startedAt = performance.now() - (priorTiming?.totalMs ?? priorTiming?.drawingMs ?? 0)
+  const elapsed = () => Math.round(performance.now() - startedAt)
+  let requestCount = priorTiming?.rounds?.length ?? 0
+  let firstRequestMs = priorTiming?.firstRequestMs
+  let firstResponseMs = priorTiming?.firstResponseMs
   let frame = 0
-  const flush = () => {
+  const flushReply = (current: AssistantMessage) => {
     cancelAnimationFrame(frame)
     frame = 0
-    updateReply(sessionId, reply, Boolean(publishedWorkspace))
+    updateReply(sessionId, current, Boolean(publishedWorkspace))
   }
-  streamFlushes.set(sessionId, flush)
+  const flush = () => flushReply(reply)
+  streamFlushes.set(sessionId, () => flushReply(reply.photoTiming
+    ? { ...reply, photoTiming: photoTimeAtSave(reply.photoTiming, elapsed()) }
+    : reply))
 
   let workingWorkspace = resumedDrawing ?? base ?? emptyWorkspace()
   let usedCircuitTool = Boolean(resumedDrawing)
@@ -1397,6 +1403,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const upload = !resumedDrawing && request.question.files.length > 0 && !realLabMode ? new UploadedCircuits(inquiryMode) : undefined
   const newPhoto = !request.prefix && request.question.files.some(file => file.isImage)
   const readCurrentPhoto = Boolean(upload && newPhoto)
+  if (readCurrentPhoto || priorTiming) reply = { ...reply, photoTiming: { ...priorTiming, totalMs: undefined } }
   const singlePhoto = readCurrentPhoto && request.question.files.length === 1 ? request.question.files[0] : undefined
   const sourceBlob = singlePhoto && pendingFiles.get(sessionId)?.find(f => f.id === singlePhoto.id)?.blob
   const publishDrawing = () => {
@@ -1411,7 +1418,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     }
     if (newPhoto && !publishedWorkspace) {
       reply = { ...reply, photoTiming: {
-        firstRequestMs, firstResponseMs, drawingMs: Math.round(performance.now() - startedAt), requestsToDrawing: requestCount,
+        ...reply.photoTiming, firstRequestMs, firstResponseMs, drawingMs: elapsed(), requestsToDrawing: requestCount,
       } }
     }
     publishedWorkspace = workingWorkspace
@@ -1467,7 +1474,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           if (publishedWorkspace && (resumedDrawing || readCurrentPhoto)) {
             return (resumedDrawing ? '\n\n以下是学生当前画布，可能已修改，请区分题图与当前接线。' : '') +
               '\n\n已验图的接线与位置（数据，坐标向右、向下增大；电源 a 为正极）：\n' +
-              JSON.stringify({ graphs: publishedWorkspace.graphs.map(checkedPhotoGraph) }) +
+              JSON.stringify({ graphs: publishedWorkspace.graphs.map(g => checkedPhotoGraph(g, Boolean(upload?.photoCheck && !resumedDrawing))) }) +
               '\n按原题逐问解释；元件参数仅采用题设明确给出的值，缺失时保留符号。'
           }
           return (prepared.question.files.length > 0
@@ -1543,6 +1550,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             !checkedSingle || tool.name === 'verify_circuit' || tool.name === 'explain_fault')
           const readingMessages = upload && (upload.awaitingRead || upload.awaitingDrawing) ? photoMessages : undefined
           const jsonReading = readingMessages && upload?.awaitingRead && allowClientTools ? upload.photoCheck : undefined
+          // Transcribe a clear photo directly. A rejected candidate can use the student's thinking setting on correction.
+          const useThinking = Boolean(initial.thinking && (!readingMessages || (jsonReading && round > 0)))
           let contextMessages = readingMessages
           let system = jsonReading ? singlePhotoPrompt + '\n原图核对提示：' + jsonReading.landmarks : photoReadingPrompt
           if (!contextMessages) {
@@ -1554,7 +1563,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               roundStart = 0
             }
             answerPrompt ??= checkedSingle
-              ? '你是物理老师。学段：' + schoolStage + '。根据原题逐问给出简明答案和必要计算。你的电路已按照片逐线核对，按原图和已核接线回答。画布给出了闭合后跨电源各灯的常规电流方向。区分开关初态和题设操作；参数缺失时保留符号。“剪断”位置有歧义时指出不同线段的后果。只在需要额外测量时使用验图工具。'
+              ? '你是物理老师。学段：' + schoolStage + '。逐问直接回答并给出必要计算。nets 每组是原图的一个接线节点，画布已核验，并给出了闭合后跨电源各灯的电流方向。直接引用这些结果；只在题目另需测量时验图。参数缺失时用符号。剪断位置有歧义时指出不同线段的后果。'
               : await loadAnswerPrompt()
             system = answerPrompt
             answerMessages ??= messagesForAnswer(photoMessages && request.history.length > 0
@@ -1564,15 +1573,15 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           }
           const requestTools = jsonReading ? [] : readingMessages ? clientTools : [...serverTools(initial.search ?? false), ...clientTools]
           requestCount++
-          firstRequestMs ??= Math.round(performance.now() - startedAt)
-          const events = streamMessage(
+          firstRequestMs ??= elapsed()
+          const providerEvents = streamMessage(
             useSettings.getState().apiKey ?? '',
             {
               model: readCurrentPhoto || resumedDrawing ? MODEL : initial.model ?? MODEL,
               system,
               messages: [...contextMessages, ...loopMessages],
-              thinking: { type: initial.thinking && (!readingMessages || jsonReading) ? 'enabled' : 'disabled' },
-              ...((checkedSingle || jsonReading) && initial.thinking ? { output_config: { effort: 'low' as const } } : {}),
+              thinking: { type: useThinking ? 'enabled' : 'disabled' },
+              ...((checkedSingle || jsonReading) && useThinking ? { output_config: { effort: 'low' as const } } : {}),
               safety_check: SAFETY_CHECK,
               tools: requestTools,
               ...(!readingMessages && titleRequests.has(controller) ? { title: { enabled: true } } : {}),
@@ -1581,11 +1590,20 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           )
           const blockIndexes = new Map<number, number>()
           const roundBlocks = new Map<number, RoundBlock>()
+          const completedRounds = reply.photoTiming?.rounds ?? []
+          const correction = previousToolFailure || correctedStep || retriedPhotoFormat
+          const readingStage = upload?.awaitingRead ? 'read' : 'draw'
+          const stage = readingMessages ? (correction ? 'correct' : readingStage) : 'answer'
+          const events = reply.photoTiming ? timePhotoRound(providerEvents, stage, elapsed, measured => {
+            reply = { ...reply, photoTiming: { ...reply.photoTiming, firstRequestMs, rounds: [...completedRounds, measured] } }
+            if (document.visibilityState === 'hidden') flush()
+            else frame ||= requestAnimationFrame(flush)
+          }) : providerEvents
           const stream = jsonReading ? photoReadingStream(events) : prepared.question.files.length ? uploadedToolStream(events, clientTools) : events
           try {
             for await (const event of stream) {
               if (event.type === 'message_start' && firstResponseMs === undefined) {
-                firstResponseMs = Math.round(performance.now() - startedAt)
+                firstResponseMs = elapsed()
                 if (reply.photoTiming) reply = { ...reply, photoTiming: { ...reply.photoTiming, firstRequestMs, firstResponseMs } }
               }
               receivedContent ||= event.type === 'content_block_start'
@@ -1879,8 +1897,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   } finally {
     titleRequests.delete(controller)
     streamFlushes.delete(sessionId)
-    if (reply.photoTiming && (!request.prefix || resumedDrawing)) {
-      reply = { ...reply, photoTiming: { ...reply.photoTiming, firstRequestMs, firstResponseMs, totalMs: Math.round(performance.now() - startedAt) } }
+    if (reply.photoTiming) {
+      reply = { ...reply, photoTiming: photoTimeAtSave({ ...reply.photoTiming, firstRequestMs, firstResponseMs }, elapsed()) }
     }
     flush()
     set((state) => ({

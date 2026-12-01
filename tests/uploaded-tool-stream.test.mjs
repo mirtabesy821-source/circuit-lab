@@ -30,6 +30,7 @@ const { addDraftFiles, getDraft, setDraftText } = await import('../src/services/
 const { useUploads } = await import('../src/services/attachments.ts')
 const { conversationText, getSessionCanvas } = await import('../src/features/experiment/sessionCanvas.ts')
 const { editGraph } = await import('../src/features/experiment/editorGraph.ts')
+const { photoTimeAtSave, timePhotoRound } = await import('../src/services/chat/photoTiming.ts')
 resolver.deregister()
 delete globalThis.__API_ORIGIN__
 
@@ -90,6 +91,30 @@ function currentWorkspace() {
   const { activeId, sessionCache } = useChatStore.getState()
   return getSessionCanvas(sessionCache[activeId], key => key).drawing?.workspace
 }
+
+test('client round timing ignores empty protocol frames and separates initial thinking from wiring data', async () => {
+  let ms = 625
+  async function* chunks() {
+    ms += 20
+    yield { type: 'message_start' }
+    ms += 10
+    yield { type: 'content_block_start', content_block: { type: 'thinking', thinking: '' } }
+    ms += 1
+    yield { type: 'content_block_delta', delta: { type: 'signature_delta', signature: 'private' } }
+    ms += 99
+    yield { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'private analysis' } }
+    ms += 300
+    yield { type: 'content_block_delta', delta: { type: 'text_delta', text: '{"private":"wiring"}' } }
+    ms += 91
+    throw Error('stream interrupted')
+  }
+  const timings = []
+  await assert.rejects(Array.fromAsync(timePhotoRound(chunks(), 'correct', () => ms, round => timings.push(round))), /stream interrupted/)
+  assert.deepEqual(timings.at(-1), { stage: 'correct', startedMs: 625, firstOutputMs: 130, firstContentMs: 430, durationMs: 521 })
+  const unfinished = { rounds: [timings[1]] }
+  assert.equal(photoTimeAtSave(unfinished, 812).rounds[0].durationMs, 187)
+  assert.equal(unfinished.rounds[0].durationMs, undefined)
+})
 
 async function sendPhoto(t, responseBlocks, firstResponse = stream([native('read_uploaded_circuits', observation)]),
   { sessionId = null, fileId = 'file-question', prompt = '' } = {}) {
@@ -191,6 +216,8 @@ test('a tool_use stop reason without message_stop fails before committing the re
   assert.equal(reply.status, 'error')
   assert.equal(reply.error.kind, 'interrupted')
   assert.equal(reply.workspace, undefined)
+  assert.equal(reply.photoTiming.drawingMs, undefined)
+  assert.ok(reply.photoTiming.totalMs >= reply.photoTiming.rounds[0].durationMs)
 })
 
 for (const [name, content] of [
@@ -282,7 +309,9 @@ test('follow-up photos isolate the current reading, restore history for the answ
   assert.ok(firstTiming.firstRequestMs >= 0 && firstTiming.firstResponseMs >= firstTiming.firstRequestMs)
   assert.ok(firstTiming.drawingMs >= firstTiming.firstResponseMs)
   assert.equal(firstTiming.totalMs, undefined)
-  assert.deepEqual(reply.photoTiming, { ...firstTiming, totalMs: reply.photoTiming.totalMs })
+  assert.deepEqual(reply.photoTiming.rounds.map(round => round.stage), ['read', 'answer'])
+  assert.deepEqual(reply.photoTiming.rounds[0], firstTiming.rounds[0])
+  assert.equal(reply.photoTiming.drawingMs, firstTiming.drawingMs)
   assert.ok(reply.photoTiming.totalMs >= firstTiming.drawingMs)
 })
 
@@ -375,6 +404,10 @@ test('a truncated independent photo answer continues with only its signed answer
     m.content.some(b => b.type === 'image' && b.source.file_id === 'file-question')))
   assert.ok(!JSON.stringify(continuation.messages).includes(transcription))
   assert.equal(currentWorkspace(), before)
+  const resumedTiming = useChatStore.getState().sessionCache[sessionId].messages.at(-1).photoTiming
+  assert.deepEqual(resumedTiming.rounds.slice(0, -1), reply.photoTiming.rounds)
+  assert.equal(resumedTiming.rounds.at(-1).stage, 'answer')
+  assert.ok(resumedTiming.rounds.at(-1).startedMs >= reply.photoTiming.totalMs)
   assert.ok(conversationText(useChatStore.getState().sessionCache[sessionId].messages.at(-1)).includes(remainder))
 })
 
@@ -503,6 +536,7 @@ test('repeating the same invalid wiring stops after one correction and shows the
   assert.equal(reply.status, 'error')
   assert.match(reply.error.message, /物理端子接线与原图记录不一致/)
   assert.equal(reply.workspace, undefined)
+  assert.deepEqual(reply.photoTiming.rounds.map(round => round.stage), ['read', 'draw', 'correct'])
 })
 
 test('a corrected tool call after a rejected wiring can still finish the drawing', async t => {

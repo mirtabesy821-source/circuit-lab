@@ -1227,7 +1227,7 @@ export function executeCircuitTool(
       const [diagram] = observation.diagrams
       const automatic = observation.diagrams.length === 1 && diagram.components && !diagram.preciseLayout
       const drawing: unknown = automatic
-        ? { title: diagram.label, components: diagram.components, bridges: diagram.bridges }
+        ? { title: diagram.label, components: diagram.components, bridges: diagram.bridges, rowGapRatio: diagram.rowGapRatio }
         : input.drawing
       if (drawing === undefined) {
         return { workspace, output: JSON.stringify(observation), isError: false, readOnly: true }

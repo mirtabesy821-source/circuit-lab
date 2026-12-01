@@ -14,6 +14,7 @@ import {
   emptyWorkspace,
   editablePosition,
   insertOnWire,
+  partDisplayAliases,
   partInsets,
   markChanges,
   terminals,
@@ -141,6 +142,7 @@ function Circuit({
   updatePresentation: (changes: Partial<Presentation>) => void
 }) {
   const graph = workspace.graphs[index]
+  const displayAliases = useMemo(() => partDisplayAliases(graph.parts), [graph.parts])
   const inquiryMode = useSettings((state) => state.inquiryMode)
   const schoolStage = useSettings((state) => state.schoolStage)
   const inquiryEpoch = useSettings((state) => state.inquiryEpoch)
@@ -155,7 +157,7 @@ function Circuit({
   const removedItems = graph.changes && [
     ...graph.changes.removedParts,
     ...graph.changes.removedWires.map((wire) =>
-      resolveWireEndpointLabels(wire[0], wire[1], graph.parts, lookupWires).join(' ↔ ')
+      resolveWireEndpointLabels(wire[0], wire[1], graph.parts, lookupWires, displayAliases).join(' ↔ ')
     ),
   ]
   const inspection = useMemo(() => inspectCircuit(graph), [graph])
@@ -1435,7 +1437,8 @@ function Circuit({
                     a,
                     b,
                     activeParts,
-                    activeGraph.wires
+                    activeGraph.wires,
+                    displayAliases
                   )
                   const flowText =
                     flowKind === 'short'
@@ -1542,7 +1545,8 @@ function Circuit({
                       partMetric?.operatingState !== 'blown'
                   const chosen = selected?.type === 'part' && selected.id === p.id
                   const partName = displayPartName(p, activeParts)
-                  const name = [partName.includes(p.id) ? partName : partName + ' ' + p.id, state]
+                  const displayId = displayAliases.get(p.id) ?? p.id
+                  const name = [partName.includes(p.id) ? partName.replace(p.id, displayId) : partName + ' ' + displayId, state]
                     .filter(Boolean)
                     .join(' · ')
                   const caption = activeLabels.get(p.id)?.[drawing]
@@ -1611,7 +1615,7 @@ function Circuit({
                           height={junction ? 18 : hitBottom - Math.min(-28, hitTop) + 4}
                           rx={junction ? 9 : 10}
                         >
-                          <title>探究线索 · {p.id}</title>
+                          <title>探究线索 · {displayId}</title>
                         </rect>
                       )}
                       {graph.changes?.parts.includes(p.id) && (
@@ -1735,7 +1739,7 @@ function Circuit({
                         }
                         const x = point.x - p.x,
                           y = point.y - p.y
-                        const badge = pinBadge(pin, p, { x, y })
+                        const badge = pinBadge(pin, p, { x, y }, displayId)
                         return (
                           <g
                             key={pin}
@@ -2044,12 +2048,12 @@ function Circuit({
           {startPin && <button onClick={() => setStartPin(undefined)}>取消接线</button>}
           {!inspectorOpen && selectedPart && selectedPart.kind !== 'junction' && (
             <button type="button" onClick={() => setInspectorOpen(true)}>
-              设置 {selectedPart.id} 参数
+              设置 {displayAliases.get(selectedPart.id) ?? selectedPart.id} 参数
             </button>
           )}
           {!inspectorOpen && selectedPart && (
             <button type="button" onClick={remove}>
-              {selectedPart.kind === 'junction' ? '删除接线点' : '删除 ' + selectedPart.id}
+              {selectedPart.kind === 'junction' ? '删除接线点' : '删除 ' + (displayAliases.get(selectedPart.id) ?? selectedPart.id)}
             </button>
           )}
         </div>

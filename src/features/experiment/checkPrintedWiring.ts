@@ -555,6 +555,15 @@ function traceDiagram(
     if (part.kind === 'switch') return [`第${i + 1}排第${j + 1}个元件刀片断开，支点在${side}`]
     return []
   }))
+  if (rows.length === 2) {
+    const lampSpacings = rows.flatMap(row => row.flatMap((part, i) =>
+      part.kind === 'lamp' && row[i + 1]?.kind === 'lamp' ? [row[i + 1].x - part.x] : []))
+    if (lampSpacings.length && Math.max(...lampSpacings) <= 1.15 * Math.min(...lampSpacings)) {
+      const meanSpacing = lampSpacings.reduce((total, gap) => total + gap, 0) / lampSpacings.length
+      const ratio = (rows[1][0].y - rows[0][0].y) / meanSpacing
+      landmarks.push(`两排中心线间距约为相邻灯泡中心距的 ${ratio.toFixed(2)} 倍，请对照原照片确认`)
+    }
+  }
   for (const row of rows.filter(parts => parts.some(p => p.kind === 'lamp'))) {
     for (const above of [true, false]) {
       const crosses = lines.some(i => {

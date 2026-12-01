@@ -56,6 +56,7 @@ function modelDiagram(text: string): Record<string, unknown> {
         nets: diagram.nets,
         openSwitches: diagram.openSwitches,
         bridges: diagram.bridges,
+        ...(diagram.rowGapRatio !== undefined && { rowGapRatio: diagram.rowGapRatio }),
       },
     ],
   }

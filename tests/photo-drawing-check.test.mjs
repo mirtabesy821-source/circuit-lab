@@ -172,3 +172,43 @@ test('unclear and blank photos have no optical veto', () => {
   cut.stroke(40, 120, 40, 135, 8, 255)
   assert.equal(checkPrintedWiring(cut), undefined)
 })
+
+test('a verified two-row photo uses an optional AI row spacing without changing symbols or jumpers', async () => {
+  const photo = schematic([150, 220, 290])
+  photo.stroke(185, 230, 185, 152)
+  photo.stroke(185, 152, 470, 152)
+  photo.stroke(40, 230, 40, 274)
+  photo.stroke(40, 274, 255, 274)
+  photo.stroke(255, 274, 255, 230)
+  const check = checkPrintedWiring(photo)
+  assert.match(check.landmarks, /相邻灯泡中心距的 2\.29 倍/)
+  const candidate = {
+    label: '原图',
+    rows: [[{ id: 'E', kind: 'cell', aSide: 'right' }, { id: 'S', kind: 'switch', aSide: 'right' }],
+      ['L1', 'L2', 'L3'].map(id => ({ id, kind: 'lamp' }))],
+    nets: [['E.a', 'S.b'], ['E.b', 'L1.a', 'L2.b', 'L3.a'], ['S.a', 'L1.b', 'L2.a', 'L3.b']],
+    openSwitches: ['S'],
+    bridges: [{ row: 1, pin: 'L1.a', side: 'below' }, { row: 1, pin: 'L1.b', side: 'above' }],
+  }
+  async function draw(rowGapRatio) {
+    const events = await readCandidate(JSON.stringify({ ...candidate, rowGapRatio }))
+    const block = events[0].content_block
+    const upload = new UploadedCircuits(false)
+    upload.photoCheck = check
+    const result = executeCircuitTool(block.name, block.input, emptyWorkspace(), { upload })
+    assert.equal(result.isError, false, result.output)
+    return result.workspace.graphs[0]
+  }
+  const legacy = await draw()
+  const spaced = await draw(2.29)
+  const part = (graph, id) => graph.parts.find(p => p.id === id)
+  const gap = graph => part(graph, 'L1').y - part(graph, 'E').y
+  assert.equal(gap(spaced), Math.round(2.29 * (part(legacy, 'L2').x - part(legacy, 'L1').x)))
+  assert.ok(gap(spaced) > gap(legacy))
+  assert.deepEqual(spaced.wires, legacy.wires)
+  assert.deepEqual(spaced.parts.map(({ y, ...p }) => p), legacy.parts.map(({ y, ...p }) => p))
+  assert.equal(part(spaced, 'S').closed, false)
+  for (const unusable of [0.5, -1, 1000, '2.29']) {
+    assert.deepEqual(await draw(unusable), legacy)
+  }
+})

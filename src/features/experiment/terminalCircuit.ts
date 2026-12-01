@@ -331,11 +331,21 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
     ? computeExplicitRowYs(lines, parsedNets, placement, orientations, hints)
     : lines.map((_, r) => 84 + r * 116)
 
-  const width = Math.max(460, Math.max(...lines.map((row) => row.length)) * 144 + 104)
+  const columnPitch = 144
+  const ratio = raw.rowGapRatio
+  if (
+    hasExplicitRows && lines.length === 2 && rows.size === 2 &&
+    typeof ratio === 'number' && ratio >= 0.5 && ratio <= 4 &&
+    lines.some(row => row.some((part, i) => part.kind === 'lamp' && row[i + 1]?.kind === 'lamp'))
+  ) {
+    // Keep the clearance reserved for wiring even if the photo packs its rows closer.
+    rowYs[1] = Math.max(rowYs[1], rowYs[0] + Math.round(ratio * columnPitch))
+  }
+  const width = Math.max(460, Math.max(...lines.map((row) => row.length)) * columnPitch + 104)
   const edits: Edit[] = []
   lines.forEach((row, r) => {
     row.forEach((item, i) => {
-      const x = Math.round(width / 2 + (i - (row.length - 1) / 2) * 144)
+      const x = Math.round(width / 2 + (i - (row.length - 1) / 2) * columnPitch)
       edits.push({
         op: 'add',
         id: item.id,

@@ -117,38 +117,65 @@ export function labelsOnWires(labels: CircuitGraph['currentLabels'], wires: Wire
 export function newPiece(kind: Kind, id: string, position: Point): Piece {
   return { id, kind, ...position, name: partNames[kind], closed: kind !== 'switch' }
 }
+const partIdPrefixes: Partial<Record<Kind, string>> = {
+  cell: 'E',
+  ac: 'E',
+  switch: 'S',
+  lamp: 'L',
+  junction: 'J',
+  resistor: 'R',
+  resistanceBox: 'Rx',
+  buzzer: 'BZ',
+  rheostat: 'Rp',
+  ammeter: 'A',
+  voltmeter: 'V',
+  capacitor: 'C',
+  inductor: 'L',
+  transformer: 'T',
+  motor: 'M',
+  galvanometer: 'G',
+  thermistor: 'Rt',
+  photoresistor: 'Rl',
+  fuse: 'F',
+  relay: 'K',
+  changeover: 'S',
+}
 export function nextId(parts: Piece[], kind: Kind) {
-  const prefix =
-    (
-      {
-        cell: 'E',
-        ac: 'E',
-        switch: 'S',
-        lamp: 'L',
-        junction: 'J',
-        resistor: 'R',
-        resistanceBox: 'Rx',
-        buzzer: 'BZ',
-        rheostat: 'Rp',
-        ammeter: 'A',
-        voltmeter: 'V',
-        capacitor: 'C',
-        inductor: 'L',
-        transformer: 'T',
-        motor: 'M',
-        galvanometer: 'G',
-        thermistor: 'Rt',
-        photoresistor: 'Rl',
-        fuse: 'F',
-        relay: 'K',
-        changeover: 'S',
-      } as Partial<Record<Kind, string>>
-    )[kind] ?? 'D'
+  const prefix = partIdPrefixes[kind] ?? 'D'
   let i = 1
   while (parts.some((p) => p.id === prefix + i)) {
     i++
   }
   return prefix + i
+}
+
+/** Keep original drawing symbols and net IDs intact when assigning display labels to generic model IDs. */
+export function partDisplayAliases(parts: Piece[]): Map<string, string> {
+  const used = new Set(parts.map(p => p.id))
+  const aliases = new Map<string, string>()
+  const conflicts: { id: string; prefix: string }[] = []
+  const candidates = parts.filter(p => p.kind !== 'junction' && p.id.startsWith(p.kind))
+  candidates.sort((a, b) => a.id.localeCompare(b.id))
+  for (const { id, kind } of candidates) {
+    const suffix = id.slice(kind.length)
+    const prefix = partIdPrefixes[kind]
+    if (!prefix || !/^[1-9]\d*$/.test(suffix)) continue
+    const symbol = prefix + suffix
+    if (used.has(symbol)) {
+      conflicts.push({ id, prefix })
+    } else {
+      aliases.set(id, symbol)
+      used.add(symbol)
+    }
+  }
+  // Reserve every available original number before numbering parts with a conflicting symbol.
+  for (const { id, prefix } of conflicts) {
+    let i = 1
+    while (used.has(prefix + i)) i++
+    aliases.set(id, prefix + i)
+    used.add(prefix + i)
+  }
+  return aliases
 }
 export function partInsets(kind: Kind, rotation?: 270) {
   if (kind === 'junction') {

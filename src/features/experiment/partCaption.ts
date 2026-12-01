@@ -1,4 +1,4 @@
-import { isSupply, type Piece } from './editorGraph.js'
+import { isSupply, partDisplayAliases, type Piece } from './editorGraph.js'
 import { applianceNames } from './contract.js'
 import { displayPartName } from './partParams.js'
 
@@ -60,6 +60,7 @@ export function captionBounds(c: Caption) {
 }
 
 export function planPartCaptions(parts: Piece[], width: number) {
+  const aliases = partDisplayAliases(parts)
   const counts = new Map<Piece['kind'], number>()
   for (const p of parts) {
     counts.set(p.kind, (counts.get(p.kind) ?? 0) + 1)
@@ -79,7 +80,7 @@ export function planPartCaptions(parts: Piece[], width: number) {
       ) {
         continue
       }
-      const symbol = p.id.replace(/\d/g, (n) => '₀₁₂₃₄₅₆₇₈₉'[Number(n)])
+      const symbol = (aliases.get(p.id) ?? p.id).replace(/\d/g, (n) => '₀₁₂₃₄₅₆₇₈₉'[Number(n)])
       const title =
         isSupply(p) || (physical && Object.hasOwn(applianceNames, p.kind)) ? displayPartName(p, parts) : symbol
       const description =

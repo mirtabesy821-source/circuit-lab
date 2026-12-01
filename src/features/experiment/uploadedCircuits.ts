@@ -145,6 +145,7 @@ type Diagram = {
   openSwitches: string[]
   components?: ReturnType<typeof observedComponent>[]
   bridges?: unknown
+  rowGapRatio?: number
   preciseLayout?: boolean
 }
 
@@ -155,7 +156,7 @@ function netSignature(groups: string[][]) {
     .join('|')
 }
 
-function drawingNets(graph: CircuitGraph) {
+export function drawingNets(graph: CircuitGraph) {
   const devicePins = new Set(graph.parts.filter((p) => p.kind !== 'junction').flatMap(terminals))
   const nets = new Map<string, string[]>()
   for (const [pin, node] of wireNodeGroups(graph)) {
@@ -298,6 +299,7 @@ export class UploadedCircuits {
       return {
         label: d.label.trim(), rows, nets: d.nets, openSwitches,
         ...(components && { components, bridges: d.bridges, preciseLayout: d.preciseLayout === true }),
+        ...(this.photoCheck && diagrams.length === 1 && typeof d.rowGapRatio === 'number' && { rowGapRatio: d.rowGapRatio }),
       }
     })
     if (new Set(observations.map((d) => d.label)).size !== observations.length) {

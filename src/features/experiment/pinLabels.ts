@@ -1,18 +1,19 @@
 import type { Point } from './board.js'
-import { pairKey, type Piece, type Wire } from './editorGraph.js'
+import { pairKey, partDisplayAliases, type Piece, type Wire } from './editorGraph.js'
 import { portsFor } from './teachingParts.js'
 
-export function partShortPrefix(part: Piece): string {
+export function partShortPrefix(part: Piece, displayId = part.id): string {
   if (part.id.startsWith('load-')) {
     return part.name.slice(0, 1) || part.id
   }
-  return part.id
+  return displayId
 }
 
 export function pinBadge(
   pin: string,
   part: Piece,
-  offset?: Point
+  offset?: Point,
+  displayId?: string
 ): { text: string; polarity?: 'pos' | 'neg' } {
   const dot = pin.indexOf('.')
   const port = dot >= 0 ? pin.slice(dot + 1) : ''
@@ -20,7 +21,7 @@ export function pinBadge(
   const pt =
     offset ??
     portsFor(part.kind, part.rotation, part.flipped)[Math.max(0, portIndex)] ?? { x: 0, y: 0 }
-  const prefix = partShortPrefix(part)
+  const prefix = partShortPrefix(part, displayId)
 
   switch (part.kind) {
     case 'junction':
@@ -80,7 +81,8 @@ function resolveJunctionBadgeDistances(
   junctionPin: string,
   parts: Piece[],
   wires: Wire[],
-  excludeWireKey?: string
+  excludeWireKey: string | undefined,
+  aliases: ReadonlyMap<string, string>
 ): Map<string, number> {
   const partMap = new Map(parts.map((p) => [p.id, p]))
   const adj = new Map<string, string[]>()
@@ -118,7 +120,7 @@ function resolveJunctionBadgeDistances(
       if (!nextPart) {
         continue
       }
-      const label = pinBadge(next, nextPart).text || next
+      const label = pinBadge(next, nextPart, undefined, aliases.get(nextPart.id)).text || next
       const prevDist = badges.get(label)
       if (prevDist === undefined || dist + 1 < prevDist) {
         badges.set(label, dist + 1)
@@ -145,10 +147,11 @@ export function resolveJunctionTerminalBadges(
   junctionPin: string,
   parts: Piece[],
   wires: Wire[],
-  excludeWireKey?: string
+  excludeWireKey?: string,
+  aliases = partDisplayAliases(parts)
 ): string[] {
   return sortBadgeEntries(
-    resolveJunctionBadgeDistances(junctionPin, parts, wires, excludeWireKey)
+    resolveJunctionBadgeDistances(junctionPin, parts, wires, excludeWireKey, aliases)
   )
 }
 
@@ -156,7 +159,8 @@ export function resolveWireEndpointLabels(
   from: string,
   to: string,
   parts: Piece[],
-  wires: Wire[]
+  wires: Wire[],
+  aliases = partDisplayAliases(parts)
 ): [string, string] {
   const partMap = new Map(parts.map((p) => [p.id, p]))
   const excludeKey = pairKey(from, to)
@@ -164,8 +168,8 @@ export function resolveWireEndpointLabels(
   const toJunction = isJunctionPin(to, partMap)
 
   if (fromJunction && toJunction) {
-    const distA = resolveJunctionBadgeDistances(from, parts, wires, excludeKey)
-    const distB = resolveJunctionBadgeDistances(to, parts, wires, excludeKey)
+    const distA = resolveJunctionBadgeDistances(from, parts, wires, excludeKey, aliases)
+    const distB = resolveJunctionBadgeDistances(to, parts, wires, excludeKey, aliases)
     const onlyA: [string, number][] = []
     const onlyB: [string, number][] = []
     for (const [label, dA] of distA) {
@@ -187,13 +191,13 @@ export function resolveWireEndpointLabels(
 
   const labelFor = (pin: string, isJunc: boolean): string => {
     if (isJunc) {
-      return formatBadgeList(resolveJunctionTerminalBadges(pin, parts, wires, excludeKey))
+      return formatBadgeList(resolveJunctionTerminalBadges(pin, parts, wires, excludeKey, aliases))
     }
     const part = partMap.get(pinId(pin))
     if (!part) {
       return pin
     }
-    return pinBadge(pin, part).text || pin
+    return pinBadge(pin, part, undefined, aliases.get(part.id)).text || pin
   }
 
   return [labelFor(from, fromJunction), labelFor(to, toJunction)]
@@ -215,7 +219,7 @@ export function formatPinShort(pin: string, parts: Piece[], wires?: Wire[]): str
   if (part.kind === 'junction') {
     return wires ? formatBadgeList(resolveJunctionTerminalBadges(pin, parts, wires)) : '支路接点'
   }
-  return pinBadge(pin, part).text || pin
+  return pinBadge(pin, part, undefined, partDisplayAliases(parts).get(id)).text || pin
 }
 
 export function formatPinFriendly(pin: string, parts: Piece[], wires?: Wire[]): string {
@@ -237,8 +241,9 @@ export function formatPinFriendly(pin: string, parts: Piece[], wires?: Wire[]): 
     const badges = wires ? resolveJunctionTerminalBadges(pin, parts, wires) : []
     return badges.length ? `${formatBadgeList(badges)} 公共接点` : '支路接点'
   }
-  const baseName = part.name.includes(part.id) ? part.name : `${part.name} ${part.id}`
-  const badge = pinBadge(pin, part).text
+  const displayId = partDisplayAliases(parts).get(id) ?? id
+  const baseName = part.name.includes(id) ? part.name.replace(id, displayId) : `${part.name} ${displayId}`
+  const badge = pinBadge(pin, part, undefined, displayId).text
 
   if (part.kind === 'cell' || part.kind === 'diode' || part.kind === 'led') {
     return `${baseName}（${badge} ${port === 'a' ? '正极' : '负极'}）`
