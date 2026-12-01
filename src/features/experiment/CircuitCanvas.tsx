@@ -40,6 +40,7 @@ import { formatPinShort, pinBadge, resolveWireEndpointLabels } from './pinLabels
 import { buildDefaultInquiryPrompt, buildHintDraftText } from './inquiryMode.js'
 import { InquiryPanel } from './InquiryPanel.js'
 import { RealLabPanel } from './RealLabPanel.js'
+import { CanvasAnnotations, useGraphNotes, type GraphNotes, type SetGraphNotes } from './CanvasAnnotations.js'
 import styles from './CircuitCanvas.module.css'
 import ui from './Editor.module.css'
 
@@ -50,8 +51,11 @@ type ViewMode = (typeof viewModes)[number]
 type Drawing = Exclude<ViewMode, 'compare'>
 type Presentation = { view?: ViewMode; zoom: number; markerView: Drawing }
 type CircuitProps = {
+  overview: boolean
+  openOption?: () => void
   sessionId: string | null
   annotationFooter: HTMLElement | null
+  setGraphNotes: SetGraphNotes
   workspace: Workspace
   initialDrawing: boolean
   index: number
@@ -131,9 +135,24 @@ function partState(p: Piece, result: ReturnType<typeof inspectCircuit>) {
       return os === 'burned' ? '过压损坏' : os === 'undervoltage' ? '电压不足' : active ? '通电' : '未通电'
   }
 }
+function ViewSwitch({ view, onChange }: { view: ViewMode; onChange: (mode: ViewMode) => void }) {
+  return (
+    <div className={styles.viewSwitch} role="group" aria-label="画布视图">
+      {viewModes.map(mode => (
+        <button key={mode} type="button" aria-pressed={view === mode} onClick={() => onChange(mode)}>
+          {viewNames[mode]}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 function Circuit({
+  overview,
+  openOption,
   sessionId,
   annotationFooter,
+  setGraphNotes,
   workspace,
   index,
   presentation,
@@ -368,17 +387,21 @@ function Circuit({
   const noteOpen = !blindTest && graph.checked && focus && hiddenFault !== focus.id
   const explanation = graph.explanation?.fault === focus?.id ? graph.explanation : undefined
   useLayoutEffect(() => {
-    const probe = stageMetaRef.current
+    const viewport = viewportRef.current
+    const probe = overview ? viewport : stageMetaRef.current
     if (!probe) {
       return
     }
-    const viewport = viewportRef.current
     const sheet = viewport?.closest('[data-canvas-sheet]')
     const dock = dockRef.current
     const measure = () => {
       const w = Math.floor(probe.getBoundingClientRect().width)
       if (w > 0) {
         setStageWidth((previous) => (previous === w ? previous : w))
+      }
+      if (overview) {
+        setStageHeight(Math.max(1, probe.clientHeight))
+        return
       }
       if (sheet && viewport) {
         const rect = sheet.getBoundingClientRect()
@@ -406,7 +429,7 @@ function Circuit({
       observer.observe(dock)
     }
     return () => observer.disconnect()
-  }, [workspace.graphs.length])
+  }, [overview, workspace.graphs.length])
   function drawingAt(point: Point) {
     const second = drawings[1]
     return second &&
@@ -668,8 +691,14 @@ function Circuit({
       }
       change([{ op: 'set', id: realPart.id, closed: !realPart.closed }])
     } else if (realPart.kind !== 'junction') {
-      setInspectorOpen(true)
+      openInspector()
     }
+  }
+  function openInspector() {
+    if (overview) {
+      openOption?.()
+    }
+    setInspectorOpen(true)
   }
   const physicalDegree = useMemo(() => {
     const map = new Map<string, number>()
@@ -751,6 +780,19 @@ function Circuit({
         : '已退出盲测，恢复电流方向与实时状态显示。'
     )
   }
+  const annotationFeedback = feedback || (startPin
+    ? '已选 ' + formatPinShort(startPin, graph.parts, graph.wires) + '，请点另一个接线柱完成连线。'
+    : '')
+  useGraphNotes(setGraphNotes, index, !initialDrawing, {
+    changed: Boolean(graph.changes),
+    removed: removedItems?.join('、') ?? '',
+    arrows: directions.size > 0,
+    crossed: view !== 'physical' && schematicRouted.routes.some(r => r.full !== r.visible),
+    schematic: [...inspection.schematic].join('、'),
+    steady: graph.parts.some(p => !inspection.schematic.has(p.id) && ['capacitor', 'inductor'].includes(p.kind)),
+    crowded,
+    feedback: annotationFeedback,
+  })
   return (
     <section
       className={styles.circuit}
@@ -780,35 +822,26 @@ function Circuit({
         <header className={styles.heading}>
           <h3>{graph.title}</h3>
           <div className={ui.toolbar}>
-            <button aria-pressed={workspace.active === index} onClick={() => commit(graph, false)}>
-              {workspace.active === index ? '当前编辑' : '编辑此图'}
-            </button>
+            {overview ? (
+              <button type="button" onClick={openOption}>单独查看</button>
+            ) : (
+              <button aria-pressed={workspace.active === index} onClick={() => commit(graph, false)}>
+                {workspace.active === index ? '当前编辑' : '编辑此图'}
+              </button>
+            )}
           </div>
         </header>
       )}
-      <div className={styles.viewBar} ref={stageMetaRef}>
+      {!overview && <div className={styles.viewBar} ref={stageMetaRef}>
         <div className={styles.viewControls}>
-          <div className={styles.viewSwitch} role="group" aria-label="画布视图">
-            {viewModes.map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={view === mode}
-                onClick={() => {
-                  if (mode === view) {
-                    return
-                  }
-                  rememberCenter(mode)
-                  updatePresentation({
-                    view: mode,
-                    markerView: mode === 'compare' ? markerView : mode,
-                  })
-                }}
-              >
-                {viewNames[mode]}
-              </button>
-            ))}
-          </div>
+          {!openOption && (
+            <ViewSwitch view={view} onChange={(mode) => {
+              if (mode !== view) {
+                rememberCenter(mode)
+                updatePresentation({ view: mode, markerView: mode === 'compare' ? markerView : mode })
+              }
+            }} />
+          )}
           {variants.length > 1 && (
             <div className={styles.variantGroup}>
               <button
@@ -1132,8 +1165,8 @@ function Circuit({
             </button>
           </div>
         </div>
-      </div>
-      {(legendOpen || Boolean(graph.realLab) || showInquiry || hasAuxiliary) && (
+      </div>}
+      {!overview && (legendOpen || Boolean(graph.realLab) || showInquiry || hasAuxiliary) && (
         <div className={styles.stageMeta}>
           {hasAuxiliary && (
             <div className={styles.auxBanner} role="note" aria-label="补齐演示回路说明">
@@ -1475,6 +1508,9 @@ function Circuit({
                   function selectWire(at: Point) {
                     const hit = nearestWirePoint(points, at)
                     if (hit) {
+                      if (overview) {
+                        openOption?.()
+                      }
                       select({ type: 'wire', from: a, to: b, drawing, hit })
                       setStartPin(undefined)
                     }
@@ -2091,7 +2127,7 @@ function Circuit({
         </div>
       </div>
       <div className={ui.dock} ref={dockRef}>
-        {selectedWireContext && (
+        {!overview && selectedWireContext && (
           <section className={ui.wireCard} aria-label="导线状态">
             <div className={ui.wireCardHeader}>
               <span
@@ -2150,7 +2186,7 @@ function Circuit({
             )}
           </section>
         )}
-        {inspectorOpen && selectedPart && selectedPart.kind !== 'junction' && (
+        {!overview && inspectorOpen && selectedPart && selectedPart.kind !== 'junction' && (
           <PartInspector
             parts={graph.parts}
             selectedId={selectedPart.id}
@@ -2162,39 +2198,16 @@ function Circuit({
           />
         )}
       </div>
-      {!initialDrawing && annotationFooter && createPortal(
-        <div className={`${ui.hint} ${styles.annotation}`} role="status" style={{ order: index }}>
+      {!initialDrawing && annotationFooter && (startPin || (!inspectorOpen && selectedPart)) && createPortal(
+        <div className={`${ui.hint} ${styles.annotation}`} role="group" aria-label={graph.title} style={{ order: index + 1 }}>
           {workspace.graphs.length > 1 && <strong>{graph.title}　</strong>}
-          {graph.changes && (
-            <span className={ui.changeKey}>
-              紫色标出本次修改。
-              {removedItems &&
-                removedItems.length > 0 &&
-                '已移除 ' + removedItems.join('、') + '。'}{' '}
-            </span>
+          {startPin && (
+            <button type="button" aria-description={annotationFeedback} onClick={() => setStartPin(undefined)}>
+              取消接线
+            </button>
           )}
-          {directions.size > 0 && <span>箭头表示电流方向。 </span>}
-          {view !== 'physical' && schematicRouted.routes.some((r) => r.full !== r.visible) && (
-            <span>电路图跨线处留隙，两条导线各自通过。 </span>
-          )}
-          {schematicStudy && (
-            <span>
-              {[...inspection.schematic].join('、')} 所在回路仅检查接线，动态现象按题设分析。{' '}
-            </span>
-          )}
-          {graph.parts.some(
-            (p) => !inspection.schematic.has(p.id) && ['capacitor', 'inductor'].includes(p.kind)
-          ) && <span>按直流稳态判断：电容充电完毕，理想线圈忽略绕组电阻。 </span>}
-          {crowded && <span>此处接线空间不足，请拉开元件或接线点以看清走线。 </span>}
-          {feedback ||
-            (startPin
-              ? '已选 ' +
-                formatPinShort(startPin, graph.parts, graph.wires) +
-                '，请点另一个接线柱完成连线。'
-              : '点两个端子连线，点元件切换开关或设置参数。点导线可查看状态、加节点或删除导线。将未接线元件拖到高亮导线上，松手即可接入。')}
-          {startPin && <button onClick={() => setStartPin(undefined)}>取消接线</button>}
           {!inspectorOpen && selectedPart && selectedPart.kind !== 'junction' && (
-            <button type="button" onClick={() => setInspectorOpen(true)}>
+            <button type="button" onClick={openInspector}>
               设置 {displayAliases.get(selectedPart.id) ?? selectedPart.id} 参数
             </button>
           )}
@@ -2213,20 +2226,25 @@ function Circuit({
 // A new AI reply starts its own undo history, while the student's chosen view stays open.
 function CircuitPanel({
   replyId,
-  schematic,
+  view,
+  onViewChange,
   ...props
-}: CircuitProps & { replyId: string; schematic: boolean }) {
-  const [presentation, setPresentation] = useState<Presentation>({
+}: CircuitProps & { replyId: string; view?: ViewMode; onViewChange: (mode: ViewMode) => void }) {
+  const [presentation, setPresentation] = useState<Omit<Presentation, 'view'>>({
     zoom: 1,
-    view: schematic ? 'schematic' : undefined,
-    markerView: schematic ? 'schematic' : 'physical',
+    markerView: view === 'schematic' ? 'schematic' : 'physical',
   })
   return (
     <Circuit
       key={replyId}
       {...props}
-      presentation={presentation}
-      updatePresentation={(changes) => setPresentation((current) => ({ ...current, ...changes }))}
+      presentation={{ ...presentation, view, zoom: props.overview ? 1 : presentation.zoom }}
+      updatePresentation={({ view: nextView, ...changes }) => {
+        if (nextView) {
+          onViewChange(nextView)
+        }
+        setPresentation(current => ({ ...current, ...changes }))
+      }}
     />
   )
 }
@@ -2249,8 +2267,11 @@ export function CircuitCanvas({
   onOpenRealLab?: () => void
 }) {
   const blank = useMemo(emptyWorkspace, [])
+  const [notesByGraph, setGraphNotes] = useState<GraphNotes>(() => new Map())
   const displayed = workspace ?? blank
   const multi = displayed.graphs.length > 1
+  const [chosenView, setChosenView] = useState<ViewMode>()
+  const view = chosenView ?? (schematic ? 'schematic' : multi ? 'physical' : undefined)
   const [scopeState, setScopeState] = useState<{
     key: string
     scope: 'all' | number
@@ -2261,43 +2282,54 @@ export function CircuitCanvas({
     multi && typeof scope === 'number' && scope >= 0 && scope < displayed.graphs.length
       ? [scope]
       : displayed.graphs.map((_, index) => index)
+  const overview = indices.length > 1 && view !== 'compare'
+  function selectScope(next: 'all' | number) {
+    if (typeof next === 'number' && workspace && workspace.active !== next) {
+      saveCanvasEdit(sessionId, editGraph(workspace, next, workspace.graphs[next]), workspace)
+    }
+    setScopeState({ key: scopeKey, scope: next })
+  }
   return (
     <>
       {multi && (
-        <nav className={styles.multiBar} aria-label="多电路切换">
-          <button
-            type="button"
-            aria-pressed={scope === 'all'}
-            onClick={() => setScopeState({ key: scopeKey, scope: 'all' })}
-          >
-            全部显示 ({displayed.graphs.length})
-          </button>
-          {displayed.graphs.map((g, i) => (
-            <button
-              key={i}
-              type="button"
-              aria-pressed={scope === i}
-              onClick={() => setScopeState({ key: scopeKey, scope: i })}
-            >
-              {i + 1}. {g.title}
+        <div className={styles.multiBar}>
+          <nav className={styles.scopeButtons} aria-label="多电路切换">
+            <button type="button" aria-pressed={scope === 'all'} onClick={() => selectScope('all')}>
+              全部显示 ({displayed.graphs.length})
             </button>
-          ))}
-        </nav>
+            {displayed.graphs.map((g, i) => (
+              <button key={i} type="button" aria-pressed={scope === i} onClick={() => selectScope(i)}>
+                {i + 1}. {g.title}
+              </button>
+            ))}
+          </nav>
+          {scope === 'all' && view && <ViewSwitch view={view} onChange={setChosenView} />}
+        </div>
       )}
-      {indices.map((index) => (
-        <CircuitPanel
-          key={index}
-          replyId={replyId}
-          schematic={schematic}
-          onAsk={onAsk}
-          onOpenRealLab={onOpenRealLab}
-          sessionId={sessionId}
-          annotationFooter={annotationFooter}
-          workspace={displayed}
-          initialDrawing={!workspace}
-          index={index}
-        />
-      ))}
+      <div className={styles.panels} data-option-grid={overview || undefined}>
+        {indices.map((index) => (
+          <CircuitPanel
+            key={index}
+            replyId={replyId}
+            view={view}
+            onViewChange={setChosenView}
+            overview={overview}
+            openOption={multi && scope === 'all' ? () => selectScope(index) : undefined}
+            onAsk={onAsk}
+            onOpenRealLab={onOpenRealLab}
+            sessionId={sessionId}
+            annotationFooter={annotationFooter}
+            setGraphNotes={setGraphNotes}
+            workspace={displayed}
+            initialDrawing={!workspace}
+            index={index}
+          />
+        ))}
+      </div>
+      {workspace && annotationFooter && createPortal(
+        <CanvasAnnotations notesByGraph={notesByGraph} indices={indices} graphs={displayed.graphs} />,
+        annotationFooter
+      )}
     </>
   )
 }

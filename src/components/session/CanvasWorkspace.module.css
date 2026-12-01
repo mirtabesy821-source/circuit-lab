@@ -135,6 +135,10 @@
   flex-direction: column;
   padding: 12px clamp(12px, 2vw, 28px) 24px;
 }
+.board:has([data-option-grid]) {
+  height: 100cqh;
+  padding: 8px clamp(6px, 1.5vw, 18px);
+}
 .status:not(:empty) {
   display: flex;
   align-items: baseline;
