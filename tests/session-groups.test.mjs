@@ -51,17 +51,23 @@ test('groupSessions by topic groups measurement, parallel, series, and basic cir
   assert.equal(groups.at(-1)?.key, 'historyOtherTopic')
 })
 
-test('groupSessions by time preserves timeline labels and tones', () => {
-  const groups = groupSessions(sampleSessions, NOW, undefined, 'time')
-  assert.deepEqual(
-    groups.map((g) => g.key),
-    [
-      'sessionHistoryTimelineLabelToday',
-      'sessionHistoryTimelineLabelYesterday',
-      'sessionHistoryTimelineLabel7days',
-    ]
-  )
-  assert.ok(groups.every((g) => Boolean(g.tone)))
+test('the timeline shows the exact local update date for each group, including older sessions', () => {
+  const at = (day, hour, minute) => new Date(2026, 0, day, hour, minute).getTime()
+  const moments = [at(2, 0, 6), at(2, 0, 1), at(1, 23, 59), at(0, 8, 10), at(-1, 8, 10)]
+  const sessions = moments.map((updatedAt, i) => ({ ...sampleSessions[i], createdAt: at(-10, 0, 0), updatedAt }))
+  const groups = groupSessions(sessions, at(2, 0, 7), key => key, 'time', 'zh-CN')
+  assert.deepEqual(groups.map(g => g.label), [
+    'sessionHistoryTimelineLabelToday 2026年1月2日',
+    'sessionHistoryTimelineLabelYesterday 2026年1月1日',
+    '2025年12月31日',
+    '2025年12月30日',
+  ])
+  assert.deepEqual(groups.map(g => g.sessions.map(s => s.id)), [['1', '2'], ['3'], ['4'], ['5']])
+  assert.equal(new Set(groups.map(g => g.key)).size, 4)
+  assert.deepEqual(groups.map(g => g.tone), ['blue', 'teal', 'purple', 'purple'])
+  const tomorrow = groupSessions(sessions, at(3, 0, 1), key => key, 'time', 'en-US')
+  assert.equal(tomorrow[0].key, groups[0].key)
+  assert.match(tomorrow[0].label, /^sessionHistoryTimelineLabelYesterday .*2026$/)
 })
 
 test('toSessionSummary infers activityKind and topicHint from Session messages and workspace', () => {

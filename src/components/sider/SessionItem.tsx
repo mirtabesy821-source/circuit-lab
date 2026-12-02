@@ -4,6 +4,7 @@ import { useTranslate } from '../../i18n/index.js'
 import { IconEditOutline16, IconEllipsisOutline16, IconTrashOutline16 } from '../base/icons.js'
 import { renameSession, selectSession } from '../../services/chat/store.js'
 import type { SessionSummary } from '../../services/chat/types.js'
+import { formatDate } from '../../utils/format.js'
 import { IconButton } from '../base/IconButton.js'
 import { Menu } from '../base/Menu.js'
 import { closeMobileSider } from './mobileSiderState.js'
@@ -12,15 +13,21 @@ import styles from './SessionItem.module.css'
 export const SessionItem = memo(function SessionItem({
   session,
   active,
+  fullTimestamp,
   onDelete,
 }: {
   session: SessionSummary
   active: boolean
+  fullTimestamp: boolean
   onDelete: () => void
 }) {
   const t = useTranslate()
   const [editing, setEditing] = useState(false)
   const displayTitle = session.title || t('untitledChat')
+  const updated = new Date(session.updatedAt)
+  const date = formatDate(updated)
+  const clock = String(updated.getHours()).padStart(2, '0') + ':' + String(updated.getMinutes()).padStart(2, '0')
+  const timestamp = date + ' ' + clock
 
   if (editing) {
     const finish = (title: string) => {
@@ -55,7 +62,9 @@ export const SessionItem = memo(function SessionItem({
         closeMobileSider()
       }}
     >
-      <div className={styles.title}>{displayTitle}</div>
+      <button type="button" className={styles.title} title={displayTitle} aria-current={active ? 'page' : undefined}>
+        {displayTitle}
+      </button>
       <div className={styles.action} onClick={(event) => event.stopPropagation()}>
         <Menu
           options={[
@@ -79,6 +88,10 @@ export const SessionItem = memo(function SessionItem({
           )}
         </Menu>
       </div>
+      <time className={styles.time} dateTime={updated.toISOString()} title={timestamp} aria-label={timestamp}>
+        {fullTimestamp && <span>{date}</span>}
+        <span>{clock}</span>
+      </time>
     </div>
   )
 })
