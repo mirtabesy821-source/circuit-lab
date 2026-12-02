@@ -1,10 +1,12 @@
 .item {
   position: relative;
-  display: flex;
+  display: grid;
+  grid-template: 'title title' auto 'time action' auto / minmax(0, 1fr) auto;
+  align-content: center;
   align-items: center;
   column-gap: 4px;
   box-sizing: border-box;
-  height: 40px;
+  height: 54px;
   padding: 4px 6px 4px 10px;
   border-radius: 12px;
   font-size: 14px;
@@ -33,7 +35,7 @@
 }
 
 .title {
-  flex: 1;
+  grid-area: title;
   min-width: 0;
   padding: 0;
   border: 0;
@@ -49,16 +51,16 @@
 }
 
 .action {
+  grid-area: action;
   display: flex;
-  flex: none;
   @media (hover: hover) {
     opacity: 0;
   }
 }
 
 .time {
+  grid-area: time;
   display: flex;
-  flex: none;
   gap: 0 4px;
   color: var(--dsw-alias-label-secondary);
   font-size: 11px;
@@ -67,36 +69,10 @@
   white-space: nowrap;
 }
 
-.active .time {
-  color: inherit;
-}
-
-.item[data-full-timestamp],
-.renameInput[data-full-timestamp] {
-  height: 54px;
-}
-
-.item[data-full-timestamp] {
-  display: grid;
-  grid-template: 'title title' auto 'time action' auto / minmax(0, 1fr) auto;
-  align-content: center;
-
-  .title {
-    grid-area: title;
-  }
-  .time {
-    grid-area: time;
-    color: var(--dsw-alias-label-secondary);
-  }
-  .action {
-    grid-area: action;
-  }
-}
-
 .renameInput {
   box-sizing: border-box;
   width: 100%;
-  height: 40px;
+  height: 54px;
   padding: 0 10px;
   border-radius: 12px;
   border: 1px solid var(--dsw-alias-brand-primary);
@@ -109,7 +85,7 @@
 
 @media not all and (min-width: 768px) {
   .item {
-    height: 44px;
+    height: 58px;
     padding: 4px 6px 4px 12px;
     border-radius: 16px;
     font-size: 16px;
@@ -119,13 +95,8 @@
     line-height: 22px;
   }
 
-  .item[data-full-timestamp],
-  .renameInput[data-full-timestamp] {
-    height: 58px;
-  }
-
   .renameInput {
-    height: 44px;
+    height: 58px;
     padding: 0 12px;
     border-radius: 16px;
     font-size: 16px;

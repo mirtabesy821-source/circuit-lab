@@ -39,7 +39,6 @@ export const SessionItem = memo(function SessionItem({
     return (
       <input
         className={styles.renameInput}
-        data-full-timestamp={fullTimestamp || undefined}
         defaultValue={displayTitle}
         autoFocus
         onFocus={(event) => event.target.select()}
@@ -58,7 +57,6 @@ export const SessionItem = memo(function SessionItem({
   return (
     <div
       className={clsx(styles.item, active && styles.active)}
-      data-full-timestamp={fullTimestamp || undefined}
       onClick={() => {
         selectSession(session.id)
         closeMobileSider()
