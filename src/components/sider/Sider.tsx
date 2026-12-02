@@ -205,7 +205,6 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
                   <SessionItem
                     key={session.id}
                     session={session}
-                    fullTimestamp={grouping !== 'time'}
                     active={session.id === activeId}
                     onDelete={() => setDeleting(session)}
                   />

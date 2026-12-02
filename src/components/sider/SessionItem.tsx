@@ -13,12 +13,10 @@ import styles from './SessionItem.module.css'
 export const SessionItem = memo(function SessionItem({
   session,
   active,
-  fullTimestamp,
   onDelete,
 }: {
   session: SessionSummary
   active: boolean
-  fullTimestamp: boolean
   onDelete: () => void
 }) {
   const t = useTranslate()
@@ -89,7 +87,7 @@ export const SessionItem = memo(function SessionItem({
         </Menu>
       </div>
       <time className={styles.time} dateTime={updated.toISOString()} title={timestamp} aria-label={timestamp}>
-        {fullTimestamp && <span>{date}</span>}
+        <span>{date}</span>
         <span>{clock}</span>
       </time>
     </div>
