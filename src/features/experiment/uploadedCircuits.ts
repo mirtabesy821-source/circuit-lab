@@ -3,9 +3,11 @@ import { isAuxiliaryWire, terminals, type CircuitGraph, type Piece } from './edi
 import { inspectCircuit, wireNodeGroups } from './inspectCircuit.js'
 import { resolvedParams } from './partParams.js'
 import { terminalFields } from './terminalCircuit.js'
+import { portsFor } from './teachingParts.js'
 import type { PhotoDrawingCheck } from './checkPrintedWiring.js'
 import type { PhotoRegion, printedParallelMeter } from './printedParallelMeter.js'
 import type { PrintedCell } from './printedCells.js'
+import type { OpenBlade } from './printedSwitches.js'
 import type { PrintedFixed, PrintedRheostat } from './printedRheostats.js'
 
 const componentFields = terminalFields.components.items.properties
@@ -34,13 +36,14 @@ const readSource: ClientToolDefinition = {
             label: { type: 'string', description: '原题图号，如 A、乙。没有图号时按顺序命名。' },
             referenceReadings: {
               type: 'array',
-              description: '逐字查看所问题号的题干。若给出了原图状态下的表读数、并给足参数复现此读数，登记对应表的 ID 和读数（电压单位 V，电流单位 A）。开关合上后、滑片移到另一位置或仅作为选项的读数不录入。没有符合项填 []。',
-              items: { type: 'object', required: ['meter', 'value'], properties: {
-                meter: { type: 'string' }, value: { type: 'number' },
+              description: '逐个记录题设明确给出的表读数（V 或 A）或同类表的读数比。每组开关操作均填写当时全部闭合的 closedSwitches；原图状态可省略该字段。示数增加/减少时换算为该状态的新读数。未知但可解的阻值、电压从各状态求出。忽略选项假设；没有填 []。',
+              items: { type: 'object', required: ['meter'], properties: {
+                meter: { type: 'string' }, value: { type: 'number' }, relativeTo: { type: 'string' }, factor: { type: 'number' },
+                closedSwitches: { type: 'array', items: { type: 'string' } },
               } },
             },
             resistanceRatios: {
-              type: 'array', description: '逐字查看所问题干中「与…相等」「为…的几倍」等电阻关系。按 R(part) = factor × R(base) 为每一对登记 ID 和倍数。未给出关系填 []，不要采纳选择题选项中的假设。',
+              type: 'array', description: '逐项登记 R(part) = factor × R(base)。电源 ID 表示内阻 r，滑动变阻器 ID 表示整条电阻丝的最大阻值，灯泡、表头和定值电阻 ID 表示其阻值。仅给比例时选择满足比例的正值演示。未给出关系填 []，不要采纳选项假设。',
               items: { type: 'object', required: ['part', 'base', 'factor'], properties: {
                 part: { type: 'string' }, base: { type: 'string' }, factor: { type: 'number' },
               } },
@@ -87,13 +90,14 @@ const readSource: ClientToolDefinition = {
               type: 'array',
               items: { type: 'array', minItems: 2, items: { type: 'string' } },
               description:
-                '沿原图连续导线记录每组直接共点的 ID.a/b/c/d/e。变阻器 a/b 为电阻丝两端，c/d 为同一滑片的两个接线柱。只登记有外接线的端子。开关即使闭合也分别记录两端，保留短接和反接。',
+                '双端元件可按纸面方位直接写 ID.left/right/top/bottom，开关优先用方位。其余写 ID.a/b/c/d/e。变阻器 a/b 为电阻丝两端，c/d 为滑片。沿原图连续导线分组；开关即使闭合也分别记录两端。',
             },
             openSwitches: {
               type: 'array',
               items: { type: 'string' },
               description: '原图中断开的普通开关 ID；没有则留空数组。',
             },
+            unwiredPins: { type: 'array', items: { type: 'string' }, description: '确实悬空的双端元件端子，填 ID.a/b。开关刀片间的断口属于符号内部，若两个端子都有引线，两端都须写入 nets。' },
             bridges: terminalFields.bridges,
             testPoints: terminalFields.testPoints,
             preciseLayout: { type: 'boolean', description: '仅当行序和跨线不足以表达几何位置时填 true，下一步用 edit_circuit 指定接点和转角。' },
@@ -197,6 +201,21 @@ function observedComponent(raw: unknown) {
   }
 }
 
+function physicalPin(pin: unknown, parts?: ReturnType<typeof observedComponent>[]) {
+  const match = typeof pin === 'string' && /^(.+)\.(left|right|top|bottom)$/.exec(pin)
+  if (!match) {
+    return pin
+  }
+  const part = parts?.find(p => p.id === match[1])
+  const ports = part && portsFor(part.kind as Piece['kind'], part.rotation, part.flipped)
+  const index = ports?.length === 2 ? ports.findIndex(p =>
+    (p.x < 0 ? 'left' : p.x > 0 ? 'right' : p.y < 0 ? 'top' : 'bottom') === match[2]) : -1
+  if (index < 0) {
+    throw new Error(pin + ' 与原图元件朝向不符，方位端子只用于双端元件。')
+  }
+  return match[1] + (index === 0 ? '.a' : '.b')
+}
+
 function verifyRheostatLeads(id: string, leads: unknown, nets: string[][], testPoints: unknown) {
   if (!record(leads)) {
     throw new Error(`${id} 请分别追踪电阻丝两端和滑片引线，填写 leads.fixedA、fixedB、wiper；悬空填 open。`)
@@ -231,7 +250,7 @@ type Diagram = {
   bridges?: unknown
   testPoints?: unknown
   rowGapRatio?: number
-  referenceReadings?: { meter: string; value: number }[]
+  referenceReadings?: (({ meter: string; value: number } | { meter: string; relativeTo: string; factor: number }) & { closedSwitches?: string[] })[]
   resistanceRatios?: { part: string; base: string; factor: number }[]
   preciseLayout?: boolean
 }
@@ -379,6 +398,7 @@ export class UploadedCircuits {
   photoCheck?: PhotoDrawingCheck
   regionMeter?: (region: PhotoRegion) => ReturnType<typeof printedParallelMeter>
   printedCells: PrintedCell[] = []
+  openBlades: OpenBlade[] = []
   printedRheostats: PrintedRheostat[] = []
   plainResistors: PrintedFixed[] = []
   checkMeterPolarity = false
@@ -532,24 +552,41 @@ export class UploadedCircuits {
       }
       const resistanceRatios = d.resistanceRatios
       if (resistanceRatios === undefined && this.checkProblemReadings && !choice && diagrams.length === 1 &&
-          components?.some(p => p.kind === 'galvanometer') && components.some(p => p.kind === 'resistor')) {
-        throw new Error('回到该题的题干，抄出电阻与表头内阻的相等、倍数关系到 resistanceRatios；没有关系才填 []。按该比例设置 params.resistance。')
+          components?.some(p => p.kind === 'galvanometer' || p.kind === 'cell') && components.some(p => p.kind === 'resistor')) {
+        throw new Error('核对题干是否给出定值电阻与电源内阻 r、表头内阻的相等或倍数关系，逐项写入 resistanceRatios，未给出填 []。')
       }
       if (resistanceRatios !== undefined && (!Array.isArray(resistanceRatios) || resistanceRatios.length > 80 ||
           !resistanceRatios.every(r => record(r) && r.part !== r.base && typeof r.factor === 'number' &&
             Number.isFinite(r.factor) && r.factor > 0 && [r.part, r.base].every(id =>
-              components?.some(p => p.id === id && (p.kind === 'resistor' || p.kind === 'galvanometer')))))) {
-        throw new Error('resistanceRatios 每项须为 {part, base, factor}，前两项为不同的定值电阻或表头 ID，倍数须大于零。')
+              components?.some(p => p.id === id && ['resistor', 'galvanometer', 'cell', 'lamp', 'rheostat'].includes(p.kind)))))) {
+        throw new Error('resistanceRatios 每项须为 {part, base, factor}，使用两个不同的电阻、灯、滑变、表头或电源 ID，倍数须大于零。')
       }
       if (d.referenceReadings === undefined && this.checkProblemReadings && !choice && diagrams.length === 1 &&
           components?.some(p => p.kind === 'voltmeter' || p.kind === 'ammeter')) {
-        throw new Error('回到所问题号的题干，填写 referenceReadings 表示原图状态的已知表读数，给定元件参数填入各自 params。题干没有给出可复现的初态读数时填 []。')
+        throw new Error('把题设中给出的表读数和比例写入 referenceReadings。某组开关操作对应的读数附上 closedSwitches，保持原图开关位置。没有已知读数才填 []。')
       }
       const referenceReadings = d.referenceReadings
       if (referenceReadings !== undefined && (!Array.isArray(referenceReadings) || referenceReadings.length > 80 ||
-          !referenceReadings.every(r => record(r) && typeof r.value === 'number' && Number.isFinite(r.value) &&
-            components?.some(p => p.id === r.meter && (p.kind === 'voltmeter' || p.kind === 'ammeter'))))) {
-        throw new Error('referenceReadings 须逐项写成 {meter: 原图电压表或电流表ID, value: 以 V 或 A 为单位的数值}。')
+          !referenceReadings.every(r => {
+            if (!record(r)) {
+              return false
+            }
+            const meter = components?.find(p => p.id === r.meter)
+            if (!meter || !['voltmeter', 'ammeter'].includes(meter.kind)) {
+              return false
+            }
+            if (r.closedSwitches !== undefined && (!Array.isArray(r.closedSwitches) ||
+                new Set(r.closedSwitches).size !== r.closedSwitches.length ||
+                !r.closedSwitches.every(id => components?.some(p => p.id === id && p.kind === 'switch')))) {
+              return false
+            }
+            if (r.value !== undefined) {
+              return Number.isFinite(r.value) && r.relativeTo === undefined && r.factor === undefined
+            }
+            return r.relativeTo !== r.meter && typeof r.factor === 'number' && Number.isFinite(r.factor) && r.factor > 0 &&
+              components?.some(p => p.id === r.relativeTo && p.kind === meter.kind)
+          }))) {
+        throw new Error('referenceReadings 须填写 {meter,value} 或 {meter,relativeTo,factor}，后者为两块同类表正读数的比例。')
       }
       if (this.checkMeterPolarity && !choice && components?.some(part =>
         polarityMeters.has(part.kind) && !part.meterPolarity)) {
@@ -563,10 +600,13 @@ export class UploadedCircuits {
       if (ids.length > 80 || new Set(ids).size !== ids.length) {
         throw new Error('同一原图内的元件 ID 必须唯一，最多 80 件。')
       }
+      const nets = Array.isArray(d.nets)
+        ? d.nets.map(group => Array.isArray(group) ? group.map(pin => physicalPin(pin, components)) : group)
+        : d.nets
       if (
-        !Array.isArray(d.nets) ||
-        d.nets.length > 180 ||
-        !d.nets.every(
+        !Array.isArray(nets) ||
+        nets.length > 180 ||
+        !nets.every(
           (group) =>
             Array.isArray(group) &&
             group.length >= 2 &&
@@ -579,13 +619,21 @@ export class UploadedCircuits {
       ) {
         throw new Error('请沿原图导线分组登记元件的物理端子，如 L1.a、L2.b。')
       }
-      const pins = d.nets.flat()
+      const pins = nets.flat()
       if (new Set(pins).size !== pins.length) {
         throw new Error('同一个端子只能出现在一个原图节点中。')
       }
+      if (this.checkProblemReadings && !choice && components?.some(p => p.kind === 'switch') && components.some(p => p.kind === 'cell')) {
+        const missing = components.filter(p => portsFor(p.kind as Piece['kind'], p.rotation, p.flipped).length === 2)
+          .flatMap(p => [p.id + '.a', p.id + '.b']).filter(pin => !pins.includes(pin))
+        const free = d.unwiredPins ?? []
+        if (!Array.isArray(free) || free.some(pin => !missing.includes(pin)) || missing.some(pin => !free.includes(pin))) {
+          throw new Error('沿这些未接端子复查原图：' + missing.join('、') + '。面对面的两端间一段直导线也要写成一个 net；确实无引线的端子逐个写入 unwiredPins。')
+        }
+      }
       for (const part of components ?? []) {
         if (part.kind === 'rheostat') {
-          verifyRheostatLeads(part.id, part.leads, d.nets, d.testPoints)
+          verifyRheostatLeads(part.id, part.leads, nets, d.testPoints)
         }
       }
       const switchIds = components?.filter(p => p.kind === 'switch').map(p => p.id) ?? ids
@@ -594,6 +642,18 @@ export class UploadedCircuits {
           !openSwitches.every((id) => switchIds.includes(id))) {
         throw new Error('openSwitches 填原图断开的普通开关 ID，没有则填 []。')
       }
+      if (this.openBlades.length && switchIds.length > 1 && openSwitches.length < switchIds.length && components) {
+        const [l, t, r, b] = readRegion(d.region, d.label)
+        const blades = this.openBlades.filter(p => p.x >= l && p.x <= r && p.y >= t && p.y <= b)
+        for (const axis of ['horizontal', 'vertical'] as const) {
+          const switches = components.filter(p => p.kind === 'switch' && (p.rotation === 270) === (axis === 'vertical'))
+          const marks = blades.filter(blade => blade.axis === axis)
+          if (switches.length && marks.length === switches.length && switches.some(p => !openSwitches.includes(p.id))) {
+            throw new Error('本图' + (axis === 'horizontal' ? '横向' : '竖向') + '开关对应的刀片间隙共 ' + marks.length +
+              ' 处（整页千分坐标 ' + marks.map(p => p.x + ',' + p.y).join('；') + '）。请按印刷图登记 openSwitches；题干所述闭合操作填入读数的 closedSwitches。')
+          }
+        }
+      }
       if (structured && (!Array.isArray(d.bridges) || (d.preciseLayout !== undefined && typeof d.preciseLayout !== 'boolean'))) {
         throw new Error('bridges 填可见的同行跨线，没有则填 []；需另按坐标绘图时填 preciseLayout:true。')
       }
@@ -601,7 +661,7 @@ export class UploadedCircuits {
         throw new Error('rows 已包含元件，请直接提交本次读图记录。')
       }
       return {
-        label: d.label.trim(), rows, nets: d.nets, openSwitches,
+        label: d.label.trim(), rows, nets, openSwitches,
         ...(referenceReadings && { referenceReadings }),
         ...(resistanceRatios && { resistanceRatios }),
         ...(d.region !== undefined ? { region: readRegion(d.region, d.label) } : {}),
@@ -708,23 +768,38 @@ export class UploadedCircuits {
       const unmarked = components?.filter(p => p.meterPolarity === 'unmarked')
       const ratios = this.diagrams[i].resistanceRatios
       if (ratios?.length) {
-        const ohms = new Map(g.parts.map(p => [p.id, resolvedParams(p).resistance]))
+        const ohms = new Map(g.parts.map(p => [p.id, resolvedParams(p)[p.kind === 'cell' ? 'internalResistance' : p.kind === 'rheostat' ? 'maxResistance' : 'resistance']]))
         for (const { part, base, factor } of ratios) {
           const actual = ohms.get(part), reference = ohms.get(base)
-          if (actual === undefined || reference === undefined || Math.abs(actual - reference * factor) > 1e-6 * Math.max(1, actual)) {
-            throw new Error(`题设 ${part} 的阻值是 ${base} 的 ${factor} 倍。请按比例填写 params.resistance，并保留已知的绝对阻值和原图接线。`)
+          if (actual === undefined || reference === undefined || actual <= 0 || reference <= 0 || Math.abs(actual - reference * factor) > 1e-6 * Math.max(1, actual)) {
+            throw new Error(`题设 ${part} 的阻值是 ${base} 的 ${factor} 倍。按比例填写电源 internalResistance、滑变 maxResistance 或该元件 resistance，保留已知阻值。`)
           }
         }
       }
       const references = this.diagrams[i].referenceReadings
       const initial = unmarked?.length || references?.length ? inspectCircuit(g) : undefined
       if (references?.length && initial) {
-        for (const { meter, value } of references) {
-          const metric = initial.metrics.get(meter)
+        for (const reading of references) {
+          const { meter } = reading
+          const { closedSwitches } = reading
+          const state = closedSwitches ? inspectCircuit({ ...g, parts: g.parts.map(p =>
+            p.kind === 'switch' ? { ...p, closed: closedSwitches.includes(p.id) } : p) }) : initial
+          const metric = state.metrics.get(meter)
           const isVoltage = components?.some(p => p.id === meter && p.kind === 'voltmeter')
-          const shown = isVoltage ? metric?.signedVoltage : metric?.signedCurrent
+          const field = isVoltage ? 'signedVoltage' : 'signedCurrent'
+          const shown = metric?.[field]
+          if ('relativeTo' in reading) {
+            const other = state.metrics.get(reading.relativeTo)?.[field]
+            if (shown === undefined || other === undefined || Math.abs(other) < 1e-9 ||
+                Math.abs(Math.abs(shown / other) - reading.factor) > reading.factor * 0.01) {
+              throw new Error(`题设要求 ${meter} 与 ${reading.relativeTo} 的读数之比为 ${reading.factor}。请复核滑片位置、支路接线和演示参数，使同一次仿真满足此比例。`)
+            }
+            continue
+          }
+          const { value } = reading
           if (shown === undefined || Math.abs(shown - value) > Math.max(1e-6, Math.abs(value) * 0.01)) {
-            throw new Error(`${meter} 的原图读数为 ${value} ${isVoltage ? 'V' : 'A'}，仿真显示 ${metric?.meterDisplay ?? '无读数'}。复查题干的元件阻值、内阻、电动势及接线，保留原图开关状态和给定读数。`)
+            const condition = reading.closedSwitches ? '在闭合开关 [' + reading.closedSwitches.join('、') + '] 时' : '的原图'
+            throw new Error(`${meter} ${condition}读数为 ${value} ${isVoltage ? 'V' : 'A'}，仿真显示 ${metric?.meterDisplay ?? '无读数'}。复查元件参数及接线，画布保留图面初态。`)
           }
         }
       }

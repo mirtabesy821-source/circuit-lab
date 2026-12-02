@@ -1262,7 +1262,8 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
     const seriesLoads = new Set(loads.filter(p => terminals(p).length === 2).map(p => p.id))
     const activeMetal = adjacency(activeConductor)
     const physicalLinks = adjacency([...activeConductor, ...solveEdges, { a: pos, b: neg }])
-    for (const { a, b, loads: chain } of seriesReturns(solveEdges, node, [pos, neg])) {
+    const branchEnds = [pos, neg, ...switches.filter(p => !p.closed).flatMap(terminals)]
+    for (const { a, b, loads: chain } of seriesReturns(solveEdges, node, branchEnds)) {
       const targets = chain.map(edge => edge.key)
       if (!targets.every(id => seriesLoads.has(id))) {
         continue

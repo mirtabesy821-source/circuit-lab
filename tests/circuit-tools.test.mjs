@@ -870,6 +870,63 @@ test('an outer return branch follows the lamp columns and preserves the printed 
   assert.equal(inspectCircuit({ ...cut, parts: cut.parts.map(p => ({ ...p, excludeBurnout: undefined })) }).metrics.get('B').operatingState, 'burned')
 })
 
+test('paper terminals, internal resistance and a stated branch current ratio survive upload', () => {
+  const supply = { id: 'E', kind: 'cell', aSide: 'right', params: { voltage: 12, internalResistance: 2 } }
+  const resistor = (id, resistance) => ({ id, kind: 'resistor', params: { resistance } })
+  const branch = resistor('Q', 2)
+  const diagram = {
+    label: '支路电流比', rows: [[supply, resistor('P', 2)],
+      [{ id: 'I', kind: 'ammeter', aSide: 'right' }, branch],
+      [{ id: 'J', kind: 'ammeter', aSide: 'right' }, resistor('T', 6)]],
+    nets: [['E.right', 'P.left'], ['P.right', 'Q.right', 'T.right'],
+      ['Q.left', 'I.right'], ['T.left', 'J.right'], ['E.left', 'I.left', 'J.left']],
+    openSwitches: [], bridges: [], resistanceRatios: [{ part: 'P', base: 'E', factor: 1 }],
+    referenceReadings: [{ meter: 'I', relativeTo: 'J', factor: 2 }],
+  }
+  const draw = () => executeCircuitTool('read_uploaded_circuits', { choice: false, diagrams: [diagram] },
+    emptyWorkspace(), { upload: new UploadedCircuits(false) })
+  assert.match(draw().output, /读数之比/)
+  branch.params.resistance = 3
+  supply.params.internalResistance = 0
+  assert.match(draw().output, /阻值是/)
+  supply.params.internalResistance = 2
+  const result = draw()
+  assert.equal(result.isError, false, result.output)
+  const m = inspectCircuit(result.workspace.graphs[0]).metrics
+  const ratio = m.get('I').signedCurrent / m.get('J').signedCurrent
+  assert.ok(Math.abs(ratio - 2) < 0.001, String(ratio))
+})
+
+test('switched readings verify separate copies while both printed blades stay open and wired', () => {
+  const sw = id => ({ id, kind: 'switch', aSide: 'left', col: 0 })
+  const res = (id, resistance) => ({ id, kind: 'resistor', col: 1, params: { resistance } })
+  const q = res('Q', 5)
+  const diagram = {
+    label: '双支路', region: [0,0,1000,1000], rows: [[sw('U'), res('P', 6)], [sw('W'), q],
+      [{ id: 'E', kind: 'cell', aSide: 'right', params: { voltage: 6 } }, { id: 'A', kind: 'ammeter', aSide: 'left' }]],
+    nets: [['E.left','U.left','W.left'],['U.right','P.left'],['E.right','A.left'],['A.right','P.right','Q.right']],
+    bridges: [], openSwitches: ['U'], resistanceRatios: [],
+    referenceReadings: [{ meter: 'A', value: 1, closedSwitches: ['U'] }, { meter: 'A', value: 1.5, closedSwitches: ['U','W'] }],
+  }
+  const draw = () => {
+    const upload = new UploadedCircuits(false)
+    upload.checkProblemReadings = true
+    upload.openBlades = [{x:100,y:100,axis:'horizontal'},{x:100,y:500,axis:'horizontal'}]
+    return executeCircuitTool('read_uploaded_circuits', { choice: false, diagrams: [diagram] }, emptyWorkspace(), { upload })
+  }
+  assert.match(draw().output, /未接端子/)
+  diagram.nets.push(['W.right','Q.left'])
+  assert.match(draw().output, /刀片间隙/)
+  diagram.openSwitches.push('W')
+  assert.match(draw().output, /1.5 A/)
+  q.params.resistance = 12
+  const result = draw()
+  assert.equal(result.isError, false, result.output)
+  const g = result.workspace.graphs[0]
+  assert.ok(g.parts.filter(p => p.kind === 'switch').every(p => !p.closed))
+  assert.equal(inspectCircuit(g).metrics.get('A').current, 0)
+})
+
 test('source operating readings reject default parameters and accept the calculated loaded terminal voltage', () => {
   const upload = new UploadedCircuits(false)
   const cell = { id: 'E', kind: 'cell', aSide: 'left', params: { internalResistance: 5 } }

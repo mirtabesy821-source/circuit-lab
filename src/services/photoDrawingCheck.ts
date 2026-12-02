@@ -3,6 +3,7 @@ import { printedParallelMeter, type PhotoRegion } from '../features/experiment/p
 import { throwIfAborted } from '../utils/abort.js'
 import { diagramRegions } from '../features/experiment/diagramRegions.js'
 import { printedCells } from '../features/experiment/printedCells.js'
+import { printedOpenBlades } from '../features/experiment/printedSwitches.js'
 import { printedResistors } from '../features/experiment/printedRheostats.js'
 import type { ImageDetailBlock, TextBlockParam } from './api/types.js'
 
@@ -73,12 +74,10 @@ export async function createPhotoDrawingChecks(
         detail.width = detail.height = 0
       }
     }
-    const cells = regions.length ? printedCells(raster).filter(cell => regions.some(box => {
-        const x = cell.x * raster.width / 1000, y = cell.y * raster.height / 1000
-        return x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height
-      })) : []
+    // Detail crops only guide zoom. The selected question's region filters these marks at verification.
+    const cells = single ? [] : printedCells(raster)
     return {
-      single, details, cells, ...printedResistors(raster, regions, cells),
+      single, details, cells, openBlades: single ? [] : printedOpenBlades(raster), ...printedResistors(raster, regions, cells),
       regionMeter: single ? undefined : (region: PhotoRegion) => printedParallelMeter(raster, region),
     }
   } finally {

@@ -734,6 +734,37 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
       const info = positions[pin]
       return { pin, ...info }
     })
+    // Parallel upright branches terminate on one horizontal conductor, even when
+    // a series device makes the terminal heights in adjacent columns different.
+    const uprights = rawAnchors.filter(a => a.vertDir && !a.side)
+    const lateral = rawAnchors.filter(a => a.side && !a.vertDir)
+    if (uprights.length >= 3 && uprights.length + lateral.length === pins.length && lateral.length <= 1 &&
+        uprights.every(a => a.vertDir === uprights[0].vertDir) &&
+        new Set(rawAnchors.map(a => a.x)).size === pins.length && partIds.size + uprights.length <= 80 &&
+        !hints.some(h => h.netIdx === netIdx)) {
+      const dir = uprights[0].vertDir
+      const busY = lateral[0]?.y ?? (dir < 0 ? Math.min(...uprights.map(a => a.y)) - 24 : Math.max(...uprights.map(a => a.y)) + 24)
+      const xs = rawAnchors.map(a => a.x)
+      const clear = busY >= 22 && uprights.every(a => (busY - a.y) * dir >= 12 &&
+        !hasJunctionAt(a.x, busY) && graph.parts.every(p => Math.abs(p.x - a.x) > 40 ||
+          p.y <= Math.min(a.y, busY) || p.y >= Math.max(a.y, busY))) &&
+        lateral.every(a => uprights.every(v => (v.x - a.x) * a.side > 0)) &&
+        graph.parts.every(p => p.x <= Math.min(...xs) || p.x >= Math.max(...xs) || Math.abs(p.y - busY) > 35)
+      if (clear) {
+        const taps = rawAnchors.sort((a, b) => a.x - b.x).map(a => {
+          if (!a.vertDir) {
+            return a.pin
+          }
+          const pin = addJunction(a.x, busY) as string
+          connect(a.pin, pin)
+          return pin
+        })
+        for (let i = 1; i < taps.length; i++) {
+          connect(taps[i - 1], taps[i])
+        }
+        continue
+      }
+    }
 
     // Step A: merge adjacent horizontal pairs on the same row into direct links or tap dots.
     const merged: Anchor[] = []
@@ -782,12 +813,23 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
     const anchors: Anchor[] = [...merged]
     const uf = createDisjointSet(anchors.length + 16)
 
-    // Step B: tie outer-edge anchors across >=2 rows into shared vertical outer rails.
-    for (const railSide of [-1, 1] as const) {
+    // Facing terminals on staggered rows can share a vertical bus inside the drawing.
+    const fromLeft = Math.max(...anchors.filter(a => a.side > 0).map(a => a.x))
+    const fromRight = Math.min(...anchors.filter(a => a.side < 0).map(a => a.x))
+    const between = Math.round((fromLeft + fromRight) / 2)
+    const innerBus = anchors.length >= 3 && anchors.every(a => a.side && !a.vertDir) &&
+      new Set(anchors.map(a => a.row)).size === anchors.length &&
+      Number.isFinite(between) && fromRight - fromLeft >= 28 &&
+      rowPartsByRow.slice(Math.min(...anchors.map(a => a.row)), Math.max(...anchors.map(a => a.row)) + 1)
+        .every(row => row.every(p => Math.abs(p.x - between) > 44)) &&
+      anchors.every(a => rowPartsByRow[a.row].every(p =>
+        p.x <= Math.min(a.x, between) || p.x >= Math.max(a.x, between)))
+    const railSides = innerBus ? [0] : [-1, 1]
+    for (const railSide of railSides) {
       const edgeIndicesByRow = new Map<number, number[]>()
       anchors.forEach((a, idx) => {
         const atEdge = railSide < 0 ? a.col === 0 : a.col === a.rowLen - 1
-        if (atEdge && a.side === railSide) {
+        if (innerBus || (atEdge && a.side === railSide)) {
           const list = edgeIndicesByRow.get(a.row) ?? []
           list.push(idx)
           edgeIndicesByRow.set(a.row, list)
@@ -804,7 +846,7 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
         a.col === (railSide < 0 ? 0 : a.rowLen - 1) &&
         rowPartsByRow.slice(firstRow, lastRow + 1).every(row => row.every(p => (a.x - p.x) * railSide >= 42)))
       const aligned = continuations.length > 0 && continuations.every(a => a.x === continuations[0].x)
-      const railX = aligned ? continuations[0].x : railSide < 0 ? leftRailX : rightRailX
+      const railX = innerBus ? between : aligned ? continuations[0].x : railSide < 0 ? leftRailX : rightRailX
       const railPoints: { y: number; pin: string }[] = []
       let firstRailAnchorIdx: number | undefined
       for (const [r, indices] of railRowEntries) {

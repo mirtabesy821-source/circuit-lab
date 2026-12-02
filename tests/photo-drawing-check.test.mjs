@@ -11,12 +11,23 @@ const resolver = registerHooks({
 const { checkPrintedWiring } = await import('../src/features/experiment/checkPrintedWiring.ts')
 const { diagramRegions } = await import('../src/features/experiment/diagramRegions.ts')
 const { printedCells } = await import('../src/features/experiment/printedCells.ts')
+const { printedOpenBlades } = await import('../src/features/experiment/printedSwitches.ts')
 const { printedResistors } = await import('../src/features/experiment/printedRheostats.ts')
 const { UploadedCircuits } = await import('../src/features/experiment/uploadedCircuits.ts')
 const { executeCircuitTool } = await import('../src/features/experiment/circuitTools.ts')
 const { emptyWorkspace } = await import('../src/features/experiment/editorGraph.ts')
 const { photoReadingStream, PhotoReadingFormatError } = await import('../src/services/api/photoReadingStream.ts')
 resolver.deregister()
+
+test('sloping open blades on both axes are distinct from an empty wire gap and closed baseline', () => {
+  const page = paper(185, 135)
+  for (const [x, y, u, v] of [[10,40,42,40],[42,40,61,29],[66,40,100,40],
+    [130,12,130,42],[130,42,141,61],[130,66,130,100],
+    [10,95,40,95],[65,95,100,95],[10,115,100,115]]) page.stroke(x,y,u,v,2)
+  const marks = printedOpenBlades(page)
+  assert.equal(marks.length, 2)
+  assert.deepEqual(marks.map(m => m.axis).sort(), ['horizontal','vertical'])
+})
 
 test('a battery with a printed label near one plate still connects its short side to the resistor lead', () => {
   const page = paper(195, 140)

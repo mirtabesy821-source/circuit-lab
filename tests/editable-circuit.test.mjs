@@ -564,6 +564,17 @@ test('a manual open return receives an exact, verified repair and unchanged comp
   assert.equal(graph.wires.length, 2)
 })
 
+test('parallel lamps with an open supply switch are dark without a bypass', () => {
+  const graph = assemble([['cell','E'], ['switch','S'], ['lamp','P'], ['lamp','Q'], ['ammeter','A'], ['voltmeter','V']], [
+    ['E.a','S.a'], ['S.b','P.a'], ['P.a','V.a'], ['V.a','Q.a'], ['E.b','V.b'], ['V.b','P.b'], ['P.b','A.b'], ['A.a','Q.b'],
+  ])
+  const initial = inspectCircuit(graph)
+  assert.equal(initial.findings.some(f => f.id.startsWith('bypass:')), false)
+  assert.equal(initial.live.size, 0)
+  const on = inspectCircuit(applyEdits(graph, [set('S', true)]))
+  assert.ok(on.live.has('P') && on.live.has('Q') && on.metrics.get('A').current > 0)
+})
+
 test('a jumper around two series lamps bypasses the entire branch while the first lamp stays lit', () => {
   const g = assemble([['cell','E'], ['lamp','L1'], ['lamp','L2'], ['lamp','L3'], ['junction','J']], [
     ['E.a','L1.a'], ['L1.b','L2.a'], ['L2.b','L3.a'], ['L3.b','E.b'],

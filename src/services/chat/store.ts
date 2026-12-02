@@ -97,13 +97,14 @@ const FILE_RETRY_BASE_DELAY = 1000
 const MAX_TOOL_ROUNDS = 6
 const photoReadingPrompt = [
   '只画当前附件中学生指定的题和图号，先抄图再解题。局部图无电源时保留原件，用 testPoints 标出具名测点，系统另画虚线演示回路。',
-  '保留印刷字母作 id。按刀片和触点间隙填 openSwitches，即使题干要求随后闭合。沿导线追过转角，区分相邻母线。',
-  '用 read_uploaded_circuits 提交 diagrams。rows 按先上后下、先左后右填 {id,kind}。各行数量不等或含竖放元件时填从 0 起的 col，对齐上下排与并联支路。',
-  '多幅选项按印刷顺序逐图框出完整电路，region 是相对整张附件的 [左,上,右,下]，坐标范围 0–1000。对每个电表的两个端子分别沿导线追到接点，经过 T 形接点时把所有分支记入同一 net，遇到元件就停。并排竖支路分列记录；同一竖线上首尾串接的元件才共列。保留题图的串联、反接及开关初态。收到某选项的图像核对提示后，按原照片重查该图，重新提交全部选项。',
-  '逐个查看 A/V 有无极性标记。印了极性、接线柱或题面指定反接填 meterPolarity:"specified"，照原图记录。只印了圆圈字母且题意也未指定极性填 "unmarked"：先抄两端所接节点，再沿闭合后的常规电流定电流表正端，沿电势高低定电压表正端。aSide 与 nets 中 .a 同指正端，元件原来的左右/上下位置不动。开关仍按图面初态。',
-  '按所问题的数值与比例设置 params。表头 G 填 resistance(Ω)、maxCurrent(mA)、meterPolarity。原图状态有实测读数且电源唯一可求时填电动势 E=U端+I总r。忽略选项假设、量程刻度及切换后的读数。独立表笔填 leads 对应项为 @表笔标签、testPoints 为 {label,pin}，分离的表笔保持断开。',
+  '保留印刷标号。独立看每把刀片：有空隙就计入 openSwitches，即使题干首句“闭合 S”。题设的每组操作及表读数另记入 referenceReadings，用 closedSwitches 指定当时全部闭合开关。仅在仿真副本上切换。',
+  '用 read_uploaded_circuits 提交 diagrams。rows 按元件符号中心的实际高度自上而下排序，竖放的桥接开关单独放在它连接的两横排之间。col 用整幅图的同一列坐标，左侧串联元件应在右侧分支之前。双端元件的 nets 可直接抄纸面方位 ID.left/right/top/bottom，开关用纸面方位防止翻转后接错端子。',
+  '多幅选项按印刷顺序框出完整电路，region 是整页千分坐标 [左,上,右,下]。沿各端子走过 T 形点、转角到下个元件，全部分支进同一 net。并排竖支路分列。某选项验图失败，请复查该图并重交全部选项。',
+  '电表有正负标记或题面指定反接填 meterPolarity:"specified"。只有圆圈字母填 "unmarked"。先抄节点，再沿闭合后的电流方向或电势高低定正端；aSide 和 .a 同指正端，保留纸面位置。',
+  '按题干数值与比例设置 params 和 resistanceRatios。电源 ID 代表内阻 r，给定比值时填正 internalResistance。表头 G 填 resistance(Ω)、maxCurrent(mA)、meterPolarity。电动势可由 E=U端+I总r 求出。忽略选项假设及量程刻度。独立表笔填 leads 为 @表笔标签、testPoints 为 {label,pin}，分离的表笔保持断开。',
+  '题干给原图状态下两电表的读数比时，在 referenceReadings 逐项填 {meter,relativeTo,factor} 并用串并联关系选取满足比值的参数；若还说某灯正常发光，它在该状态的电压应等于 ratedVoltage。只有比例没有绝对值时，解答中说明数值用于演示。',
   '逐件核对电阻符号。两端出线的空白矩形若为定值或待测电阻，用 resistor；单独标有电阻箱或带调节斜箭头的两端电阻箱用 resistanceBox；滑片另有引出线才按 rheostat 追线。题面出现电阻箱一词只指该元件。若原图是带调档旋钮的实物，按铭牌识别。',
-  '竖放元件填 aSide 为 top 或 bottom。横放元件默认 a 在左、b 在右，电源正极长线和开关固定支点仍须填 aSide。滑动变阻器先放大看电阻框两端中心有没有出线，再从箭头尾部反向沿引线追到另一元件，分别填写 leads.fixedA、fixedB、wiper。无墨线从端面引出填 open；常见限流接法仅一个固定端和滑片有外接线。两端和滑片各有独立引出时才按三端接法画。箭头尖与电阻体的滑动接触属于元件内部，绕过固定端的导线与端面有空隙就保持分开。最后独立沿母线写 nets，并用题干滑片移至两端时的电阻变化方向复核。',
+  '竖放元件填 top/bottom，横放默认 a 在左。电源按长极板、开关按固定支点填 aSide。沿电阻丝两端中心及滑片箭头尾的外接线分别填 leads.fixedA、fixedB、wiper；未引出填 open。箭尖的滑动接触在元件内部，绕过端面的线有间隙则分开。独立沿母线写 nets，用滑片两端的电阻变化方向复核。',
   'bridges 填同行跨线的 row、pin 和 above/below；openSwitches 与 bridges 无则填 []。一次交齐即可出图；仅当行序和跨线不足以定位时用 preciseLayout:true。接点有决定性歧义时用 ```circuit 代码块输出 {"action":"clarify","question":"具体的疑点"}。',
 ].join('\n')
 
@@ -1538,6 +1539,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             upload.photoCheck = checks?.single
             upload.regionMeter = checks?.regionMeter
             upload.printedCells = checks?.cells ?? []
+            upload.openBlades = checks?.openBlades ?? []
             upload.printedRheostats = checks?.rheostats ?? []
             upload.plainResistors = checks?.fixed ?? []
             upload.checkMeterPolarity = true
