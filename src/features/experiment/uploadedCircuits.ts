@@ -1,5 +1,5 @@
 import type { ClientToolDefinition } from '../../services/api/types.js'
-import { isAuxiliaryWire, terminals, type CircuitGraph } from './editorGraph.js'
+import { isAuxiliaryWire, terminals, type CircuitGraph, type Piece } from './editorGraph.js'
 import { inspectCircuit, wireNodeGroups } from './inspectCircuit.js'
 import { resolvedParams } from './partParams.js'
 import { terminalFields } from './terminalCircuit.js'
@@ -60,6 +60,8 @@ const readSource: ClientToolDefinition = {
                   properties: {
                     id: componentFields.id,
                     kind: { type: 'string', enum: visibleKinds },
+                    sourceSymbol: { type: 'string', enum: ['plates', 'dc'], description: '仅用于 cell。按原图符号填写，长短极板为 plates，圆圈内正负号为 dc。原图电源标注如 E,r 抄入 name。' },
+                    excludeBurnout: { type: 'boolean', description: '仅用于灯泡。题干明确说该灯不会烧坏或忽略烧毁时填 true，否则填 false。保留真实电阻与额定电压。' },
                     boxCaption: { type: 'string', description: '仅在图形无调节箭头、题干却点名该元件为电阻箱时，抄出指明该元件的短句。' },
                     aSide: { type: 'string', enum: [...aSides], description: '物理 a 端在纸面的方位。电池必填长线正极所在侧，普通开关必填刀片固定支点所在侧，竖放元件均应标注 top 或 bottom。' },
                     meterPolarity: { type: 'string', enum: ['unmarked', 'specified'], description: '电流表、电压表仅印圆圈字母且题意无指定极性时填 unmarked。印有符号、接线柱标记或题面明确提到反接时填 specified。' },
@@ -160,7 +162,13 @@ function observedComponent(raw: unknown) {
   if (!record(raw) || typeof raw.id !== 'string' || typeof raw.kind !== 'string' || !visibleKinds.includes(raw.kind)) {
     throw new Error('rows 中每个元件都需要 ID 和有效的 kind。')
   }
-  const { id, kind, aSide, col, name, params, setting, leads, meterPolarity, boxCaption } = raw
+  const { id, kind, aSide, col, name, params, setting, leads, meterPolarity, boxCaption, sourceSymbol, excludeBurnout } = raw
+  if (sourceSymbol !== undefined && (kind !== 'cell' || sourceSymbol !== 'plates' && sourceSymbol !== 'dc')) {
+    throw new Error('sourceSymbol 仅用于电源；长短极板填 plates，圆圈直流源填 dc。')
+  }
+  if (excludeBurnout !== undefined && (kind !== 'lamp' || typeof excludeBurnout !== 'boolean')) {
+    throw new Error('excludeBurnout 仅用于灯泡，请按题干填写是否排除烧毁。')
+  }
   if (boxCaption !== undefined && (kind !== 'resistanceBox' || typeof boxCaption !== 'string' ||
       !boxCaption.includes('电阻箱') || boxCaption.length > 100)) {
     throw new Error('boxCaption 只用于题干点名的电阻箱，请填写指明该元件的题面短句。')
@@ -182,6 +190,7 @@ function observedComponent(raw: unknown) {
   }
   return {
     id, kind, aSide: aSide as ASide | undefined, name, params, setting, leads, meterPolarity, boxCaption,
+    sourceSymbol: sourceSymbol as Piece['sourceSymbol'], excludeBurnout,
     ...(col !== undefined ? { col: col as number } : {}),
     ...(aSide === 'right' || aSide === 'top' ? { flipped: true } : {}),
     ...(aSide === 'top' || aSide === 'bottom' ? { rotation: 270 as const } : {}),
@@ -517,6 +526,10 @@ export class UploadedCircuits {
       const structured = typeof d.rows[0][0] !== 'string'
       const componentRows = structured ? d.rows.map((row: unknown[]) => row.map(observedComponent)) : undefined
       const components = componentRows?.flat()
+      if (this.checkProblemReadings && !choice && components?.some(p =>
+        p.kind === 'lamp' && p.params?.ratedVoltage !== undefined && p.excludeBurnout === undefined)) {
+        throw new Error('请查所问题干对灯泡的假设，为每个已知额定电压的灯填写 excludeBurnout。明确不会烧坏填 true，题面没有此条件填 false。')
+      }
       const resistanceRatios = d.resistanceRatios
       if (resistanceRatios === undefined && this.checkProblemReadings && !choice && diagrams.length === 1 &&
           components?.some(p => p.kind === 'galvanometer') && components.some(p => p.kind === 'resistor')) {
@@ -633,6 +646,9 @@ export class UploadedCircuits {
       if (matches.length === 1 && cells[0].aSide !== matches[0].positive) {
         throw new Error(`${diagram.label} 的电池长极板在 ${matches[0].positive}。请按长线为正极复核 aSide 和 nets 中电池的两个端子，保持原图外部导线位置。`)
       }
+      if (matches.length === 1) {
+        cells[0].sourceSymbol = 'plates'
+      }
       const fixed = diagram.components?.filter(p => p.kind === 'resistor')
       const marks = this.plainResistors.filter(inside)
       if (fixed?.length === 1 && marks.length === 1 && matches.length === 1) {
@@ -661,8 +677,16 @@ export class UploadedCircuits {
     if (graphs.length !== this.diagrams.length) {
       throw new Error('应一次画齐原图 ' + this.diagrams.map((d) => d.label).join('、'))
     }
-    graphs.forEach((g, i) => {
+    graphs = graphs.map((g, i) => {
       const { label, rows, nets, openSwitches, components } = this.diagrams[i]
+      const annotations = new Map(components?.filter(p => p.sourceSymbol || p.excludeBurnout).map(p => [p.id, p]))
+      if (annotations.size) {
+        g = { ...g, parts: g.parts.map(part => {
+          const seen = annotations.get(part.id)
+          return seen ? { ...part, ...(seen.sourceSymbol && { sourceSymbol: seen.sourceSymbol }),
+            ...(seen.excludeBurnout && { excludeBurnout: true }) } : part
+        }) }
+      }
       if (graphs.length > 1 && g.title !== label) {
         throw new Error('第 ' + (i + 1) + ' 图的 title 应为 ' + label)
       }
@@ -734,6 +758,7 @@ export class UploadedCircuits {
           label + ' 的开关初态与原图不符，断开的开关为 ' + JSON.stringify(openSwitches)
         )
       }
+      return g
     })
     if (graphs.length === 1 && this.photoCheck) {
       try {
@@ -746,6 +771,7 @@ export class UploadedCircuits {
       }
     }
     this.drawn = true
+    return graphs
   }
 
   answer(input: Record<string, unknown>): string {

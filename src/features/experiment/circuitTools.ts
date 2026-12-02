@@ -1416,7 +1416,9 @@ export function executeCircuitTool(
           graphs: [graph],
         }
       }
-      upload?.acceptDrawing(next.graphs)
+      if (upload) {
+        next = { ...next, graphs: upload.acceptDrawing(next.graphs) }
+      }
       if (shouldAutoComplete && next.graphs.length === 1) {
         const completed = completePartialCircuit(next.graphs[0])
         if (completed !== next.graphs[0]) {
@@ -1478,10 +1480,9 @@ export function executeCircuitTool(
       const next: Workspace = {
         active: 0,
         version: workspace.version + 1,
-        graphs,
+        graphs: upload ? upload.acceptDrawing(graphs) : graphs,
       }
       const output = JSON.stringify(inspectWorkspaceForTool(next, cases, preserve))
-      upload?.acceptDrawing(graphs)
       return {
         workspace: next,
         output,
@@ -1548,7 +1549,9 @@ export function executeCircuitTool(
       let next = upload?.awaitingDrawing
         ? { active: 0, version: workspace.version + 1, graphs: [drawing] }
         : editGraph(workspace, targetIndex, drawing)
-      upload?.acceptDrawing(next.graphs)
+      if (upload) {
+        next = { ...next, graphs: upload.acceptDrawing(next.graphs) }
+      }
       if (shouldAutoComplete && next.graphs.length === 1) {
         const completed = completePartialCircuit(next.graphs[0])
         if (completed !== next.graphs[0]) {

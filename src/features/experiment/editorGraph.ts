@@ -40,6 +40,8 @@ export type Piece = Point & {
   closed: boolean
   rotation?: 270
   flipped?: boolean
+  sourceSymbol?: 'plates' | 'dc'
+  excludeBurnout?: boolean
   setting?: number
   params?: PartParams
   auxiliary?: boolean

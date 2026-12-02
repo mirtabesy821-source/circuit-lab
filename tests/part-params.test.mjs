@@ -46,6 +46,8 @@ test('bench supply follows the voltage and appliance in the current diagram', ()
   assert.equal(usesBenchSupply(source, [source, { kind: 'motor', params: { ratedVoltage: 24 } }]), true)
   const high = { ...source, params: { voltage: 12.5, internalResistance: 1 } }
   assert.equal(usesBenchSupply(high, [high]), true)
+  assert.equal(usesBenchSupply({ ...high, sourceSymbol: 'plates' }, [high]), false)
+  assert.equal(usesBenchSupply({ ...source, sourceSymbol: 'dc' }, [source]), true)
   const graph = applyEdits(emptyGraph(), [{ op: 'add', id: 'E', kind: 'cell', x: 100, y: 80, params: { voltage: 48 } }])
   assert.equal(graph.parts[0].params.voltage, 48)
   assert.equal(usesBenchSupply(graph.parts[0], graph.parts), true)

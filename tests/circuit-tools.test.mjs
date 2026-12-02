@@ -827,6 +827,49 @@ test('a single source transcription draws all three lamps, oriented symbols and 
   assert.deepEqual(result.workspace.graphs[0].wires, expected.wires)
 })
 
+test('an outer return branch follows the lamp columns and preserves the printed source and no-burnout condition', () => {
+  const lamp = (id, col, aSide, resistance) => ({ id, kind: 'lamp', col, aSide, excludeBurnout: true, params: { resistance, ratedVoltage: 2.4 } })
+  const res = (id, col, resistance, aSide = 'left') => ({ id, kind: 'resistor', col, aSide, params: { resistance } })
+  const diagram = {
+    label: '断开电阻后的灯泡', rows: [[res('R1', 1, 2)],
+      [lamp('A', 0, 'bottom', 2), res('R2', 1, 4, 'top'), lamp('B', 2, 'top', 4)],
+      [{ id: 'S', kind: 'switch', col: 0, aSide: 'left' },
+       { id: 'E', kind: 'cell', col: 1, aSide: 'left', name: 'E,r', sourceSymbol: 'plates', params: { voltage: 15, internalResistance: 5 } }],
+      [res('R3', 1, 20)]],
+    nets: [['A.b', 'R1.a'], ['R1.b', 'R2.a', 'B.a'], ['R2.b', 'B.b', 'E.b', 'R3.b'],
+      ['A.a', 'S.a', 'R3.a'], ['S.b', 'E.a']], openSwitches: ['S'], bridges: [],
+  }
+  const result = executeCircuitTool('read_uploaded_circuits', { choice: false, diagrams: [diagram] }, emptyWorkspace(), { upload: new UploadedCircuits(false) })
+  assert.equal(result.isError, false, result.output)
+  const graph = result.workspace.graphs[0], parts = new Map(graph.parts.map(p => [p.id, p]))
+  const at = (id, level) => graph.parts.find(p => p.kind === 'junction' && p.x === parts.get(id).x && p.y === parts.get(level).y)
+  const linked = (a, b) => graph.wires.some(pair => pair.includes(a) && pair.includes(b))
+  for (const [id, port] of [['A', 'a'], ['B', 'b']]) {
+    const mid = at(id, 'E'), bottom = at(id, 'R3')
+    assert.ok(mid && bottom, id + ' needs aligned middle and bottom taps')
+    assert.ok(linked(id + '.' + port, mid.id + '.a'))
+    assert.ok(linked(mid.id + '.a', bottom.id + '.a'))
+    assert.ok(linked(bottom.id + '.a', 'R3.' + port))
+  }
+  const inner = at('R2', 'E').id + '.a'
+  assert.ok(linked('E.b', inner) && linked(inner, at('B', 'E').id + '.a'))
+  assert.ok(linked('R2.a', at('R2', 'R1').id + '.a') && linked('R2.b', inner))
+  const routed = routeCircuit(graph.parts, graph.wires, 520, 660)
+  assert.ok(routed.routes.every(({ points }) =>
+    points.every(p => p.x === points[0].x) || points.every(p => p.y === points[0].y)))
+  assert.equal(parts.get('E').sourceSymbol, 'plates')
+  assert.equal(parts.get('B').excludeBurnout, true)
+  const closed = applyEdits(graph, [{ op: 'set', id: 'S', closed: true }])
+  const before = inspectCircuit(closed), cut = applyEdits(closed, [{ op: 'remove', id: 'R2' }]), after = inspectCircuit(cut)
+  const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-5, actual + ' vs ' + expected)
+  for (const id of ['A', 'B']) near(before.metrics.get(id).voltage, 2.4)
+  near(before.metrics.get('A').power + before.metrics.get('B').power, 4.32)
+  near(after.metrics.get('A').voltage, 2)
+  near(after.metrics.get('B').voltage, 4)
+  near(after.metrics.get('A').power + after.metrics.get('B').power, 6)
+  assert.equal(inspectCircuit({ ...cut, parts: cut.parts.map(p => ({ ...p, excludeBurnout: undefined })) }).metrics.get('B').operatingState, 'burned')
+})
+
 test('source operating readings reject default parameters and accept the calculated loaded terminal voltage', () => {
   const upload = new UploadedCircuits(false)
   const cell = { id: 'E', kind: 'cell', aSide: 'left', params: { internalResistance: 5 } }

@@ -531,6 +531,75 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
   const rightRailX = rightEdgeXs.length
     ? Math.round(Math.max(...rightEdgeXs) + 46)
     : width - 34
+  // A coarse photo grid may put an outside vertical part in the same column as the
+  // first horizontal device. Leave room for its terminal on a continuous return rail.
+  if (hasExplicitRows) {
+    const netAt = new Map(parsedNets.flatMap((pins, idx) => pins.map(pin => [pin, idx] as const)))
+    for (const [r, row] of lines.entries()) {
+      for (const side of [-1, 1] as const) {
+        const edge = (items: RawComponent[]) => items[side < 0 ? 0 : items.length - 1]
+        const vertical = edge(row)
+        if (vertical.rotation !== 270 || row.length < 2) {
+          continue
+        }
+        for (const [i, port] of portsFor(vertical.kind, vertical.rotation, vertical.flipped).entries()) {
+          const direction = Math.sign(port.y)
+          const net = netAt.get(vertical.id + '.' + String.fromCharCode(97 + i))
+          if (!direction || net === undefined) {
+            continue
+          }
+          let span = 0, clearance = Infinity
+          for (let k = r + direction; k >= 0 && k < lines.length; k += direction) {
+            const part = edge(lines[k])
+            const pin = portsFor(part.kind, part.rotation, part.flipped).findIndex((p, j) =>
+              !p.y && Math.sign(p.x) === side && netAt.get(part.id + '.' + String.fromCharCode(97 + j)) === net)
+            if (pin < 0) {
+              break
+            }
+            span++
+            clearance = Math.min(clearance, ((partX.get(vertical.id) as number) - (partX.get(part.id) as number)) * side)
+          }
+          if (span >= 2 && clearance < 42) {
+            partX.set(vertical.id, side < 0 ? leftRailX : rightRailX)
+          }
+        }
+      }
+      // A vertical tap on the right (left) lead must clear the symbol above and below it,
+      // even when the photo transcription assigns both symbols the same column.
+      for (let k = 1; k < row.length - 1; k++) {
+        const branch = row[k]
+        if (branch.rotation !== 270) {
+          continue
+        }
+        let left = partX.get(row[k - 1].id) as number
+        let right = partX.get(row[k + 1].id) as number
+        const x = partX.get(branch.id) as number
+        for (const [i, port] of portsFor(branch.kind, branch.rotation, branch.flipped).entries()) {
+          const adjacent = lines[r + Math.sign(port.y)]
+          const net = netAt.get(branch.id + '.' + String.fromCharCode(97 + i))
+          if (!port.y || !adjacent || net === undefined) {
+            continue
+          }
+          for (const item of adjacent) {
+            const origin = partX.get(item.id) as number
+            for (const [j, lead] of portsFor(item.kind, item.rotation, item.flipped).entries()) {
+              if (lead.y || netAt.get(item.id + '.' + String.fromCharCode(97 + j)) !== net) {
+                continue
+              }
+              if (lead.x > 0) {
+                left = Math.max(left, origin)
+              } else if (lead.x < 0) {
+                right = Math.min(right, origin)
+              }
+            }
+          }
+        }
+        if (right - left >= 100 && (x - left < 45 || right - x < 45)) {
+          partX.set(branch.id, Math.round((left + right) / 2))
+        }
+      }
+    }
+  }
   const loopWidth = Math.max(240, rightRailX - leftRailX)
   const ratio = raw.rowGapRatio
   const twoPhotoRows =
@@ -715,7 +784,6 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
 
     // Step B: tie outer-edge anchors across >=2 rows into shared vertical outer rails.
     for (const railSide of [-1, 1] as const) {
-      const railX = railSide < 0 ? leftRailX : rightRailX
       const edgeIndicesByRow = new Map<number, number[]>()
       anchors.forEach((a, idx) => {
         const atEdge = railSide < 0 ? a.col === 0 : a.col === a.rowLen - 1
@@ -729,6 +797,14 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
         continue
       }
       const railRowEntries = Array.from(edgeIndicesByRow.entries()).sort(([a], [b]) => a - b)
+      const firstRow = railRowEntries[0][0], lastRow = railRowEntries[railRowEntries.length - 1][0]
+      // An outside vertical part can continue straight into the rail above or below it.
+      const continuations = rawAnchors.filter(a =>
+        ((a.row === firstRow - 1 && a.vertDir === 1) || (a.row === lastRow + 1 && a.vertDir === -1)) &&
+        a.col === (railSide < 0 ? 0 : a.rowLen - 1) &&
+        rowPartsByRow.slice(firstRow, lastRow + 1).every(row => row.every(p => (a.x - p.x) * railSide >= 42)))
+      const aligned = continuations.length > 0 && continuations.every(a => a.x === continuations[0].x)
+      const railX = aligned ? continuations[0].x : railSide < 0 ? leftRailX : rightRailX
       const railPoints: { y: number; pin: string }[] = []
       let firstRailAnchorIdx: number | undefined
       for (const [r, indices] of railRowEntries) {
@@ -755,6 +831,10 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
           uf.union(firstRailAnchorIdx, railIdx)
         }
         for (const origIdx of indices) {
+          // The adjacent-row bus below connects each tap in order, including intermediate vertical legs.
+          if (aligned && rawAnchors.some(a => a.vertDir !== 0 && a.row + a.vertDir === r)) {
+            continue
+          }
           connect(anchors[origIdx].pin, jPin)
           uf.union(origIdx, railIdx)
         }

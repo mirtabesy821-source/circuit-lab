@@ -897,7 +897,7 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
         const v = va !== undefined && vb !== undefined ? Math.abs(va - vb) : 0
         if (p.kind === 'lamp') {
           const ratedV = resolvedParams(p).ratedVoltage ?? 3
-          if (v > ratedV * 1.5 + 1e-6) {
+          if (!p.excludeBurnout && v > ratedV * 1.5 + 1e-6) {
             tripped.set(p.id, {
               kind: 'burned',
               pin: p.id + '.a',
@@ -1119,7 +1119,7 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
             brightness = Math.min(1.5, 1.1 + ((ratio - 1.25) / 0.25) * 0.35)
             overloaded = true
             overloadReason = `实际电压 ${formatVoltage(v)} 超过额定 ${formatNum(ratedV)} V`
-            statusNote = `${overloadReason}，灯泡过亮且易烧毁`
+            statusNote = p.excludeBurnout ? `${overloadReason}，按题设灯丝保持导通` : `${overloadReason}，灯泡过亮且易烧毁`
           }
         }
       } else if (p.kind === 'led') {
