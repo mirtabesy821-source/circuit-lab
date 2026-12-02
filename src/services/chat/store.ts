@@ -1075,7 +1075,9 @@ export const retryUpload = (sessionId: string, messageId: string) => {
   ) {
     return
   }
-  const reply: AssistantMessage = { ...previous, status: 'pending', error: undefined }
+  const reply: AssistantMessage = {
+    ...previous, thinking: previous.thinking ?? useSettings.getState().thinking, status: 'pending', error: undefined,
+  }
   updateReply(sessionId, reply)
   persist(sessionId)
   void streamReply(sessionId, reply, { history: path.slice(0, index - 1), question })
@@ -1581,8 +1583,6 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           const readingMessages = upload && (upload.awaitingRead || upload.awaitingDrawing) ? photoMessages : undefined
           if (readingMessages && reply.prefix) reply = { ...reply, prefix: false }
           const jsonReading = readingMessages && upload?.awaitingRead && allowClientTools ? upload.photoCheck : undefined
-          const complexPhotoReading = Boolean(readingMessages && !upload?.photoCheck)
-          const useThinking = Boolean(initial.thinking && (!readingMessages || complexPhotoReading))
           let contextMessages = readingMessages
           let system = jsonReading
             ? singlePhotoPrompt +
@@ -1621,8 +1621,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               model: readCurrentPhoto || resumedDrawing ? MODEL : initial.model ?? MODEL,
               system,
               messages: [...contextMessages, ...loopMessages],
-              thinking: { type: useThinking ? 'enabled' : 'disabled' },
-              ...((checkedSingle || complexPhotoReading) && useThinking ? { output_config: { effort: 'low' as const } } : {}),
+              thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
+              ...((checkedSingle || readingMessages) && initial.thinking ? { output_config: { effort: 'low' as const } } : {}),
               safety_check: SAFETY_CHECK,
               tools: requestTools,
               ...(!readingMessages && titleRequests.has(controller) ? { title: { enabled: true } } : {}),

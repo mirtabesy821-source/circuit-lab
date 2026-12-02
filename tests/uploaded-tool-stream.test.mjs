@@ -180,7 +180,7 @@ async function sendPhoto(t, responseBlocks, firstResponse = stream([native('read
 }
 
 const nativeCompose = native('compose_circuit', circuit)
-test('checked photo retries preserve AI-observed voltage and defer thinking until answer', async t => {
+test('checked photo keeps thinking enabled from the first read through corrections and the answer', async t => {
   const { thinking, search } = useSettings.getState()
   useSettings.setState({ thinking: true, search: true })
   t.after(() => useSettings.setState({ thinking, search }))
@@ -197,14 +197,16 @@ test('checked photo retries preserve AI-observed voltage and defer thinking unti
     { openSwitches: ['S'] },
     { bridges: [{ row: 1, pin: 'L1.left', side: 'below' }, { row: 1, pin: 'L1.right', side: 'above' }] },
   ]
+  const reading = { type: 'thinking', thinking: '核对图中接线。', signature: 'signed-photo-read' }
   const { reply, requests, drawingsAtRequest } = await sendPhoto(t, round => round <= 3
     ? [JSON.stringify({ replace: corrections[round - 2] })] : [finalText],
-    stream([JSON.stringify(candidate)]), { raster: threeLampPaper() })
+    stream([reading, JSON.stringify(candidate)]), { raster: threeLampPaper() })
   assert.equal(reply.status, 'done', reply.error?.message)
   assert.ok(requests[0].system.includes('"openSwitches":["S"]'))
   assert.ok(requests[0].system.includes('"rowGapRatio":0.37'))
   assert.deepEqual(requests[0].tools, [])
-  assert.deepEqual(requests.map(request => request.thinking.type), ['disabled', 'disabled', 'disabled', 'enabled'])
+  assert.deepEqual(requests.map(request => request.thinking.type), ['enabled', 'enabled', 'enabled', 'enabled'])
+  assert.deepEqual(reply.blocks.filter(block => block.type === 'thinking').map(block => block.thinking), [reading.thinking])
   assert.equal(requests[3].tools.some(tool => tool.name === 'deepseek_web_search'), false)
   assert.equal(requests[3].tools.some(tool => tool.name === 'deepseek_read_url'), false)
   assert.match(requests[3].system, /禁止在正文中出现 \.a\/\.b/)
@@ -461,8 +463,10 @@ test('complex photo reading respects disabled thinking setting', async t => {
   t.after(() => useSettings.setState({ thinking }))
   const { requests, reply } = await sendPhoto(t, () => [finalText], readWithDrawing(circuit))
   assert.equal(reply.status, 'done', reply.error?.message)
-  assert.deepEqual(requests[0].thinking, { type: 'disabled' })
-  assert.equal(requests[0].output_config, undefined)
+  for (const request of requests) {
+    assert.deepEqual(request.thinking, { type: 'disabled' })
+    assert.equal(request.output_config, undefined)
+  }
 })
 
 test('a truncated independent photo answer continues with only its signed answer prefix', async t => {
