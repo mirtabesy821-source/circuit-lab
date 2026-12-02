@@ -175,6 +175,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
                 type="button"
                 className={styles.sectionHeader}
                 data-tone={group.tone}
+                data-calendar={grouping === 'time' || undefined}
                 aria-expanded={!collapsed.has(group.key)}
                 onClick={() =>
                   setCollapsed((current) => {
