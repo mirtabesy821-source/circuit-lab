@@ -29,6 +29,7 @@ import { translate } from '../../i18n/index.js'
 import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
+import { streamCustomMessage } from '../api/customProvider.js'
 import { uploadedToolStream } from '../api/uploadedToolStream.js'
 import { PhotoReadingFormatError, photoReadingStream } from '../api/photoReadingStream.js'
 import { createPhotoDrawingChecks } from '../photoDrawingCheck.js'
@@ -49,7 +50,7 @@ import {
   uploadAttachment,
   useUploads,
 } from '../attachments.js'
-import { useSettings } from '../settings.js'
+import { isProviderReady, useSettings } from '../settings.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
 import * as db from './db.js'
 import {
@@ -62,6 +63,7 @@ import {
   useDrafts,
 } from './drafts.js'
 import { createLatestReminder } from './latestReminder.js'
+import { localRequestFiles } from './localRequestFiles.js'
 import { photoTimeAtSave, timePhotoRound } from './photoTiming.js'
 import {
   applyEvent,
@@ -94,13 +96,14 @@ const FILE_RETRY_BASE_DELAY = 1000
 /** 单次提问允许客户端工具往返的最大轮次，防止死循环 */
 const MAX_TOOL_ROUNDS = 6
 const photoReadingPrompt = [
-  '你正在转录学生上传的电路题图。先看当前附件，只读图与绘图；各小问、计算和验算留到电路显示后。',
-  '若学生指定了题号（如“12题”），只读并只画该题对应的原图，忽略页内其他题目。局部无电源电路（如试触法、局部测电阻图）只抄原图现有元件，用 testPoints 标出 a/b/c 等具名测点，勿编造电源，系统会自动补齐虚线演示回路。',
-  '保留原图印刷字母作 id（如 E、S、A、B、L1、R、Rx），勿擅自加前缀。先看开关刀片与触点是否有空隙，按图面初态填 openSwitches，不要按题干“闭合开关后”改为闭合。沿长横线走到转角再沿竖线走到接入点；相邻元件可能经跨线连到不同母线。',
-  '调用 read_uploaded_circuits 填写 diagrams。rows 从上到下、从左到右填元件对象（id、kind）；若各排元件数不等或含竖放元件需与上下排对齐，加填递增列序 col（0 起，如左侧竖放电源 col:0、上下横放元件 col:1、右侧竖放并联支路 col:2,3）。只抄看清的参数。',
+  '只画当前附件中学生指定的题和图号，先抄图再解题。局部图无电源时保留原件，用 testPoints 标出具名测点，系统另画虚线演示回路。',
+  '保留印刷字母作 id。按刀片和触点间隙填 openSwitches，即使题干要求随后闭合。沿导线追过转角，区分相邻母线。',
+  '用 read_uploaded_circuits 提交 diagrams。rows 按先上后下、先左后右填 {id,kind}。各行数量不等或含竖放元件时填从 0 起的 col，对齐上下排与并联支路。',
   '多幅选项按印刷顺序逐图框出完整电路，region 是相对整张附件的 [左,上,右,下]，坐标范围 0–1000。对每个电表的两个端子分别沿导线追到接点，经过 T 形接点时把所有分支记入同一 net，遇到元件就停。并排竖支路分列记录；同一竖线上首尾串接的元件才共列。保留题图的串联、反接及开关初态。收到某选项的图像核对提示后，按原照片重查该图，重新提交全部选项。',
-  '电压表标有正负端时照图记录。如果只印了圆圈 V，先确定两端的原图节点；当它直接跨接电池且未标极性时，以连接电池正极的一端作为仿真的 a 端，按该端所在方位填写 aSide。',
-  '所有竖放元件均填 aSide: "top" 或 "bottom"（不仅电源/开关，竖放灯/电阻/变阻器也填）；横放元件默认 a 在左、b 在右（电源正极长线和开关固定支点仍须填 aSide）。滑动变阻器(rheostat)必追滑片 P（a/b 为两端，c 靠 a 端、d 靠 b 端）；若滑片连到同侧母线或端头，把该端与 .c/.d 一并填入同一 net，勿漏连。',
+  '逐个查看 A/V 有无极性标记。印了极性、接线柱或题面指定反接填 meterPolarity:"specified"，照原图记录。只印了圆圈字母且题意也未指定极性填 "unmarked"：先抄两端所接节点，再沿闭合后的常规电流定电流表正端，沿电势高低定电压表正端。aSide 与 nets 中 .a 同指正端，元件原来的左右/上下位置不动。开关仍按图面初态。',
+  '按所问题的数值与比例设置 params。表头 G 填 resistance(Ω)、maxCurrent(mA)、meterPolarity。原图状态有实测读数且电源唯一可求时填电动势 E=U端+I总r。忽略选项假设、量程刻度及切换后的读数。独立表笔填 leads 对应项为 @表笔标签、testPoints 为 {label,pin}，分离的表笔保持断开。',
+  '逐件核对电阻符号。两端出线的空白矩形若为定值或待测电阻，用 resistor；单独标有电阻箱或带调节斜箭头的两端电阻箱用 resistanceBox；滑片另有引出线才按 rheostat 追线。题面出现电阻箱一词只指该元件。若原图是带调档旋钮的实物，按铭牌识别。',
+  '竖放元件填 aSide 为 top 或 bottom。横放元件默认 a 在左、b 在右，电源正极长线和开关固定支点仍须填 aSide。滑动变阻器先放大看电阻框两端中心有没有出线，再从箭头尾部反向沿引线追到另一元件，分别填写 leads.fixedA、fixedB、wiper。无墨线从端面引出填 open；常见限流接法仅一个固定端和滑片有外接线。两端和滑片各有独立引出时才按三端接法画。箭头尖与电阻体的滑动接触属于元件内部，绕过固定端的导线与端面有空隙就保持分开。最后独立沿母线写 nets，并用题干滑片移至两端时的电阻变化方向复核。',
   'bridges 填同行跨线的 row、pin 和 above/below；openSwitches 与 bridges 无则填 []。一次交齐即可出图；仅当行序和跨线不足以定位时用 preciseLayout:true。接点有决定性歧义时用 ```circuit 代码块输出 {"action":"clarify","question":"具体的疑点"}。',
 ].join('\n')
 
@@ -124,7 +127,9 @@ function checkedPhotoGraph(graph: CircuitGraph, compact: boolean) {
   if (positive && negative && positive !== negative && graph.parts.every(p => ['cell', 'switch', 'junction', 'lamp'].includes(p.kind))) {
     for (const lamp of graph.parts.filter(p => p.kind === 'lamp' && p.closed)) {
       const a = groups.get(lamp.id + '.a'), b = groups.get(lamp.id + '.b')
-      if (!((a === positive && b === negative) || (a === negative && b === positive))) continue
+      if (!((a === positive && b === negative) || (a === negative && b === positive))) {
+        continue
+      }
       const [portA, portB] = portsFor(lamp.kind, lamp.rotation, lamp.flipped)
       const [from, to] = a === positive ? [portA, portB] : [portB, portA]
       lampDirectionsWithSwitchesClosed[lamp.id] = from.x === to.x
@@ -370,16 +375,27 @@ export const bindChatPersistence = () => {
   }
 }
 
-/** 按当前开关创建回复：深度思考对应 thinking，智能搜索控制 deepseek_web_search。 */
+function replyModel(previous?: AssistantMessage) {
+  const { provider, customProvider, model } = useSettings.getState()
+  if (provider === 'custom') {
+    return customProvider?.model ?? null
+  }
+  if (previous && previous.provider !== 'custom') {
+    return previous.model === 'deepseek-v4-pro' ? previous.model : MODEL
+  }
+  return model
+}
+
 const createReply = (): AssistantMessage => {
-  const { thinking, search, model } = useSettings.getState()
+  const { thinking, search, provider } = useSettings.getState()
   return {
     id: createId(),
     role: 'assistant',
     createdAt: Date.now(),
-    model,
+    model: replyModel(),
+    provider,
     thinking,
-    search,
+    search: provider === 'deepseek' && search,
     prefix: true,
     status: 'pending',
     blocks: [],
@@ -727,7 +743,11 @@ export const sendMessage = (targetSessionId: string | null) => {
   if (get().importingHistory || !get().ready) {
     return false
   }
-  const prepared = prepareDraftMessage(getDraft(targetSessionId), useUploads.getState().tasks)
+  const { provider, customProvider } = useSettings.getState()
+  if (provider === 'custom' && !customProvider) {
+    return false
+  }
+  const prepared = prepareDraftMessage(getDraft(targetSessionId), useUploads.getState().tasks, provider)
   if (!prepared) {
     return false
   }
@@ -741,7 +761,7 @@ export const sendMessage = (targetSessionId: string | null) => {
     return false
   }
   if (sessionId === null) {
-    sessionId = createSession(now)
+    sessionId = createSession(now, provider === 'custom' ? (text || files[0]?.name || '').slice(0, 60) : '')
   }
   const current = getSession(sessionId)
   if (!current) {
@@ -756,7 +776,7 @@ export const sendMessage = (targetSessionId: string | null) => {
       id,
       serverId,
       // 草稿附件已上传成功，每张图片都在上传前检查过长边，超限的已缩小。
-      imageSizeChecked: isImage,
+      imageSizeChecked: isImage && serverId !== null,
       name,
       size,
       isImage,
@@ -784,16 +804,22 @@ export const sendMessage = (targetSessionId: string | null) => {
 /** 探究面板快捷发送：已有 API Key 时直接发出，无 Key 时填入草稿供查看。 */
 export const sendInquiryMessage = (targetSessionId: string | null, text: string): boolean => {
   const trimmed = text.trim()
-  if (!trimmed || get().importingHistory || !get().ready) {
+  if (!trimmed) {
     return false
   }
   const previousDraft = getDraft(targetSessionId).text
-  setDraftText(targetSessionId, trimmed)
-  const sent = sendMessage(targetSessionId)
-  if (!sent) {
-    setDraftText(targetSessionId, previousDraft ? `${previousDraft}\n${trimmed}` : trimmed)
+  const hasOtherText = previousDraft.trim() !== '' && previousDraft.trim() !== trimmed
+  if (isProviderReady()) {
+    setDraftText(targetSessionId, trimmed)
+    if (sendMessage(targetSessionId)) {
+      if (hasOtherText) {
+        setDraftText(targetSessionId ?? get().activeId, previousDraft)
+      }
+      return true
+    }
   }
-  return sent
+  setDraftText(targetSessionId, hasOtherText ? `${previousDraft}\n${trimmed}` : trimmed)
+  return false
 }
 
 /** 虚实融合实验台：提交桌面实拍照片并由 AI 还原数字孪生。 */
@@ -806,8 +832,8 @@ export const sendRealLabPhoto = (
   if (get().importingHistory || !get().ready) {
     return false
   }
-  const apiKey = useSettings.getState().apiKey ?? ''
-  if (!apiKey) {
+  const settings = useSettings.getState()
+  if (!isProviderReady(settings)) {
     return false
   }
   const now = Date.now()
@@ -832,7 +858,9 @@ export const sendRealLabPhoto = (
   }
   const photoId = createId()
   const mimeType = resolveMimeType(file)
-  void uploadAttachment(apiKey, photoId, file, file.name, true).catch(() => {})
+  if (settings.provider === 'deepseek') {
+    void uploadAttachment(settings.apiKey ?? '', photoId, file, file.name, true).catch(() => {})
+  }
   const history = getVisibleMessages(current)
   const question: UserMessage = {
     id: createId(),
@@ -1037,13 +1065,14 @@ export const continueReply = (sessionId: string, messageId: string) => {
   ) {
     return
   }
-  const { thinking, search } = useSettings.getState()
+  const { thinking, search, provider } = useSettings.getState()
   const reply: AssistantMessage = {
     ...previous,
     // 未记录请求配置的回复，续写时使用默认模型和当前开关。
-    model: previous.model ?? MODEL,
+    model: replyModel(previous),
+    provider,
     thinking: previous.thinking ?? thinking,
-    search: previous.search ?? search,
+    search: provider === 'deepseek' && (previous.search ?? search),
     status: 'pending',
     stopReason: undefined,
     stopDetails: undefined,
@@ -1075,9 +1104,9 @@ export const retryUpload = (sessionId: string, messageId: string) => {
   ) {
     return
   }
-  const reply: AssistantMessage = {
-    ...previous, thinking: previous.thinking ?? useSettings.getState().thinking, status: 'pending', error: undefined,
-  }
+  const reply: AssistantMessage = { ...previous, model: replyModel(previous),
+    provider: useSettings.getState().provider, thinking: previous.thinking ?? useSettings.getState().thinking,
+    status: 'pending', error: undefined }
   updateReply(sessionId, reply)
   persist(sessionId)
   void streamReply(sessionId, reply, { history: path.slice(0, index - 1), question })
@@ -1116,7 +1145,10 @@ const saveServerIds = (sessionId: string, serverIds: ReadonlyMap<string, string 
  * 附件的服务端 id：已有直接用；正在上传的等待同一任务；否则读取本地原件补传。
  * 本地也没有原件（导入的文档附件只有元数据）时返回 null，该附件只展示、不进入请求。
  */
-const ensureServerId = async (apiKey: string, file: FileAttachment): Promise<string | null> => {
+const loadOriginal = async (sessionId: string, fileId: string) =>
+  pendingFiles.get(sessionId)?.find(file => file.id === fileId)?.blob ?? db.loadFile(fileId)
+
+const ensureServerId = async (sessionId: string, apiKey: string, file: FileAttachment): Promise<string | null> => {
   if (file.serverId) {
     return file.serverId
   }
@@ -1124,7 +1156,7 @@ const ensureServerId = async (apiKey: string, file: FileAttachment): Promise<str
   if (task?.status === 'done') {
     return task.serverId
   }
-  const blob = await db.loadFile(file.id)
+  const blob = await loadOriginal(sessionId, file.id)
   if (!blob) {
     return null
   }
@@ -1153,12 +1185,11 @@ const refreshRequest = (sessionId: string, request: Request): Request => {
  * - 历史轮次（仅进入上下文的）中没有 serverId 的附件，多为导入的图片：从最新的消息往前逐张补传，
  *   失败静默跳过，该附件不进入本次请求，下次发送时再试。
  */
-const prepareFiles = async (sessionId: string, request: Request, signal: AbortSignal) => {
+const prepareFiles = async (sessionId: string, request: Request, signal: AbortSignal, apiKey: string) => {
   const epoch = historyEpoch
   // 服务端判定 file_id 失效时会清掉会话里的 serverId，先用最新消息替换请求快照，
   // 否则快照里仍是旧 id，补传会直接复用它。
   request = refreshRequest(sessionId, request)
-  const apiKey = useSettings.getState().apiKey ?? ''
   const serverIds = new Map<string, string>()
   // 停止生成立即生效；上传本身不取消（输入框与其他消息可能共用同一任务），完成后照常写回 serverId
   const aborted = new Promise<never>((_, reject) => {
@@ -1176,7 +1207,7 @@ const prepareFiles = async (sessionId: string, request: Request, signal: AbortSi
   }
   const uploads = Promise.allSettled(
     request.question.files.map(async (file) => {
-      const serverId = await ensureServerId(apiKey, file)
+      const serverId = await ensureServerId(sessionId, apiKey, file)
       if (serverId && serverId !== file.serverId) {
         serverIds.set(file.id, serverId)
       }
@@ -1204,7 +1235,7 @@ const prepareFiles = async (sessionId: string, request: Request, signal: AbortSi
   for (const file of pending.values()) {
     throwIfAborted(signal)
     try {
-      const serverId = await Promise.race([ensureServerId(apiKey, file), aborted])
+      const serverId = await Promise.race([ensureServerId(sessionId, apiKey, file), aborted])
       if (serverId) {
         serverIds.set(file.id, serverId)
         saveServerIds(sessionId, new Map([[file.id, serverId]]))
@@ -1215,14 +1246,7 @@ const prepareFiles = async (sessionId: string, request: Request, signal: AbortSi
   }
 
   // 用补齐后的会话重新取历史与提问，保证请求里都是 serverId
-  const session = getSession(sessionId)
-  const resolve = <T extends Message>(message: T): T =>
-    (session?.messages.find((m) => m.id === message.id) as T | undefined) ?? message
-  return {
-    history: request.history.map(resolve),
-    question: resolve(request.question),
-    prefix: request.prefix,
-  }
+  return refreshRequest(sessionId, request)
 }
 
 /** 本次请求实际会用到的服务端 file_id */
@@ -1379,18 +1403,37 @@ const keepRoundThinking = (blocks: ReplyBlock[], start: number): ReplyBlock[] =>
 ]
 
 /**
- * 请求并消费流：先补齐附件的 serverId，再发请求；流式增量按动画帧刷新内存，完成、失败或停止后落盘。
+ * 先准备当前服务所需的附件，再发请求。流式增量按动画帧刷新内存，完成、失败或停止后落盘。
  * 补传失败时回复记为 upload 错误，可重试。
  * 服务端判定 file_id 失效时重新补传后重发，退避重试且次数有上限，超过则按原始报错收尾。
  */
 const streamReply = async (sessionId: string, initial: AssistantMessage, request: Request) => {
-  const { inquiryMode, schoolStage } = useSettings.getState()
+  // Pin the destination and credentials for every tool/attachment round of this reply.
+  const { inquiryMode, schoolStage, provider, customProvider, apiKey } = useSettings.getState()
+  const custom = provider === 'custom'
+  const originals = custom ? localRequestFiles(id => loadOriginal(sessionId, id)) : undefined
   const realLabMeta = request.question.realLab
   const realLabMode = Boolean(realLabMeta)
   const base = drawingFor(sessionId)?.workspace
   const graph = base?.graphs[base.active] ?? emptyGraph()
   const controller = new AbortController()
-  if (!getSession(sessionId)?.title) {
+  function streamRound(body: CreateMessageRequest) {
+    if (!custom) {
+      return streamMessage(apiKey ?? '', body, controller.signal)
+    }
+    if (!customProvider) {
+      throw new Error(translate('customProviderNotReady'))
+    }
+    return streamCustomMessage(customProvider, body, controller.signal, originals?.resolve)
+  }
+  async function prepare(context: Request) {
+    if (originals) {
+      await originals.prepare(context.question, context.history, controller.signal)
+      return context
+    }
+    return prepareFiles(sessionId, context, controller.signal, apiKey ?? '')
+  }
+  if (!custom && !getSession(sessionId)?.title) {
     titleRequests.add(controller)
   }
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
@@ -1430,9 +1473,14 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const upload = !resumedDrawing && request.question.files.length > 0 && !realLabMode ? new UploadedCircuits(inquiryMode) : undefined
   const newPhoto = !request.prefix && request.question.files.some(file => file.isImage)
   const readCurrentPhoto = Boolean(upload && newPhoto)
-  if (readCurrentPhoto || priorTiming) reply = { ...reply, photoTiming: { ...priorTiming, totalMs: undefined } }
+  const drawingOnly = /^(?:请)?(?:只|仅)?(?:画|绘制|还原|复原)(?:出)?[^，。？！?,\n]{0,45}(?:电路图|原图)(?:[，,](?:按原图|保留|保持)[^，。？！?,\n]{1,28})?[。！!]?$/u.test(request.question.content.trim()) &&
+    !/计算|解答|分析|判断|解释|说明|并求|并给出|并比较|并验证|比较|标注|预测|为什么|读数|推导/.test(request.question.content)
+  if (readCurrentPhoto || priorTiming) {
+    reply = { ...reply, photoTiming: { ...priorTiming, totalMs: undefined } }
+  }
   const singlePhoto = readCurrentPhoto && request.question.files.length === 1 ? request.question.files[0] : undefined
   const sourceBlob = singlePhoto && pendingFiles.get(sessionId)?.find(f => f.id === singlePhoto.id)?.blob
+  let photoDetails: NonNullable<Awaited<ReturnType<typeof createPhotoDrawingChecks>>>['details'] = []
   const publishDrawing = () => {
     throwIfAborted(controller.signal)
     const current = drawingFor(sessionId)?.workspace
@@ -1440,7 +1488,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       const sameGraphs = current && publishedWorkspace &&
         current.graphs.length === publishedWorkspace.graphs.length &&
         publishedWorkspace.graphs.every((drawing, index) => drawing === current.graphs[index])
-      if (!sameGraphs) throw new Error('生成期间画布已有新修改，请按当前接线重新提问。')
+      if (!sameGraphs) {
+        throw new Error('生成期间画布已有新修改，请按当前接线重新提问。')
+      }
       workingWorkspace = { ...workingWorkspace, active: current.active, version: current.version + 1 }
     }
     if (newPhoto && !publishedWorkspace) {
@@ -1487,10 +1537,16 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             const checks = await createPhotoDrawingChecks(blob, controller.signal)
             upload.photoCheck = checks?.single
             upload.regionMeter = checks?.regionMeter
+            upload.printedCells = checks?.cells ?? []
+            upload.printedRheostats = checks?.rheostats ?? []
+            upload.plainResistors = checks?.fixed ?? []
+            upload.checkMeterPolarity = true
+            upload.checkProblemReadings = Boolean(checks?.regionMeter)
+            photoDetails = checks?.details ?? []
           }
           throwIfAborted(controller.signal)
         }
-        const prepared = await prepareFiles(sessionId, requestWithFiles, controller.signal)
+        const prepared = await prepare(requestWithFiles)
         preparing = false
         // 附件就绪后获取本轮信息；续写沿用原回答快照，重新生成的快照独立保存。
         const latestReminder = prepared.prefix
@@ -1499,7 +1555,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         reply = { ...reply, latestReminder }
         updateReply(sessionId, reply, Boolean(publishedWorkspace))
         persist(sessionId)
-        const photoMessages = readCurrentPhoto ? toRequestMessages([], prepared.question) : undefined
+        const photoMessages = readCurrentPhoto
+          ? toRequestMessages([], prepared.question, undefined, false, undefined, originals?.reference)
+          : undefined
         const loopMessages: MessageParam[] = []
         const answerContext = () => {
           if (publishedWorkspace && (resumedDrawing || readCurrentPhoto)) {
@@ -1524,8 +1582,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           context.history,
           { ...context.question, content: context.question.content + answerContext() },
           prepared.prefix,
-          initial.thinking ?? false,
-          latestReminder
+          Boolean(initial.thinking && (!prepared.prefix || (prepared.prefix.provider ?? 'deepseek') === provider)),
+          latestReminder,
+          originals?.reference
         )
         let answerMessages: MessageParam[] | undefined
         const uploadedLayoutAddendum = upload
@@ -1581,16 +1640,30 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           const clientTools = !allowClientTools ? [] : getCircuitClientTools(toolOptions).filter(tool =>
             !checkedSingle || tool.name === 'verify_circuit' || tool.name === 'explain_fault')
           const readingMessages = upload && (upload.awaitingRead || upload.awaitingDrawing) ? photoMessages : undefined
-          if (readingMessages && reply.prefix) reply = { ...reply, prefix: false }
+          if (readingMessages && reply.prefix) {
+            reply = { ...reply, prefix: false }
+          }
           const jsonReading = readingMessages && upload?.awaitingRead && allowClientTools ? upload.photoCheck : undefined
           let contextMessages = readingMessages
+          if (readingMessages && photoDetails.length) {
+            contextMessages = [...readingMessages, { role: 'user', content: [
+              { type: 'text', text: '第一张整页用于选题、读取该题的全部已知数值和比例。先将这些数值落实到各元件 params 和原图状态的 referenceReadings，再从下面同页局部核对接线。忽略邻题，沿元件端面墨线过转角和结点，至另一元件即止，区分轮廓和实际引线。region 使用整页坐标。' },
+              ...photoDetails,
+            ] }]
+          }
           let system = jsonReading
             ? singlePhotoPrompt +
               '\n原图核对提示：' +
               jsonReading.landmarks +
               '\n本地初测拓扑草稿（仅供参考，请逐项对照原照核验；务必将占位 ID 改为原图实际标号并补全看清的题干参数；若拓扑与跨线和原照一致可直接沿用，有差异请以原照为准修正）：\n' +
               JSON.stringify(jsonReading.draft)
-            : photoReadingPrompt
+            : photoReadingPrompt + (readingMessages && upload?.printedCells.length
+              ? '\n整页像素检测到的电池（x、y 为 0–1000 原页坐标，positive 为较长极板所在侧）：' +
+                JSON.stringify(upload.printedCells) + '。只采用所问题图以内的记录，填写整页 region，按长极板接 .a，追至外部接点。'
+              : '') + (readingMessages && upload?.printedRheostats.length
+                ? '\n原页电阻框和外部墨线核对（x/y 同为整页千分坐标）。仅采用所问题内滑变对应的记录。ends 按纸面方位列悬空或有线的固定端，wiperTies 是沿外部导线与滑片同节点的固定端，battery 是直接连至电池哪一极：' +
+                  JSON.stringify(upload.printedRheostats)
+                : '')
           if (!contextMessages) {
             requestWithFiles = request
             if (photoMessages && !answerMessages) {
@@ -1604,31 +1677,27 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               : await loadAnswerPrompt()
             system = answerPrompt
             answerMessages ??= messagesForAnswer(photoMessages && request.history.length > 0
-              ? await prepareFiles(sessionId, requestWithFiles, controller.signal)
+              ? await prepare(requestWithFiles)
               : prepared)
             contextMessages = answerMessages
           }
           const requestTools = jsonReading
             ? []
-            : readingMessages || checkedSingle
+            : custom || readingMessages || checkedSingle
               ? clientTools
               : [...serverTools(initial.search ?? false), ...clientTools]
           requestCount++
           firstRequestMs ??= elapsed()
-          const providerEvents = streamMessage(
-            useSettings.getState().apiKey ?? '',
-            {
-              model: readCurrentPhoto || resumedDrawing ? MODEL : initial.model ?? MODEL,
-              system,
-              messages: [...contextMessages, ...loopMessages],
-              thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
-              ...((checkedSingle || readingMessages) && initial.thinking ? { output_config: { effort: 'low' as const } } : {}),
-              safety_check: SAFETY_CHECK,
-              tools: requestTools,
-              ...(!readingMessages && titleRequests.has(controller) ? { title: { enabled: true } } : {}),
-            },
-            controller.signal
-          )
+          const providerEvents = streamRound({
+            model: !custom && (readCurrentPhoto || resumedDrawing) ? MODEL : initial.model ?? MODEL,
+            system,
+            messages: [...contextMessages, ...loopMessages],
+            thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
+            ...((checkedSingle || readingMessages) && initial.thinking ? { output_config: { effort: 'low' as const } } : {}),
+            safety_check: SAFETY_CHECK,
+            tools: requestTools,
+            ...(!readingMessages && titleRequests.has(controller) ? { title: { enabled: true } } : {}),
+          })
           const blockIndexes = new Map<number, number>()
           const roundBlocks = new Map<number, RoundBlock>()
           const completedRounds = reply.photoTiming?.rounds ?? []
@@ -1637,15 +1706,20 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           const stage = readingMessages ? (correction ? 'correct' : readingStage) : 'answer'
           const events = reply.photoTiming ? timePhotoRound(providerEvents, stage, elapsed, measured => {
             reply = { ...reply, photoTiming: { ...reply.photoTiming, firstRequestMs, rounds: [...completedRounds, measured] } }
-            if (document.visibilityState === 'hidden') flush()
-            else frame ||= requestAnimationFrame(flush)
+            if (document.visibilityState === 'hidden') {
+              flush()
+            } else {
+              frame ||= requestAnimationFrame(flush)
+            }
           }) : providerEvents
           const stream = jsonReading ? photoReadingStream(events, previousDiagram) : prepared.question.files.length ? uploadedToolStream(events, clientTools) : events
           try {
             for await (const event of stream) {
               if (event.type === 'message_start' && firstResponseMs === undefined) {
                 firstResponseMs = elapsed()
-                if (reply.photoTiming) reply = { ...reply, photoTiming: { ...reply.photoTiming, firstRequestMs, firstResponseMs } }
+                if (reply.photoTiming) {
+                  reply = { ...reply, photoTiming: { ...reply.photoTiming, firstRequestMs, firstResponseMs } }
+                }
               }
               receivedContent ||= event.type === 'content_block_start'
               if (event.type === 'content_block_start') {
@@ -1710,9 +1784,13 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               }
             }
           } catch (error) {
-            if (!jsonReading || !(error instanceof PhotoReadingFormatError)) throw error
+            if (!jsonReading || !(error instanceof PhotoReadingFormatError)) {
+              throw error
+            }
             notePhotoIssue(error.message)
-            if (retriedPhotoFormat || round >= MAX_TOOL_ROUNDS - 1) throw error
+            if (retriedPhotoFormat || round >= MAX_TOOL_ROUNDS - 1) {
+              throw error
+            }
             retriedPhotoFormat = true
             loopMessages.push({ role: 'user', content: '请对照原图重新提交完整 JSON。' + error.message })
             reply = { ...reply, blocks: keepRoundThinking(reply.blocks, roundStart), stopReason: undefined }
@@ -1825,6 +1903,12 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           if (optionAnswer) {
             break
           }
+          if (drawingOnly && publishedWorkspace && upload && !upload.awaitingRead && !upload.awaitingDrawing && !upload.needsAnswer && !inquiryMode) {
+            reply = { ...reply, stopReason: 'end_turn', blocks: [
+              ...keepRoundThinking(reply.blocks, roundStart), { type: 'text', text: '已按题图绘制电路。' },
+            ] }
+            break
+          }
           if (upload && toolResults.every(result => result.is_error)) {
             notePhotoIssue(JSON.parse(toolResults[0].content).error)
             const failed = JSON.stringify(toolCalls.map((call, index) =>
@@ -1895,6 +1979,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         }
         // 附件失效：重新补传后重发。收到过内容块（含丢弃的客户端工具）后不自动重发。
         if (
+          !custom &&
           attempt < FILE_RETRY_LIMIT &&
           !receivedContent &&
           reuploadInvalidatedFiles(sessionId, requestWithFiles, error)

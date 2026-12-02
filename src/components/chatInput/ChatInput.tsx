@@ -22,7 +22,7 @@ import {
 } from '../../services/chat/drafts.js'
 import { IconButton } from '../base/IconButton.js'
 import { Tooltip } from '../base/Tooltip.js'
-import { ensureApiKey } from '../settings/settingsDialogState.js'
+import { ensureApiKey, openSettings } from '../settings/settingsDialogState.js'
 import { DragMask, useFileDrop } from './DragMask.js'
 import { showToast } from '../base/toastState.js'
 import { ACCEPT, useUploads } from '../../services/attachments.js'
@@ -44,7 +44,10 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const draft = useDrafts((state) => state.drafts.get(sessionId) ?? EMPTY_DRAFT)
   const { text, attachments } = draft
   const setText = (value: string) => setDraftText(sessionId, value)
-  const draftReady = useUploads((state) => prepareDraftMessage(draft, state.tasks) !== null)
+  const provider = useSettings((state) => state.provider)
+  const customModel = useSettings((state) => state.customProvider?.model)
+  const deepSeek = provider === 'deepseek'
+  const draftReady = useUploads((state) => prepareDraftMessage(draft, state.tasks, provider) !== null)
   const streaming = useChatStore(
     (state) => sessionId !== null && Object.hasOwn(state.streaming, sessionId)
   )
@@ -72,13 +75,13 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     const observer = new ResizeObserver(updateLabels)
     observer.observe(toggles)
     return () => observer.disconnect()
-  }, [t])
+  }, [t, provider])
 
   const acceptFiles = (files: File[]) => {
     if (files.length === 0 || useChatStore.getState().importingHistory || !ensureApiKey()) {
       return
     }
-    const error = addDraftFiles(sessionId, files, useSettings.getState().apiKey ?? '')
+    const error = addDraftFiles(sessionId, files)
     if (error) {
       showToast(error)
     }
@@ -86,7 +89,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const retryFile = useCallback(
     (id: string) => {
       if (!useChatStore.getState().importingHistory && ensureApiKey()) {
-        retryDraftAttachment(sessionId, id, useSettings.getState().apiKey ?? '')
+        retryDraftAttachment(sessionId, id)
       }
     },
     [sessionId]
@@ -116,6 +119,11 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
 
   // 欢迎页导入后会话 ID 不变，不能依赖卸载取消语音；订阅开始事件也覆盖快速完成的导入。
   const cancelVoice = voice.cancel
+  useEffect(() => useSettings.subscribe((state, previous) => {
+    if (state.provider !== previous.provider) {
+      cancelVoice()
+    }
+  }), [cancelVoice])
   useEffect(
     () =>
       useChatStore.subscribe((state, previous) => {
@@ -136,7 +144,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     if (
       useChatStore.getState().importingHistory ||
       voice.status !== 'idle' ||
-      !prepareDraftMessage(getDraft(sessionId), useUploads.getState().tasks)
+      !prepareDraftMessage(getDraft(sessionId), useUploads.getState().tasks, useSettings.getState().provider)
     ) {
       return
     }
@@ -160,7 +168,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
         }
       }}
     >
-      <DraftAttachments items={attachments} onRetry={retryFile} onRemove={removeFile} />
+      <DraftAttachments items={attachments} provider={provider} onRetry={retryFile} onRemove={removeFile} />
       <ChatTextarea
         textareaRef={textareaRef}
         isMobile={isMobile}
@@ -196,7 +204,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
           onClick={() => ensureApiKey() && fileInputRef.current?.click()}
         />
         {/* 深度思考 / 智能搜索开关，tooltip 在按钮上方 */}
-        <div ref={togglesRef} className={styles.toggles}>
+        {deepSeek && <div ref={togglesRef} className={styles.toggles}>
           <Tooltip content={t('deactivatedThinkTooltip')}>
             <button
               type="button"
@@ -221,9 +229,9 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
               <span className={styles.toggleLabel}>{t('search')}</span>
             </button>
           </Tooltip>
-        </div>
+        </div>}
         <div className={styles.right}>
-          <select
+          {deepSeek ? <select
             className={styles.modelPicker}
             aria-label={t('chooseModel')}
             value={model}
@@ -235,8 +243,14 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
           >
             <option value="deepseek-flash">DeepSeek Flash</option>
             <option value="deepseek-v4-pro">DeepSeek V4 Pro</option>
-          </select>
-          <VoiceButton
+          </select> : (
+            <button type="button" className={styles.modelPicker} title={customModel}
+              aria-label={t('chooseModel') + ' · ' + (customModel ?? t('customProviderName'))}
+              onClick={() => openSettings('data')}>
+              {customModel ?? t('customProviderName')}
+            </button>
+          )}
+          {deepSeek && <VoiceButton
             status={voice.status}
             disabled={!voice.available}
             seconds={voice.seconds}
@@ -248,7 +262,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
                 void voice.toggle()
               }
             }}
-          />
+          />}
           <input
             ref={fileInputRef}
             type="file"

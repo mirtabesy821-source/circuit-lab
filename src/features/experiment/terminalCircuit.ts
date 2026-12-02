@@ -236,8 +236,12 @@ function computeExplicitRowYs(
 }
 
 function readBridgeHints(raw: unknown, names: Map<string, string>, nets: string[][]): BridgeHint[] {
-  if (raw === undefined) return []
-  if (!Array.isArray(raw) || raw.length > 180) throw new Error('跨线 bridges 需要至多 180 项')
+  if (raw === undefined) {
+    return []
+  }
+  if (!Array.isArray(raw) || raw.length > 180) {
+    throw new Error('跨线 bridges 需要至多 180 项')
+  }
   return raw.map(hint => {
     if (!hint || !Number.isInteger(hint.row) || hint.row < 0 || hint.row > 15 ||
       (hint.side !== 'above' && hint.side !== 'below') || typeof hint.pin !== 'string') {
@@ -245,7 +249,9 @@ function readBridgeHints(raw: unknown, names: Map<string, string>, nets: string[
     }
     const pin = names.get(hint.pin)
     const netIdx = pin === undefined ? -1 : nets.findIndex(pins => pins.includes(pin))
-    if (netIdx < 0) throw new Error('跨线端子未连接到任何已登记节点：' + hint.pin)
+    if (netIdx < 0) {
+      throw new Error('跨线端子未连接到任何已登记节点：' + hint.pin)
+    }
     const heightRatio = hint.heightRatio
     return { row: hint.row, pin: hint.pin, netIdx, side: hint.side,
       ...(typeof heightRatio === 'number' && heightRatio >= 0.06 && heightRatio <= 0.5 && { heightRatio }) }
@@ -1022,9 +1028,15 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
   for (const hint of hints) {
     const candidates = [...bridgesByRow].flatMap(([r, tasks]) =>
       lines[r][0].row === hint.row ? tasks.filter(task => task.netIdx === hint.netIdx) : [])
-    if (!candidates.length) throw new Error(`第 ${hint.row} 行没有属于 ${hint.pin} 节点的跨线`)
-    if (candidates.length > 1) throw new Error(`第 ${hint.row} 行的 ${hint.pin} 节点有多条跨线，请用 edits 指定拐角`)
-    if (candidates[0].side) throw new Error(`第 ${hint.row} 行的 ${hint.pin} 节点重复指定跨线`)
+    if (!candidates.length) {
+      throw new Error(`第 ${hint.row} 行没有属于 ${hint.pin} 节点的跨线`)
+    }
+    if (candidates.length > 1) {
+      throw new Error(`第 ${hint.row} 行的 ${hint.pin} 节点有多条跨线，请用 edits 指定拐角`)
+    }
+    if (candidates[0].side) {
+      throw new Error(`第 ${hint.row} 行的 ${hint.pin} 节点重复指定跨线`)
+    }
     candidates[0].side = hint.side
     candidates[0].heightRatio = hint.heightRatio
   }
@@ -1065,7 +1077,9 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
             attachToEndpointOrRail(task.netIdx, task.b, jcB, corridorY)
             connect(jcA, jcB)
           } else {
-            if (task.side) throw new Error('元件和接点已达上限，无法保留指定跨线')
+            if (task.side) {
+              throw new Error('元件和接点已达上限，无法保留指定跨线')
+            }
             connect(task.a.pin, task.b.pin)
           }
           spans.push({ minX: task.minX, maxX: task.maxX })
@@ -1075,7 +1089,9 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
         }
       }
       if (!placed) {
-        if (task.side) throw new Error('指定方向的跨线通道已满，请用 edits 指定拐角')
+        if (task.side) {
+          throw new Error('指定方向的跨线通道已满，请用 edits 指定拐角')
+        }
         connect(task.a.pin, task.b.pin)
       }
     }

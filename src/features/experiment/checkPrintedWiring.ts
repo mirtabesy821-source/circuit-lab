@@ -1,6 +1,6 @@
 import type { CircuitGraph } from './editorGraph.js'
 import { wireNodeGroups } from './inspectCircuit.js'
-import { visualRows } from './uploadedCircuits.js'
+import { visualPartRows } from './uploadedCircuits.js'
 import { routeCircuit } from './wireRoute.js'
 
 type Raster = { width: number; height: number; data: Uint8ClampedArray }
@@ -8,7 +8,7 @@ type Box = { x: number; y: number; w: number; h: number; area: number }
 type Dot = { x: number; y: number }
 type Lamp = Dot & { r: number }
 type Line = { h: boolean; at: number; lo: number; hi: number; thickness: number }
-type Symbol = Dot & {
+type PrintedSymbol = Dot & {
   kind: 'lamp' | 'cell' | 'switch'
   flipped: boolean
   left: number
@@ -22,7 +22,9 @@ type Mask = { ink: Uint8Array; rgba: Uint8ClampedArray; w: number; h: number }
 function islands(bits: Uint8Array, w: number, stack: Int32Array, visit: (b: Box) => void) {
   const n = bits.length
   for (let seed = 0; seed < n; seed++) {
-    if (!bits[seed]) continue
+    if (!bits[seed]) {
+      continue
+    }
     let count = 1,
       minX = w,
       maxX = 0,
@@ -73,8 +75,9 @@ function ring(m: Mask, x: number, y: number, r: number, tolerance = 1) {
       inkAt(m, u, v) ||
       inkAt(m, u - tolerance * dx, v - tolerance * dy) ||
       inkAt(m, u + tolerance * dx, v + tolerance * dy)
-    )
+    ) {
       hits++
+    }
   }
   return hits / angles.length
 }
@@ -88,25 +91,37 @@ function findLamps(m: Mask, stack: Int32Array) {
       Math.abs(b.w - b.h) > 0.18 * b.w ||
       b.area < 0.08 * b.w * b.h ||
       b.area > 0.44 * b.w * b.h
-    )
+    ) {
       return
+    }
     let dark = 0,
       diagonal = 0,
       rising = 0,
       falling = 0
-    for (let i = 0; i < b.w; i++)
+    for (let i = 0; i < b.w; i++) {
       for (let j = 0; j < b.h; j++) {
-        if (!m.ink[(b.y + j) * m.w + b.x + i]) continue
+        if (!m.ink[(b.y + j) * m.w + b.x + i]) {
+          continue
+        }
         dark++
         const u = i / (b.w - 1),
           v = j / (b.h - 1)
-        if (Math.min(Math.abs(u - v), Math.abs(u + v - 1)) < 0.13) diagonal++
+        if (Math.min(Math.abs(u - v), Math.abs(u + v - 1)) < 0.13) {
+          diagonal++
+        }
         if (Math.abs(u - 0.5) > 0.18) {
-          if (Math.abs(u - v) < 0.13) falling++
-          if (Math.abs(u + v - 1) < 0.13) rising++
+          if (Math.abs(u - v) < 0.13) {
+            falling++
+          }
+          if (Math.abs(u + v - 1) < 0.13) {
+            rising++
+          }
         }
       }
-    if (diagonal < dark * 0.95 || Math.min(rising, falling) < 0.18 * dark) return
+    }
+    if (diagonal < dark * 0.95 || Math.min(rising, falling) < 0.18 * dark) {
+      return
+    }
     const x = b.x + (b.w - 1) / 2,
       y = b.y + (b.h - 1) / 2
     let best = 0.91,
@@ -118,7 +133,9 @@ function findLamps(m: Mask, stack: Int32Array) {
         radius = r
       }
     }
-    if (radius) lamps.push({ x, y, r: radius })
+    if (radius) {
+      lamps.push({ x, y, r: radius })
+    }
   })
   return lamps
 }
@@ -138,11 +155,15 @@ function findLines(m: Mask, radius: number, stack: Int32Array) {
         last = -1
       for (let x = 0; x <= length + gap; x++) {
         if (x < length && m.ink[origin + x * step]) {
-          if (start < 0) start = x
+          if (start < 0) {
+            start = x
+          }
           last = x
         } else if (start >= 0 && x - last > gap) {
           if (last - start + 1 >= minLength) {
-            for (let i = start; i <= last; i++) runs[origin + i * step] = 1
+            for (let i = start; i <= last; i++) {
+              runs[origin + i * step] = 1
+            }
           }
           start = -1
         }
@@ -150,7 +171,9 @@ function findLines(m: Mask, radius: number, stack: Int32Array) {
     }
     islands(runs, m.w, stack, (b) => {
       const thickness = horizontal ? b.h : b.w
-      if (thickness > Math.max(4, 0.29 * radius)) return
+      if (thickness > Math.max(4, 0.29 * radius)) {
+        return
+      }
       const lo = horizontal ? b.x : b.y
       lines.push({
         h: horizontal,
@@ -164,7 +187,7 @@ function findLines(m: Mask, radius: number, stack: Int32Array) {
   return lines
 }
 
-function findSymbols(m: Mask, lamps: Lamp[], lines: Line[], r: number): Symbol[] | undefined {
+function findSymbols(m: Mask, lamps: Lamp[], lines: Line[], r: number): PrintedSymbol[] | undefined {
   const tolerance = Math.max(2.5, r * 0.2)
   const horizontal = lines.flatMap((line, i) => (line.h ? [i] : []))
   const pins = (x: number, y: number, left: boolean) =>
@@ -172,11 +195,13 @@ function findSymbols(m: Mask, lamps: Lamp[], lines: Line[], r: number): Symbol[]
       const s = lines[i]
       return Math.abs(s.at - y) <= tolerance && Math.abs((left ? s.hi : s.lo) - x) <= tolerance
     })
-  const parts: Symbol[] = []
+  const parts: PrintedSymbol[] = []
   for (const { x, y, r: radius } of lamps) {
     const left = pins(x - radius, y, true),
       right = pins(x + radius, y, false)
-    if (left.length !== 1 || right.length !== 1) return
+    if (left.length !== 1 || right.length !== 1) {
+      return
+    }
     parts.push({
       x,
       y,
@@ -190,7 +215,7 @@ function findSymbols(m: Mask, lamps: Lamp[], lines: Line[], r: number): Symbol[]
   const plates = lines.flatMap((s, i) =>
     !s.h && s.hi - s.lo >= 0.9 * r && s.hi - s.lo <= 3 * r ? [i] : []
   )
-  for (const i of plates)
+  for (const i of plates) {
     for (const j of plates) {
       const a = lines[i],
         b = lines[j],
@@ -204,11 +229,14 @@ function findSymbols(m: Mask, lamps: Lamp[], lines: Line[], r: number): Symbol[]
         delta > 1.15 * r ||
         Math.abs(ya - yb) > tolerance ||
         Math.max(heightA, heightB) < 1.22 * Math.min(heightA, heightB)
-      )
+      ) {
         continue
+      }
       const left = pins(a.at, ya, true),
         right = pins(b.at, yb, false)
-      if (left.length !== 1 || right.length !== 1) continue
+      if (left.length !== 1 || right.length !== 1) {
+        continue
+      }
       parts.push({
         kind: 'cell',
         x: (a.at + b.at) / 2,
@@ -220,12 +248,15 @@ function findSymbols(m: Mask, lamps: Lamp[], lines: Line[], r: number): Symbol[]
         bounds: [a.at, Math.min(a.lo, b.lo), b.at, Math.max(a.hi, b.hi)],
       })
     }
-  for (const left of horizontal)
+  }
+  for (const left of horizontal) {
     for (const right of horizontal) {
       const a = lines[left],
         b = lines[right],
         gap = b.lo - a.hi
-      if (gap < 0.8 * r || gap > 3.6 * r || Math.abs(a.at - b.at) > tolerance) continue
+      if (gap < 0.8 * r || gap > 3.6 * r || Math.abs(a.at - b.at) > tolerance) {
+        continue
+      }
       for (const hingeRight of [false, true]) {
         const direction = hingeRight ? -1 : 1
         const edge = hingeRight ? b.lo : a.hi,
@@ -236,16 +267,22 @@ function findSymbols(m: Mask, lamps: Lamp[], lines: Line[], r: number): Symbol[]
           for (let offset = -2; offset <= 2 && !found; offset++) {
             const cx = edge + direction * rad,
               cy = leadY + offset
-            if (inkAt(m, cx, cy) || ring(m, cx, cy, rad) < 0.9) continue
+            if (inkAt(m, cx, cy) || ring(m, cx, cy, rad) < 0.9) {
+              continue
+            }
             for (let rise = 0.38 * r; rise <= 1.55 * r; rise++) {
               let matches = 0
               for (let i = 0; i < 18; i++) {
                 const t = 0.34 + i * 0.036
                 const x = cx + (opposite - cx) * t,
                   y = cy - rise * t
-                if (inkAt(m, x, y) || inkAt(m, x, y - 1) || inkAt(m, x, y + 1)) matches++
+                if (inkAt(m, x, y) || inkAt(m, x, y - 1) || inkAt(m, x, y + 1)) {
+                  matches++
+                }
               }
-              if (matches < 17) continue
+              if (matches < 17) {
+                continue
+              }
               parts.push({
                 kind: 'switch',
                 x: (opposite + cx) / 2,
@@ -262,6 +299,7 @@ function findSymbols(m: Mask, lamps: Lamp[], lines: Line[], r: number): Symbol[]
         }
       }
     }
+  }
   return parts
 }
 
@@ -301,7 +339,7 @@ export type PhotoDrawingCheck = {
 
 function traceDiagram(
   m: Mask,
-  parts: Symbol[],
+  parts: PrintedSymbol[],
   allLines: Line[],
   r: number,
   stack: Int32Array
@@ -311,7 +349,9 @@ function traceDiagram(
   for (const p of parts) {
     const [x, y, u, v] = p.bounds
     allLines.forEach((s, i) => {
-      if (i === p.left || i === p.right) return
+      if (i === p.left || i === p.right) {
+        return
+      }
       const inside = s.h
         ? s.at >= y - tolerance &&
           s.at <= v + tolerance &&
@@ -321,7 +361,9 @@ function traceDiagram(
           s.at <= u + tolerance &&
           s.lo >= y - tolerance &&
           s.hi <= v + tolerance
-      if (inside) insideSymbols.add(i)
+      if (inside) {
+        insideSymbols.add(i)
+      }
     })
   }
   const conductors = allLines.flatMap((_, i) => (insideSymbols.has(i) ? [] : [i]))
@@ -330,7 +372,7 @@ function traceDiagram(
   const nets = unions(allLines.length),
     circuit = unions(allLines.length)
   const contacts: Contact[] = []
-  for (const h of horizontal)
+  for (const h of horizontal) {
     for (const v of vertical) {
       const a = allLines[h],
         b = allLines[v],
@@ -341,8 +383,9 @@ function traceDiagram(
         x > a.hi + tolerance ||
         y < b.lo - tolerance ||
         y > b.hi + tolerance
-      )
+      ) {
         continue
+      }
       // A rectangular resistor outline can look like a closed loop of bare wires.
       // A wire-only cycle or a four-way crossing requires an independent reading.
       const ambiguous =
@@ -355,7 +398,10 @@ function traceDiagram(
       nets.join(h, v)
       circuit.join(h, v)
     }
-  for (const p of parts) circuit.join(p.left, p.right)
+  }
+  for (const p of parts) {
+    circuit.join(p.left, p.right)
+  }
   const root = circuit.root(parts[0].left)
   const members = parts.filter((p) => circuit.root(p.left) === root)
   if (
@@ -363,39 +409,52 @@ function traceDiagram(
     members.filter((p) => p.kind === 'cell').length !== 1 ||
     !members.some((p) => p.kind === 'switch') ||
     members.length > 24
-  )
+  ) {
     return
+  }
   const lines = conductors.filter((i) => circuit.root(i) === root)
   const linked = contacts.filter((c) => circuit.root(c.h) === root)
-  if (linked.some((c) => c.ambiguous) || members.length + linked.length > 80) return
+  if (linked.some((c) => c.ambiguous) || members.length + linked.length > 80) {
+    return
+  }
 
   // A second network with long horizontal and vertical strokes could be another diagram.
   const other = new Map<number, { h: number; v: number; contacts: number }>()
   for (const i of conductors) {
     const owner = circuit.root(i),
       line = allLines[i]
-    if (owner === root || line.hi - line.lo < 2 * r) continue
+    if (owner === root || line.hi - line.lo < 2 * r) {
+      continue
+    }
     const count = other.get(owner) ?? { h: 0, v: 0, contacts: 0 }
-    if (line.h) count.h++
-    else count.v++
+    if (line.h) {
+      count.h++
+    } else {
+      count.v++
+    }
     other.set(owner, count)
   }
   for (const c of contacts) {
     const count = other.get(circuit.root(c.h))
-    if (count) count.contacts++
+    if (count) {
+      count.contacts++
+    }
   }
-  if ([...other.values()].some((count) => count.h && count.v && count.contacts >= 2)) return
+  if ([...other.values()].some((count) => count.h && count.v && count.contacts >= 2)) {
+    return
+  }
 
-  const anchors = new Map(lines.map((i) => [i, [] as number[]]))
+  const anchors = allLines.map((): number[] => [])
   for (const part of members) {
-    anchors.get(part.left)!.push(allLines[part.left].hi)
-    anchors.get(part.right)!.push(allLines[part.right].lo)
+    anchors[part.left].push(allLines[part.left].hi)
+    anchors[part.right].push(allLines[part.right].lo)
   }
   for (const c of linked) {
-    anchors.get(c.h)!.push(c.x)
-    anchors.get(c.v)!.push(c.y)
+    anchors[c.h].push(c.x)
+    anchors[c.v].push(c.y)
   }
-  for (const [i, points] of anchors) {
+  for (const i of lines) {
+    const points = anchors[i]
     points.sort((a, b) => a - b)
     const wire = allLines[i]
     const cap = tolerance + wire.thickness / 2
@@ -404,8 +463,9 @@ function traceDiagram(
       Math.abs(points[0] - wire.lo) > cap ||
       Math.abs(points[points.length - 1] - wire.hi) > cap ||
       points.some((p, j) => j > 0 && p - points[j - 1] <= tolerance)
-    )
+    ) {
       return
+    }
   }
 
   // Every ink stroke adjoining a traced lead must belong to a known symbol or wire.
@@ -423,33 +483,46 @@ function traceDiagram(
       drawn.fill(1, row * m.w + lo, row * m.w + hi)
     }
   }
-  for (const p of members) mark(...p.bounds)
+  for (const p of members) {
+    mark(...p.bounds)
+  }
   for (const i of lines) {
     const s = allLines[i],
       half = s.thickness / 2
-    if (s.h) mark(s.lo, s.at - half, s.hi, s.at + half)
-    else mark(s.at - half, s.lo, s.at + half, s.hi)
+    if (s.h) {
+      mark(s.lo, s.at - half, s.hi, s.at + half)
+    } else {
+      mark(s.at - half, s.lo, s.at + half, s.hi)
+    }
   }
   const leftover = m.ink.slice()
   for (let i = 0; i < leftover.length; i++) {
-    if (!drawn[i]) continue
+    if (!drawn[i]) {
+      continue
+    }
     const p = i * 4,
       red = m.rgba[p],
       green = m.rgba[p + 1],
       blue = m.rgba[p + 2]
     // A colored wire or annotation over a black circuit is outside the monochrome model.
-    if (m.rgba[p + 3] > 180 && Math.max(red, green, blue) - Math.min(red, green, blue) > 55) return
+    if (m.rgba[p + 3] > 180 && Math.max(red, green, blue) - Math.min(red, green, blue) > 55) {
+      return
+    }
     leftover[i] = 0
   }
   let stray = false
   islands(leftover, m.w, stack, (b) => {
-    if (stray || b.area < Math.max(8, 0.6 * r)) return
+    if (stray || b.area < Math.max(8, 0.6 * r)) {
+      return
+    }
     // A box may contain diagonal text near the diagram. Only pixels adjacent to both
     // the traced area and the remaining stroke are evidence that it touches the lead.
-    for (let y = b.y; y < b.y + b.h; y++)
+    for (let y = b.y; y < b.y + b.h; y++) {
       for (let x = b.x; x < b.x + b.w; x++) {
         const i = y * m.w + x
-        if (!m.ink[i] || drawn[i]) continue
+        if (!m.ink[i] || drawn[i]) {
+          continue
+        }
         if (
           (x > 0 && drawn[i - 1]) ||
           (x + 1 < m.w && drawn[i + 1]) ||
@@ -460,17 +533,23 @@ function traceDiagram(
           return
         }
       }
+    }
   })
-  if (stray) return
-  const rows: Symbol[][] = []
+  if (stray) {
+    return
+  }
+  const rows: PrintedSymbol[][] = []
   for (const part of [...members].sort((a, b) => a.y - b.y)) {
     const row = rows.at(-1)
-    if (row && part.y - row[0].y < 0.45 * r) row.push(part)
-    else rows.push([part])
+    if (row && part.y - row[0].y < 0.45 * r) {
+      row.push(part)
+    } else {
+      rows.push([part])
+    }
   }
   rows.forEach((row) => row.sort((a, b) => a.x - b.x))
 
-  function findings(aiRows: ReadPart[][], groups: Map<string, string>, graph?: CircuitGraph) {
+  function findings(aiRows: (ReadPart | undefined)[][], groups: Map<string, string>, graph?: CircuitGraph) {
     if (aiRows.length !== rows.length || rows.some((row, i) => row.length !== aiRows[i].length)) {
       return ['元件行列与纸面不符。请按原图从上到下、从左到右核对每行元件']
     }
@@ -479,7 +558,7 @@ function traceDiagram(
     for (const [i, row] of rows.entries()) {
       for (const [j, symbol] of row.entries()) {
         const ai = aiRows[i][j]
-        if (ai.kind !== symbol.kind || (ai.rotation ?? 0) !== 0) {
+        if (ai?.kind !== symbol.kind || (ai.rotation ?? 0) !== 0) {
           issues.push(`请重看第 ${i + 1} 排第 ${j + 1} 个元件的类型和放置方向`)
           continue
         }
@@ -491,8 +570,9 @@ function traceDiagram(
               (symbol.flipped ? '右侧' : '左侧')
           )
         }
-        if (symbol.kind === 'switch' && ai.closed)
+        if (symbol.kind === 'switch' && ai.closed) {
           issues.push(ai.id + ' 的刀片有可见间隙，应保留断开初态')
+        }
         for (const [k, line] of [symbol.left, symbol.right].entries()) {
           const left = k === 0
           const pin = ai.id + (left !== Boolean(ai.flipped) ? '.a' : '.b')
@@ -507,13 +587,17 @@ function traceDiagram(
       for (const b of terminals.slice(i + 1)) {
         const paper = a.source === b.source
         const connected = a.candidate !== undefined && a.candidate === b.candidate
-        if (paper === connected) continue
+        if (paper === connected) {
+          continue
+        }
         affected.add(a.source)
         affected.add(b.source)
-        if (paper && !split.has(a.source))
+        if (paper && !split.has(a.source)) {
           split.set(a.source, a.label + ' 与 ' + b.label + ' 的连续导线漏录')
-        if (a.candidate !== undefined && connected && !merged.has(a.candidate))
+        }
+        if (a.candidate !== undefined && connected && !merged.has(a.candidate)) {
           merged.set(a.candidate, a.label + ' 与 ' + b.label + ' 之间多录了直连')
+        }
       }
     })
     const feedback = [...issues.slice(0, 4), ...[...split.values()].slice(0, 3), ...[...merged.values()].slice(0, 2)]
@@ -531,25 +615,35 @@ function traceDiagram(
       const bridgeIssues = new Map<string, string>()
       for (const line of lines) {
         const stroke = allLines[line]
-        if (!stroke.h || rows.some((parts) => Math.abs(stroke.at - parts[0].y) <= r)) continue
+        if (!stroke.h || rows.some((parts) => Math.abs(stroke.at - parts[0].y) <= r)) {
+          continue
+        }
         const source = nets.root(line)
         const onNet = terminals.find((pin) => pin.source === source)
-        if (!onNet) continue
+        if (!onNet) {
+          continue
+        }
         for (const [j, lamp] of row.entries()) {
-          if (lamp.kind !== 'lamp' || lamp.x - r < stroke.lo || lamp.x + r > stroke.hi) continue
+          if (lamp.kind !== 'lamp' || lamp.x - r < stroke.lo || lamp.x + r > stroke.hi) {
+            continue
+          }
           const ai = aiRows[rowIndex][j]
-          if (ai.kind !== 'lamp' || (ai.rotation ?? 0) !== 0) continue
+          if (ai?.kind !== 'lamp' || (ai.rotation ?? 0) !== 0) {
+            continue
+          }
           const above = stroke.at < lamp.y
           const key = source + '/' + above
-          if (bridgeIssues.has(key)) continue
+          if (bridgeIssues.has(key)) {
+            continue
+          }
           const where = `经过 ${ai.id} ${above ? '上方' : '下方'}的跨线`
           // A split or merged node has no single matching route yet. Point out its visible stroke
           // without attributing a rendered wire to the wrong net.
-          if (!graph || !routes || affected.has(source)) {
+          const part = graph?.parts.find((p) => p.id === ai.id)
+          if (!graph || !routes || !part || affected.has(source)) {
             bridgeIssues.set(key, `沿${where}核对两端转角及接入点`)
             continue
           }
-          const part = graph.parts.find((p) => p.id === ai.id)!
           const matched = routes.some(
             (path, i) =>
               groups.get(graph.wires[i][0]) === onNet.candidate &&
@@ -564,8 +658,9 @@ function traceDiagram(
                 )
               })
           )
-          if (!matched)
+          if (!matched) {
             bridgeIssues.set(key, `核对${where}，检查它实际接入的节点与 bridges.side`)
+          }
         }
       }
       feedback.push(...[...bridgeIssues.values()].slice(0, 3))
@@ -573,20 +668,21 @@ function traceDiagram(
     return feedback
   }
   function verify(graph: CircuitGraph) {
-    const parts = new Map(graph.parts.map(p => [p.id, p]))
-    const modelRows = visualRows(graph).map(ids => ids.map(id => parts.get(id)!))
-    const issues = findings(modelRows, wireNodeGroups(graph), graph)
-    if (issues.length)
+    const issues = findings(visualPartRows(graph), wireNodeGroups(graph), graph)
+    if (issues.length) {
       throw new Error(
         '请对照原照片重读，不要套用等效图：' +
           issues.join('；') +
           '。沿各跨线核定两端，用实际行序、nets、openSwitches 与 bridges 重新提交。'
       )
+    }
   }
   function reviewRejectedReading(reading: Reading) {
-    if (!reading.components) return []
+    if (!reading.components) {
+      return []
+    }
     const parts = new Map(reading.components.map(p => [p.id, { ...p, closed: !reading.openSwitches.includes(p.id) }]))
-    const modelRows = reading.rows.map(ids => ids.map(id => parts.get(id)!))
+    const modelRows = reading.rows.map(ids => ids.map(id => parts.get(id)))
     const groups = new Map(reading.nets.flatMap(net => net.map(pin => [pin, net[0]] as const)))
     return findings(modelRows, groups)
   }
@@ -762,8 +858,9 @@ export function checkPrintedWiring({
     h < 64 ||
     w * h > 3_300_000 ||
     data.length !== 4 * w * h
-  )
+  ) {
     return
+  }
   const ink = new Uint8Array(w * h)
   for (let i = 0; i < ink.length; i++) {
     const p = i * 4,
@@ -779,12 +876,18 @@ export function checkPrintedWiring({
   const m = { ink, rgba: data, w, h },
     stack = new Int32Array(ink.length)
   const lamps = findLamps(m, stack)
-  if (!lamps.length || lamps.length > 20) return
+  if (!lamps.length || lamps.length > 20) {
+    return
+  }
   const radii = lamps.map((p) => p.r).sort((a, b) => a - b),
     r = radii[Math.floor(radii.length / 2)]
-  if (radii[0] < 0.78 * r || radii.at(-1)! > 1.25 * r) return
+  if (radii[0] < 0.78 * r || radii[radii.length - 1] > 1.25 * r) {
+    return
+  }
   const lines = findLines(m, r, stack)
-  if (lines.length > 700) return
+  if (lines.length > 700) {
+    return
+  }
   const parts = findSymbols(m, lamps, lines, r)
   return parts && traceDiagram(m, parts, lines, r, stack)
 }

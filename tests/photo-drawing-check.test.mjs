@@ -9,11 +9,136 @@ const resolver = registerHooks({
   },
 })
 const { checkPrintedWiring } = await import('../src/features/experiment/checkPrintedWiring.ts')
+const { diagramRegions } = await import('../src/features/experiment/diagramRegions.ts')
+const { printedCells } = await import('../src/features/experiment/printedCells.ts')
+const { printedResistors } = await import('../src/features/experiment/printedRheostats.ts')
 const { UploadedCircuits } = await import('../src/features/experiment/uploadedCircuits.ts')
 const { executeCircuitTool } = await import('../src/features/experiment/circuitTools.ts')
 const { emptyWorkspace } = await import('../src/features/experiment/editorGraph.ts')
 const { photoReadingStream, PhotoReadingFormatError } = await import('../src/services/api/photoReadingStream.ts')
 resolver.deregister()
+
+test('a battery with a printed label near one plate still connects its short side to the resistor lead', () => {
+  const page = paper(195, 140)
+  for (const [x, y, u, v] of [[25, 45, 65, 45], [65, 38, 100, 38], [100, 38, 100, 52], [100, 52, 65, 52],
+    [65, 52, 65, 38], [100, 45, 145, 45], [25, 45, 25, 100], [25, 100, 78, 100],
+    [78, 90, 78, 110], [90, 84, 90, 116], [90, 100, 145, 100], [96, 102, 96, 110]]) page.stroke(x, y, u, v, 2)
+  const cells = printedCells(page)
+  assert.equal(cells[0].positive, 'right')
+  const upload = new UploadedCircuits(false)
+  upload.printedCells = [...cells, { x: 800, y: 500, positive: 'bottom' }]
+  upload.plainResistors = printedResistors(page, [{x: 0, y: 0, width: page.width, height: page.height}], cells).fixed
+  assert.deepEqual(upload.plainResistors[0].battery.map(b => [b.pin, b.pole]), [['left', '−']])
+  const read = negative => upload.read({ choice: false, diagrams: [{ label: '原图', region: [0, 0, 1000, 1000],
+    rows: [[{ id: 'R', kind: 'resistor' }], [{ id: 'E', kind: 'cell', aSide: 'right' }]],
+    nets: [['R.a', negative ? 'E.b' : 'E.a']], bridges: [], openSwitches: [] }] })
+  assert.throws(() => read(false), /与电源−极共点/)
+  assert.doesNotThrow(() => read(true))
+})
+
+test('three plain bridge arms keep their fixed-resistor kind when the fourth is a resistance box', () => {
+  const page = paper(280, 160)
+  for (const [x, y, adjustable] of [[44, 32, false], [160, 32, false], [44, 96, false], [160, 96, true]]) {
+    for (const [a, b, c, d] of [[-20, 7, 0, 7], [0, 0, 36, 0], [36, 0, 36, 14],
+      [36, 14, 0, 14], [0, 14, 0, 0], [36, 7, 56, 7]]) page.stroke(x + a, y + b, x + c, y + d, 2)
+    if (adjustable) page.stroke(x + 6, y + 20, x + 30, y - 7, 2)
+  }
+  const marks = printedResistors(page, [{ x: 0, y: 0, width: page.width, height: page.height }], [])
+  assert.equal(marks.fixed.length, 3)
+  const upload = new UploadedCircuits(false)
+  upload.plainResistors = marks.fixed
+  const parts = ['R1', 'Rx', 'R2', 'R'].map(id => ({ id, kind: 'resistanceBox' }))
+  const read = () => upload.read({ choice: false, diagrams: [{ label: '图丁', region: [0, 0, 1000, 1000],
+    rows: [parts.slice(0, 2), parts.slice(2)], nets: [['R1.a', 'R2.a'], ['R1.b', 'Rx.a'], ['R2.b', 'R.a'], ['Rx.b', 'R.b']],
+    openSwitches: [], bridges: [] }] })
+  assert.throws(read, /3 个双端普通电阻框/)
+  for (const p of parts.slice(0, 3)) p.kind = 'resistor'
+  assert.doesNotThrow(read)
+})
+
+test('paper traces distinguish a free end beside a passing wiper wire from a real strap to the battery rail', () => {
+  for (const tied of [false, true]) {
+    const page = paper(200, 135)
+    for (const [x, y, u, v] of [[64, 49, 112, 49], [112, 49, 112, 63], [112, 63, 64, 63],
+      [64, 63, 64, 49], [25, 56, 64, 56], [88, 49, 88, 29], [88, 29, 152, 29], [152, 29, 152, 106],
+      [152, 106, 106, 106], [106, 91, 106, 121], [96, 98, 96, 114], [96, 106, 25, 106]]) {
+      page.stroke(x, y, u, v, 2)
+    }
+    if (tied) page.stroke(112, 56, 152, 56, 2)
+    const { rheostats: [evidence] } = printedResistors(page, [{ x: 0, y: 0, width: page.width, height: page.height }], printedCells(page))
+    assert.deepEqual(evidence.ends, { left: 'wired', right: tied ? 'wired' : 'open' })
+    assert.deepEqual(evidence.wiperTies, tied ? ['right'] : [])
+    assert.deepEqual(evidence.battery.map(p => [p.pin, p.pole]), tied ? [['wiper', '+'], ['right', '+']] : [['wiper', '+']])
+    const source = (fixedB, net) => {
+      const upload = new UploadedCircuits(false)
+      upload.printedRheostats = [evidence]
+      const rows = [[{ id: 'R', kind: 'rheostat', leads: { fixedA: 'E.b', fixedB, wiper: 'E.a' } }],
+        [{ id: 'E', kind: 'cell', aSide: 'right' }]]
+      return () => upload.read({ choice: false, diagrams: [{ label: '图', region: [0, 0, 1000, 1000],
+        rows, nets: [['R.a', 'E.b'], net], openSwitches: [], bridges: [] }] })
+    }
+    const free = source('open', ['R.c', 'E.a'])
+    const strap = source('E.a', ['R.c', 'R.b', 'E.a'])
+    assert.doesNotThrow(tied ? strap : free)
+    assert.throws(tied ? free : strap, /原图上/)
+  }
+})
+
+test('unequal battery plates identify the long side on either axis, excluding capacitor plates', () => {
+  for (const [vertical, firstLong, expected] of [
+    [false, false, 'right'], [false, true, 'left'], [true, true, 'top'], [true, false, 'bottom'],
+    [false, false, undefined],
+  ]) {
+    const page = paper(150, 150)
+    const line = (x, y, u, v) => vertical ? page.stroke(y, x, v, u, 2) : page.stroke(x, y, u, v, 2)
+    line(30, 70, 65, 70)
+    line(76, 70, 112, 70)
+    const lengths = expected ? (firstLong ? [18, 10] : [10, 18]) : [15, 15]
+    for (const [i, x] of [65, 76].entries()) line(x, 70 - lengths[i], x, 70 + lengths[i])
+    assert.deepEqual(printedCells(page).map(c => c.positive), expected ? [expected] : [])
+  }
+})
+
+test('meter polarity uses a closed-switch copy for unmarked meters and preserves specified reverse connections', () => {
+  const draw = (meterPolarity, positive) => {
+    const upload = new UploadedCircuits(false)
+    upload.checkMeterPolarity = true
+    const rows = [[{ id: 'E', kind: 'cell', aSide: 'left' }, { id: 'S', kind: 'switch', aSide: 'left' }],
+      [{ id: 'A', kind: 'ammeter', aSide: positive ? 'left' : 'right', meterPolarity }, { id: 'L', kind: 'lamp' }],
+      [{ id: 'V', kind: 'voltmeter', aSide: positive ? 'left' : 'right', meterPolarity }]]
+    const a = positive ? '.a' : '.b', b = positive ? '.b' : '.a'
+    const nets = [['E.a', 'A' + a], ['A' + b, 'L.a', 'V' + a], ['L.b', 'V' + b, 'S.b'], ['E.b', 'S.a']]
+    return executeCircuitTool('read_uploaded_circuits', { choice: false,
+      diagrams: [{ label: '原图', rows, nets, openSwitches: ['S'], bridges: [] }] }, emptyWorkspace(), { upload })
+  }
+  assert.match(draw(undefined, false).output, /meterPolarity/)
+  const reversed = draw('unmarked', false)
+  assert.equal(reversed.isError, true)
+  assert.match(reversed.output, /A、V 反向偏转/)
+  for (const correct of [draw('unmarked', true), draw('specified', false)]) {
+    assert.equal(correct.isError, false, correct.output)
+    assert.equal(correct.workspace.graphs[0].parts.find(p => p.id === 'S').closed, false)
+  }
+})
+
+test('worksheet detail includes both sides of a broken loop and keeps the adjacent question separate', () => {
+  const page = paper(900, 1200)
+  for (const y of [180, 710]) {
+    page.stroke(100, y, 190, y)
+    page.stroke(215, y, 340, y)
+    page.stroke(340, y, 340, y + 120)
+    page.stroke(340, y + 120, 215, y + 120)
+    page.stroke(190, y + 120, 100, y + 120)
+    page.stroke(100, y + 120, 100, y)
+  }
+  const regions = diagramRegions(page)
+  assert.equal(regions.length, 2)
+  for (const [i, y] of [180, 710].entries()) {
+    const box = regions[i]
+    assert.ok(box.x < 100 && box.x + box.width > 340 && box.y < y && box.y + box.height > y + 120)
+  }
+  assert.ok(regions[0].y + regions[0].height < regions[1].y)
+})
 
 async function readCandidate(text, stop_reason = 'end_turn', previousDiagram) {
   async function* events() {

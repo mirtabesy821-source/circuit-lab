@@ -4,17 +4,27 @@ import type { PhotoRoundTiming, PhotoTiming } from './types.js'
 function outputKind(event: MessageStreamEvent) {
   if (event.type === 'content_block_start') {
     const block = event.content_block
-    if (block.type === 'thinking') return block.thinking.trim() && 'thinking'
-    if (block.type === 'text') return block.text.trim() && 'content'
+    if (block.type === 'thinking') {
+      return block.thinking.trim() && 'thinking'
+    }
+    if (block.type === 'text') {
+      return block.text.trim() && 'content'
+    }
     if (block.type === 'tool_use' || block.type === 'server_tool_use') {
       return block.input && Object.keys(block.input).length ? 'content' : 'tool'
     }
   }
   if (event.type === 'content_block_delta') {
     const d = event.delta
-    if (d.type === 'thinking_delta') return d.thinking.trim() && 'thinking'
-    if (d.type === 'text_delta') return d.text.trim() && 'content'
-    if (d.type === 'input_json_delta') return d.partial_json.trim() && 'content'
+    if (d.type === 'thinking_delta') {
+      return d.thinking.trim() && 'thinking'
+    }
+    if (d.type === 'text_delta') {
+      return d.text.trim() && 'content'
+    }
+    if (d.type === 'input_json_delta') {
+      return d.partial_json.trim() && 'content'
+    }
   }
   return undefined
 }

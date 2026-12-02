@@ -173,7 +173,9 @@ export function partDisplayAliases(parts: Piece[]): Map<string, string> {
   for (const { id, kind } of candidates) {
     const suffix = id.slice(kind.length)
     const prefix = partIdPrefixes[kind]
-    if (!prefix || !/^[1-9]\d*$/.test(suffix)) continue
+    if (!prefix || !/^[1-9]\d*$/.test(suffix)) {
+      continue
+    }
     const symbol = prefix + suffix
     if (used.has(symbol)) {
       conflicts.push({ id, prefix })
@@ -185,7 +187,9 @@ export function partDisplayAliases(parts: Piece[]): Map<string, string> {
   // Reserve every available original number before numbering parts with a conflicting symbol.
   for (const { id, prefix } of conflicts) {
     let i = 1
-    while (used.has(prefix + i)) i++
+    while (used.has(prefix + i)) {
+      i++
+    }
     aliases.set(id, prefix + i)
     used.add(prefix + i)
   }

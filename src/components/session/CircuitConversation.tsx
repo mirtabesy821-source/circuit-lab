@@ -120,8 +120,8 @@ export function CircuitConversation({ session, open }: { session?: Session; open
     if (!open || !viewport || !anchorId || anchorId === positionedId.current) {
       return
     }
-    if (replyId) {
-      const reply = viewport.lastElementChild!
+    const reply = replyId && viewport.lastElementChild
+    if (reply) {
       viewport.scrollTop +=
         reply.getBoundingClientRect().top - viewport.getBoundingClientRect().top - viewport.clientTop
     } else {

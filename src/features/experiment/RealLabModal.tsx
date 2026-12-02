@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type DragEvent } from 'react'
 import { showToast } from '../../components/base/toastState.js'
 import { ensureApiKey } from '../../components/settings/settingsDialogState.js'
 import { useTranslate } from '../../i18n/index.js'
@@ -9,6 +9,13 @@ import { SYMPTOM_OPTIONS } from './realLab.js'
 import ui from './TeachingPanels.module.css'
 
 type StarterKind = 'blank' | 'series' | 'parallel' | 'volt_ampere'
+
+function keepPhotoDropInDialog(event: DragEvent<HTMLDialogElement>) {
+  if (event.dataTransfer.types.includes('Files')) {
+    event.preventDefault()
+    event.stopPropagation()
+  }
+}
 
 export function RealLabModal({
   open,
@@ -79,6 +86,7 @@ export function RealLabModal({
       return
     }
     if (!ensureApiKey()) {
+      onClose()
       return
     }
     const started = sendRealLabPhoto(sessionId, file, symptom, note)
@@ -116,6 +124,10 @@ export function RealLabModal({
       className={ui.modal}
       aria-labelledby={headingId}
       onClose={onClose}
+      onDragEnter={keepPhotoDropInDialog}
+      onDragLeave={keepPhotoDropInDialog}
+      onDragOver={keepPhotoDropInDialog}
+      onDrop={keepPhotoDropInDialog}
       onClick={(e) => {
         if (e.target === dialogRef.current) {
           onClose()

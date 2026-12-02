@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import { toSessionSummary, type Session, type SessionSummary } from './types.js'
+import { sessionFiles } from './sessionFiles.js'
 
 /** IndexedDB 存储结构版本；新增或调整存储、索引时递增。 */
 const DB_VERSION = 11
@@ -35,26 +36,8 @@ let dbPromise: Promise<IDBPDatabase<ChatDB>> | null = null
 
 const storedSummary = (session: Session): StoredSessionSummary => {
   const ids = new Set<string>()
-  for (const message of session.messages) {
-    if (message.role === 'user') {
-      for (const file of message.files) {
-        ids.add(file.id)
-      }
-      if (message.realLab?.photoFileId) {
-        ids.add(message.realLab.photoFileId)
-      }
-    } else if (message.workspace) {
-      for (const graph of message.workspace.graphs) {
-        if (graph.realLab?.photoFileId) {
-          ids.add(graph.realLab.photoFileId)
-        }
-      }
-    }
-  }
-  for (const graph of session.manualWorkspace?.graphs ?? []) {
-    if (graph.realLab?.photoFileId) {
-      ids.add(graph.realLab.photoFileId)
-    }
+  for (const file of sessionFiles(session)) {
+    ids.add(file.id)
   }
   return {
     ...toSessionSummary(session),

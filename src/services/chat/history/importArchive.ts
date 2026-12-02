@@ -1,10 +1,11 @@
 import * as db from '../db.js'
 import type { Session } from '../types.js'
 import { BackupError, fail } from './errors.js'
-import type { SessionIndexEntry } from './format.js'
+import { MAX_JSON_ENTRY_BYTES, type SessionIndexEntry } from './format.js'
 import { INDEX_PATH, MANIFEST_PATH, USER_PATH, parseSessionPath, sessionFilesDir } from './paths.js'
 import { checkManifest, readSessionFile, readSessionIndex } from './schema.js'
 import { toLocalSession } from './toLocal.js'
+import { sessionFiles } from '../sessionFiles.js'
 import {
   ArchiveError,
   isZipFile,
@@ -45,8 +46,6 @@ const imageType = (bytes: Uint8Array): string => {
   }
   return ''
 }
-
-const MAX_JSON_ENTRY_BYTES = 16 * 1024 * 1024
 
 const readJson = async (entry: ArchiveEntry): Promise<unknown> => {
   if (entry.size > MAX_JSON_ENTRY_BYTES) {
@@ -109,6 +108,7 @@ export const importArchive = async (
   const fileSessions = new Map<string, Set<string>>()
   // 同一图片可能出现在多个会话目录，待写入的原件也参与去重。
   const stored = new Map<string, string>()
+  const requiredPhotos = new Set<string>()
   let manifest = false
   let index: SessionIndexEntry[] | undefined
   let currentSessionId: string | undefined
@@ -201,18 +201,17 @@ export const importArchive = async (
           const id = local.images.get(fileEntry.path)
           await (id === undefined ? skipEntry(fileEntry) : saveImage(fileEntry, id))
         }
-        for (const message of local.session.messages) {
-          if (message.role !== 'user') {
+        for (const file of sessionFiles(local.session)) {
+          if (file.experimentPhoto) {
+            requiredPhotos.add(file.id)
             continue
           }
-          for (const attachment of message.files) {
-            let sessions = fileSessions.get(attachment.id)
-            if (!sessions) {
-              sessions = new Set()
-              fileSessions.set(attachment.id, sessions)
-            }
-            sessions.add(sessionId)
+          let sessions = fileSessions.get(file.id)
+          if (!sessions) {
+            sessions = new Set()
+            fileSessions.set(file.id, sessions)
           }
+          sessions.add(sessionId)
         }
         sessionBatch.push(local.session)
         sessionBatchBytes += entry.size
@@ -239,6 +238,11 @@ export const importArchive = async (
   }
   if (!manifest) {
     fail('backupUnrecognized')
+  }
+  for (const id of requiredPhotos) {
+    if (!stored.has(id)) {
+      fail('backupInvalidFiles')
+    }
   }
   // index 只列出成功写出的会话，与会话文件一一对应。
   const listed = new Set(index?.map((entry) => entry.id))

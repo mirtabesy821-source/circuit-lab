@@ -9,6 +9,7 @@ import {
   validateFiles,
   type UploadTask,
 } from '../attachments.js'
+import { useSettings, type Provider } from '../settings.js'
 import type { FileAttachment } from './types.js'
 
 export type DraftAttachment = {
@@ -16,6 +17,8 @@ export type DraftAttachment = {
   id: string
   file: File
   isImage: boolean
+  /** 自定义通道选取的原件若改用 DeepSeek，在提交时补传。 */
+  localOnly: boolean
 }
 
 type Draft = { text: string; attachments: DraftAttachment[] }
@@ -56,11 +59,10 @@ const upload = (attachment: DraftAttachment, apiKey: string) => {
   ).catch(() => {})
 }
 
-/** 整批校验通过后才加入草稿并开始上传。 */
+/** 整批校验通过才加入草稿；DeepSeek 提前上传，自定义通道在发送时读取原件。 */
 export const addDraftFiles = (
   sessionId: string | null,
-  files: File[],
-  apiKey: string
+  files: File[]
 ): TranslationMessage | null => {
   if (files.length === 0) {
     return null
@@ -69,44 +71,57 @@ export const addDraftFiles = (
   if (error) {
     return error
   }
+  const { provider, apiKey } = useSettings.getState()
   const added = files.map(
     (file): DraftAttachment => ({
       id: createId(),
       file,
       isImage: isImage(resolveMimeType(file)),
+      localOnly: provider === 'custom',
     })
   )
   updateDraft(sessionId, (draft) => ({ ...draft, attachments: [...draft.attachments, ...added] }))
-  added.forEach((attachment) => upload(attachment, apiKey))
+  if (provider === 'deepseek') {
+    added.forEach((attachment) => upload(attachment, apiKey ?? ''))
+  }
   return null
 }
 
 export const retryDraftAttachment = (
   sessionId: string | null,
-  attachmentId: string,
-  apiKey: string
+  attachmentId: string
 ) => {
+  const { provider, apiKey } = useSettings.getState()
   const attachment = getDraft(sessionId).attachments.find((item) => item.id === attachmentId)
-  if (attachment) {
-    upload(attachment, apiKey)
+  if (provider === 'deepseek' && attachment) {
+    upload(attachment, apiKey ?? '')
   }
 }
 
-/** 发送按钮和实际提交共用规则：有内容，且全部附件已上传成功。 */
-export const prepareDraftMessage = (draft: Draft, tasks: Record<string, UploadTask>) => {
+const LOCAL = { status: 'local' } as const
+const UPLOADING = { status: 'uploading' } as const
+
+export const getDraftAttachmentState = (
+  attachment: DraftAttachment,
+  task: UploadTask | undefined,
+  provider: Provider
+) => provider === 'custom' ? LOCAL : task ?? (attachment.localOnly ? LOCAL : UPLOADING)
+
+/** 发送按钮、文件卡和实际提交使用同一通道的就绪条件。 */
+export const prepareDraftMessage = (draft: Draft, tasks: Record<string, UploadTask>, provider: Provider) => {
   const text = draft.text.trim()
   if (!text && draft.attachments.length === 0) {
     return null
   }
-  const files: (FileAttachment & { serverId: string; blob: Blob })[] = []
+  const files: (FileAttachment & { blob: File })[] = []
   for (const attachment of draft.attachments) {
-    const task = tasks[attachment.id]
-    if (task?.status !== 'done' || !task.serverId) {
+    const task = getDraftAttachmentState(attachment, tasks[attachment.id], provider)
+    if (task.status !== 'local' && (task.status !== 'done' || !task.serverId)) {
       return null
     }
     files.push({
       id: attachment.id,
-      serverId: task.serverId,
+      serverId: task.status === 'done' ? task.serverId : null,
       name: attachment.file.name,
       size: attachment.file.size,
       isImage: attachment.isImage,

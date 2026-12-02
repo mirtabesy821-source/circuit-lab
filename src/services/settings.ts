@@ -1,14 +1,19 @@
 import { create } from 'zustand'
 import type { ChatModel } from './api/types.js'
+import { customChatUrl } from './api/customEndpoint.js'
 
 export type SchoolStage = 'primary' | 'middle' | 'high'
 export type Locale = 'zh-CN' | 'en-US'
+export type Provider = 'deepseek' | 'custom'
+export type CustomProvider = { baseUrl: string; model: string; apiKey: string }
 
 /** 主题偏好；默认跟随系统 */
 export type ThemePreference = 'light' | 'dark' | 'system'
 
 /** 本机设置，存 localStorage：API Key、语言、主题、学段、深度思考与智能搜索开关、侧边栏收起状态 */
 type Settings = {
+  provider: Provider
+  customProvider: CustomProvider | null
   model: ChatModel
   apiKey: string | null
   locale: Locale
@@ -22,6 +27,8 @@ type Settings = {
 }
 
 const KEYS = {
+  provider: 'chat-demo:provider',
+  customProvider: 'chat-demo:custom-provider',
   model: 'chat-demo:model',
   apiKey: 'chat-demo:api-key',
   locale: 'chat-demo:locale',
@@ -75,7 +82,33 @@ const initialThemePreference = (): ThemePreference => {
   return saved === 'light' || saved === 'dark' ? saved : 'system'
 }
 
+function normalizeCustomProvider(profile: CustomProvider): CustomProvider {
+  const baseUrl = profile.baseUrl.trim(), model = profile.model.trim()
+  customChatUrl(baseUrl)
+  if (!model) {
+    throw new TypeError('Missing model name')
+  }
+  return { baseUrl, model, apiKey: profile.apiKey.trim() }
+}
+
+function readCustomProvider(): CustomProvider | null {
+  const raw = read(KEYS.customProvider)
+  if (raw === null) {
+    return null
+  }
+  try {
+    return normalizeCustomProvider(JSON.parse(raw))
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof TypeError) {
+      return null
+    }
+    throw error
+  }
+}
+
 export const useSettings = create<Settings>(() => ({
+  provider: read(KEYS.provider) === 'custom' ? 'custom' : 'deepseek',
+  customProvider: readCustomProvider(),
   model: read(KEYS.model) === 'deepseek-v4-pro' ? 'deepseek-v4-pro' : 'deepseek-flash',
   apiKey: read(KEYS.apiKey),
   locale: initialLocale(),
@@ -87,6 +120,21 @@ export const useSettings = create<Settings>(() => ({
   inquiryMode: read(KEYS.inquiryMode) === 'true',
   inquiryEpoch: 0,
 }))
+
+export const isProviderReady = (settings = useSettings.getState()) =>
+  settings.provider === 'custom' ? Boolean(settings.customProvider) : Boolean(settings.apiKey)
+
+export const setProvider = (provider: Provider) => {
+  write(KEYS.provider, provider)
+  useSettings.setState({ provider })
+}
+
+export const setCustomProvider = (profile: CustomProvider) => {
+  const customProvider = normalizeCustomProvider(profile)
+  write(KEYS.customProvider, JSON.stringify(customProvider))
+  write(KEYS.provider, 'custom')
+  useSettings.setState({ provider: 'custom', customProvider })
+}
 
 export const setLocale = (locale: Locale) => {
   write(KEYS.locale, locale)

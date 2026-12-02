@@ -1,13 +1,17 @@
 import type { ClientToolDefinition } from '../../services/api/types.js'
 import { isAuxiliaryWire, terminals, type CircuitGraph } from './editorGraph.js'
-import { wireNodeGroups } from './inspectCircuit.js'
+import { inspectCircuit, wireNodeGroups } from './inspectCircuit.js'
+import { resolvedParams } from './partParams.js'
 import { terminalFields } from './terminalCircuit.js'
 import type { PhotoDrawingCheck } from './checkPrintedWiring.js'
 import type { PhotoRegion, printedParallelMeter } from './printedParallelMeter.js'
+import type { PrintedCell } from './printedCells.js'
+import type { PrintedFixed, PrintedRheostat } from './printedRheostats.js'
 
 const componentFields = terminalFields.components.items.properties
 const visibleKinds = componentFields.kind.enum.filter(kind => kind !== 'junction')
 const aSides = ['left', 'right', 'top', 'bottom'] as const
+const polarityMeters = new Set(['ammeter', 'voltmeter', 'galvanometer'])
 type ASide = typeof aSides[number]
 
 const readSource: ClientToolDefinition = {
@@ -28,9 +32,22 @@ const readSource: ClientToolDefinition = {
           required: ['label', 'rows', 'nets', 'openSwitches', 'bridges'],
           properties: {
             label: { type: 'string', description: '原题图号，如 A、乙。没有图号时按顺序命名。' },
+            referenceReadings: {
+              type: 'array',
+              description: '逐字查看所问题号的题干。若给出了原图状态下的表读数、并给足参数复现此读数，登记对应表的 ID 和读数（电压单位 V，电流单位 A）。开关合上后、滑片移到另一位置或仅作为选项的读数不录入。没有符合项填 []。',
+              items: { type: 'object', required: ['meter', 'value'], properties: {
+                meter: { type: 'string' }, value: { type: 'number' },
+              } },
+            },
+            resistanceRatios: {
+              type: 'array', description: '逐字查看所问题干中「与…相等」「为…的几倍」等电阻关系。按 R(part) = factor × R(base) 为每一对登记 ID 和倍数。未给出关系填 []，不要采纳选择题选项中的假设。',
+              items: { type: 'object', required: ['part', 'base', 'factor'], properties: {
+                part: { type: 'string' }, base: { type: 'string' }, factor: { type: 'number' },
+              } },
+            },
             region: {
               type: 'array', minItems: 4, maxItems: 4, items: { type: 'number', minimum: 0, maximum: 1000 },
-              description: '多图逐幅框选，仅包含本图完整导线与元件。相对于整张原照以 0–1000 填 [左,上,右,下]，单图可省略。',
+              description: '相对于整张原照以 0–1000 填 [左,上,右,下]，只框本图的完整导线与元件。当提供极板像素记录或有多幅图时必须填写。',
             },
             rows: {
               type: 'array',
@@ -43,10 +60,22 @@ const readSource: ClientToolDefinition = {
                   properties: {
                     id: componentFields.id,
                     kind: { type: 'string', enum: visibleKinds },
+                    boxCaption: { type: 'string', description: '仅在图形无调节箭头、题干却点名该元件为电阻箱时，抄出指明该元件的短句。' },
                     aSide: { type: 'string', enum: [...aSides], description: '物理 a 端在纸面的方位。电池必填长线正极所在侧，普通开关必填刀片固定支点所在侧，竖放元件均应标注 top 或 bottom。' },
+                    meterPolarity: { type: 'string', enum: ['unmarked', 'specified'], description: '电流表、电压表仅印圆圈字母且题意无指定极性时填 unmarked。印有符号、接线柱标记或题面明确提到反接时填 specified。' },
                     col: componentFields.col,
                     name: componentFields.name,
-                    params: { type: 'object', description: '仅填写照片标明的参数，如 voltage、resistance。值缺失或模糊时省略。' },
+                    leads: {
+                      type: 'object', required: ['fixedA', 'fixedB', 'wiper'],
+                      properties: { fixedA: { type: 'string' }, fixedB: { type: 'string' }, wiper: { type: 'string' }, secondWiperLead: { type: 'string' } },
+                      description: '仅滑动变阻器必填。先从电阻丝 a 端、b 端和箭头尾的引线分别沿墨线追到一个同节点端子，填其 ID.端口；未引出填 open。aSide 指定 a 端方位，默认左。电路符号的一根箭头引线选 c 或 d 其一。仅在实物图上两个滑片接线柱都各有外接导线时，分别以 wiper 对应 c、secondWiperLead 对应 d。',
+                    },
+                    params: { type: 'object', properties: {
+                      voltage: { type: 'number', description: '电动势 V。用给出的原图表读数与负载能唯一反推时也须填写。' },
+                      internalResistance: { type: 'number', description: '电源或仪表的内阻 Ω。' },
+                      resistance: { type: 'number', description: '电阻或表头的阻值 Ω。仅给出与表头内阻的比例时，以表头默认 10 Ω 为基准保持各阻值比例。' },
+                      maxResistance: { type: 'number' }, maxCurrent: { type: 'number' }, ratedVoltage: { type: 'number' },
+                    }, description: '按所问题干填写元件参数，单位为 V、Ω，表头满偏电流 maxCurrent 为 mA。' },
                     setting: componentFields.setting,
                   },
                 },
@@ -56,7 +85,7 @@ const readSource: ClientToolDefinition = {
               type: 'array',
               items: { type: 'array', minItems: 2, items: { type: 'string' } },
               description:
-                '从原图沿导线追踪，用 ID.a/b/c/d/e 抄录每组直接共点的物理端子（滑动变阻器 a/b 为电阻丝两端，c/d 接滑片 P，滑片若接上/下母线须与对应端头同组）。开关即使闭合也分别记录两端，悬空端省略；保留短接和反接。',
+                '沿原图连续导线记录每组直接共点的 ID.a/b/c/d/e。变阻器 a/b 为电阻丝两端，c/d 为同一滑片的两个接线柱。只登记有外接线的端子。开关即使闭合也分别记录两端，保留短接和反接。',
             },
             openSwitches: {
               type: 'array',
@@ -104,7 +133,7 @@ const answerOptions: ClientToolDefinition = {
   },
 }
 
-export function visualRows(graph: CircuitGraph): string[][] {
+export function visualPartRows(graph: CircuitGraph) {
   const parts = graph.parts
     .filter((p) => p.kind !== 'junction' && !p.auxiliary)
     .sort((a, b) => a.y - b.y || a.x - b.x || a.id.localeCompare(b.id))
@@ -117,9 +146,11 @@ export function visualRows(graph: CircuitGraph): string[][] {
       rows.push([p])
     }
   }
-  return rows.map((row) =>
-    row.sort((a, b) => a.x - b.x || a.id.localeCompare(b.id)).map((p) => p.id)
-  )
+  return rows.map(row => row.sort((a, b) => a.x - b.x || a.id.localeCompare(b.id)))
+}
+
+export function visualRows(graph: CircuitGraph): string[][] {
+  return visualPartRows(graph).map(row => row.map(p => p.id))
 }
 
 const record = (v: unknown): v is Record<string, unknown> =>
@@ -129,7 +160,15 @@ function observedComponent(raw: unknown) {
   if (!record(raw) || typeof raw.id !== 'string' || typeof raw.kind !== 'string' || !visibleKinds.includes(raw.kind)) {
     throw new Error('rows 中每个元件都需要 ID 和有效的 kind。')
   }
-  const { id, kind, aSide, col, name, params, setting } = raw
+  const { id, kind, aSide, col, name, params, setting, leads, meterPolarity, boxCaption } = raw
+  if (boxCaption !== undefined && (kind !== 'resistanceBox' || typeof boxCaption !== 'string' ||
+      !boxCaption.includes('电阻箱') || boxCaption.length > 100)) {
+    throw new Error('boxCaption 只用于题干点名的电阻箱，请填写指明该元件的题面短句。')
+  }
+  if (meterPolarity !== undefined && (meterPolarity !== 'unmarked' && meterPolarity !== 'specified' ||
+      !polarityMeters.has(kind))) {
+    throw new Error('meterPolarity 适用于电流表、电压表、表头，请填 unmarked 或 specified。')
+  }
   const landmark = kind === 'cell' ? '电池长线正极' : kind === 'switch' ? '开关刀片固定支点' : '物理 a 端'
   if ((aSide !== undefined || kind === 'cell' || kind === 'switch') && !aSides.includes(aSide as ASide)) {
     throw new Error(`${id} 请按原图填写 ${landmark} 的 aSide：left、right、top 或 bottom。无法辨认请向学生追问。`)
@@ -142,10 +181,34 @@ function observedComponent(raw: unknown) {
     throw new Error(`${id} 的 name 需要文字，params 需要参数对象，setting 需要整数。`)
   }
   return {
-    id, kind, aSide: aSide as ASide | undefined, name, params, setting,
+    id, kind, aSide: aSide as ASide | undefined, name, params, setting, leads, meterPolarity, boxCaption,
     ...(col !== undefined ? { col: col as number } : {}),
     ...(aSide === 'right' || aSide === 'top' ? { flipped: true } : {}),
     ...(aSide === 'top' || aSide === 'bottom' ? { rotation: 270 as const } : {}),
+  }
+}
+
+function verifyRheostatLeads(id: string, leads: unknown, nets: string[][], testPoints: unknown) {
+  if (!record(leads)) {
+    throw new Error(`${id} 请分别追踪电阻丝两端和滑片引线，填写 leads.fixedA、fixedB、wiper；悬空填 open。`)
+  }
+  const c = id + '.c', d = id + '.d'
+  const twoLeads = leads.secondWiperLead !== undefined
+  if (!twoLeads && nets.some(net => net.includes(c)) && nets.some(net => net.includes(d))) {
+    throw new Error(`${id} 的滑片只记录了一根引线，同一根箭头用 .c 或 .d 其一。若实物上确实有两根独立导线，请分别追踪并填写 secondWiperLead。`)
+  }
+  const pinsByLead = { fixedA: [id + '.a'], fixedB: [id + '.b'], wiper: twoLeads ? [c] : [c, d],
+    ...(twoLeads && { secondWiperLead: [d] }) }
+  for (const [role, pins] of Object.entries(pinsByLead)) {
+    const target = leads[role]
+    const groups = nets.filter(group => pins.some(pin => group.includes(pin)))
+    const points = Array.isArray(testPoints) ? testPoints.filter(p => record(p) && pins.includes(p.pin as string)) : []
+    const matches = target === 'open' ? !groups.length && !points.length : typeof target === 'string' &&
+      (target.startsWith('@') ? points.some(p => p.label === target.slice(1)) :
+        !pins.includes(target) && groups.some(group => group.includes(target)))
+    if (!matches) {
+      throw new Error(`${id} 的 ${role} 引线记录（${target}）与 nets 不符。请沿该端外侧的原图墨线复查，区分滑片引线、相邻绕线与悬空端。`)
+    }
   }
 }
 
@@ -159,10 +222,45 @@ type Diagram = {
   bridges?: unknown
   testPoints?: unknown
   rowGapRatio?: number
+  referenceReadings?: { meter: string; value: number }[]
+  resistanceRatios?: { part: string; base: string; factor: number }[]
   preciseLayout?: boolean
 }
 
 type MeterEvidence = NonNullable<ReturnType<typeof printedParallelMeter>>
+
+function verifyPrintedRheostat(diagram: Diagram, part: ReturnType<typeof observedComponent>, ink: PrintedRheostat,
+  cells: Diagram['components']) {
+  const opposite = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' } as const
+  const side = part.aSide ?? 'left'
+  const pins = (at: string) => at === 'wiper' ? [part.id + '.c', part.id + '.d'] :
+    [part.id + (at === side ? '.a' : '.b')]
+  const connected = (a: string[], b: string[]) => diagram.nets.some(net => a.some(p => net.includes(p)) && b.some(p => net.includes(p)))
+  const pointPins = Array.isArray(diagram.testPoints) ? diagram.testPoints.filter(record).map(p => p.pin) : []
+  for (const [at, status] of Object.entries(ink.ends)) {
+    if (at !== side && at !== opposite[side]) { throw new Error(part.id + ' 电阻框的长轴方向与 aSide 不符。') }
+    const wired = pins(at).some(p => diagram.nets.some(net => net.includes(p)) || pointPins.includes(p))
+    if (wired !== (status === 'wired')) {
+      throw new Error(part.id + ' 的 ' + at + ' 固定端在原图上' + (status === 'open' ? '悬空' : '有外接线') +
+        '。按电阻框端面纠正 leads 与 nets；若导线只到一支表笔，在 testPoints 填其 label、pin，在 leads 填 @标签。')
+    }
+  }
+  for (const at of ink.wiperTies) {
+    if (!connected(pins(at), pins('wiper'))) {
+      throw new Error(part.id + ' 的滑片引线沿原图导线与 ' + at + ' 固定端相通，应归入同一节点。')
+    }
+  }
+  const region = diagram.region
+  if (cells?.length === 1 && region) {
+    for (const hit of ink.battery) {
+      if (hit.x < region[0] || hit.y < region[1] || hit.x > region[2] || hit.y > region[3]) { continue }
+      const pole = cells[0].id + (hit.pole === '+' ? '.a' : '.b')
+      if (!connected(pins(hit.pin), [pole])) {
+        throw new Error(part.id + ' 的 ' + hit.pin + ' 引线与电源' + hit.pole + '极在原图上直接共点。按长短极板复核 nets 和各元件方向。')
+      }
+    }
+  }
+}
 
 function readRegion(value: unknown, label: string): PhotoRegion {
   if (!Array.isArray(value) || value.length !== 4 ||
@@ -271,6 +369,11 @@ export class UploadedCircuits {
   private readonly inquiry: boolean
   photoCheck?: PhotoDrawingCheck
   regionMeter?: (region: PhotoRegion) => ReturnType<typeof printedParallelMeter>
+  printedCells: PrintedCell[] = []
+  printedRheostats: PrintedRheostat[] = []
+  plainResistors: PrintedFixed[] = []
+  checkMeterPolarity = false
+  checkProblemReadings = false
   private readonly confirmedMeters = new Map<string, { region: PhotoRegion; evidence: MeterEvidence }>()
   constructor(inquiry: boolean) {
     this.inquiry = inquiry
@@ -414,6 +517,31 @@ export class UploadedCircuits {
       const structured = typeof d.rows[0][0] !== 'string'
       const componentRows = structured ? d.rows.map((row: unknown[]) => row.map(observedComponent)) : undefined
       const components = componentRows?.flat()
+      const resistanceRatios = d.resistanceRatios
+      if (resistanceRatios === undefined && this.checkProblemReadings && !choice && diagrams.length === 1 &&
+          components?.some(p => p.kind === 'galvanometer') && components.some(p => p.kind === 'resistor')) {
+        throw new Error('回到该题的题干，抄出电阻与表头内阻的相等、倍数关系到 resistanceRatios；没有关系才填 []。按该比例设置 params.resistance。')
+      }
+      if (resistanceRatios !== undefined && (!Array.isArray(resistanceRatios) || resistanceRatios.length > 80 ||
+          !resistanceRatios.every(r => record(r) && r.part !== r.base && typeof r.factor === 'number' &&
+            Number.isFinite(r.factor) && r.factor > 0 && [r.part, r.base].every(id =>
+              components?.some(p => p.id === id && (p.kind === 'resistor' || p.kind === 'galvanometer')))))) {
+        throw new Error('resistanceRatios 每项须为 {part, base, factor}，前两项为不同的定值电阻或表头 ID，倍数须大于零。')
+      }
+      if (d.referenceReadings === undefined && this.checkProblemReadings && !choice && diagrams.length === 1 &&
+          components?.some(p => p.kind === 'voltmeter' || p.kind === 'ammeter')) {
+        throw new Error('回到所问题号的题干，填写 referenceReadings 表示原图状态的已知表读数，给定元件参数填入各自 params。题干没有给出可复现的初态读数时填 []。')
+      }
+      const referenceReadings = d.referenceReadings
+      if (referenceReadings !== undefined && (!Array.isArray(referenceReadings) || referenceReadings.length > 80 ||
+          !referenceReadings.every(r => record(r) && typeof r.value === 'number' && Number.isFinite(r.value) &&
+            components?.some(p => p.id === r.meter && (p.kind === 'voltmeter' || p.kind === 'ammeter'))))) {
+        throw new Error('referenceReadings 须逐项写成 {meter: 原图电压表或电流表ID, value: 以 V 或 A 为单位的数值}。')
+      }
+      if (this.checkMeterPolarity && !choice && components?.some(part =>
+        polarityMeters.has(part.kind) && !part.meterPolarity)) {
+        throw new Error('请逐表记录 meterPolarity：只印圆圈 A/V、题意也未指定极性填 unmarked；题面标明端子极性或反接填 specified。')
+      }
       const rows: string[][] = componentRows?.map(row => row.map(part => part.id)) ?? d.rows
       const ids = rows.flat()
       if (!ids.every(id => typeof id === 'string' && /^[A-Za-z][\w-]{0,35}$/.test(id))) {
@@ -442,6 +570,11 @@ export class UploadedCircuits {
       if (new Set(pins).size !== pins.length) {
         throw new Error('同一个端子只能出现在一个原图节点中。')
       }
+      for (const part of components ?? []) {
+        if (part.kind === 'rheostat') {
+          verifyRheostatLeads(part.id, part.leads, d.nets, d.testPoints)
+        }
+      }
       const switchIds = components?.filter(p => p.kind === 'switch').map(p => p.id) ?? ids
       const openSwitches = !structured && d.openSwitches === undefined ? [] : d.openSwitches
       if (!Array.isArray(openSwitches) || new Set(openSwitches).size !== openSwitches.length ||
@@ -456,6 +589,8 @@ export class UploadedCircuits {
       }
       return {
         label: d.label.trim(), rows, nets: d.nets, openSwitches,
+        ...(referenceReadings && { referenceReadings }),
+        ...(resistanceRatios && { resistanceRatios }),
         ...(d.region !== undefined ? { region: readRegion(d.region, d.label) } : {}),
         ...(components && { components, bridges: d.bridges, preciseLayout: d.preciseLayout === true }),
         ...(d.testPoints !== undefined && { testPoints: d.testPoints }),
@@ -464,6 +599,51 @@ export class UploadedCircuits {
     })
     if (new Set(observations.map((d) => d.label)).size !== observations.length) {
       throw new Error('原图图号重复。')
+    }
+    for (const diagram of observations) {
+      const cells = diagram.components?.filter(p => p.kind === 'cell')
+      const boxes = diagram.components?.filter(p => p.kind === 'resistanceBox')
+      if (boxes?.length && this.plainResistors.length && diagram.components) {
+        if (!diagram.region) { throw new Error('请填写本图的整页 region，以便核对普通电阻和电阻箱。') }
+        const [l, t, r, b] = diagram.region
+        const plain = this.plainResistors.filter(p => p.x >= l && p.x <= r && p.y >= t && p.y <= b)
+        const other = diagram.components.filter(p => ['resistor', 'rheostat', 'thermistor', 'photoresistor'].includes(p.kind))
+        if (plain.length > other.length + boxes.filter(p => p.boxCaption).length && plain.length <= other.length + boxes.length) {
+          throw new Error('原图检测到 ' + plain.length + ' 个双端普通电阻框。请核对各自的调节箭头：普通或待测定值电阻填 resistor，只有电阻箱才填 resistanceBox。若题干明确把无箭头符号指定为电阻箱，在对应元件的 boxCaption 抄出原文。')
+        }
+      }
+      const rheostats = diagram.components?.filter(p => p.kind === 'rheostat')
+      if (this.printedRheostats.length && rheostats?.length === 1) {
+        if (!diagram.region) { throw new Error('请填写本图的整页 region，以核对滑片与固定端引线。') }
+        const [l, t, r, b] = diagram.region
+        const matches = this.printedRheostats.filter(p => p.x >= l && p.x <= r && p.y >= t && p.y <= b)
+        if (matches.length === 1) { verifyPrintedRheostat(diagram, rheostats[0], matches[0], cells) }
+      }
+      if (!this.printedCells.length || cells?.length !== 1) {
+        continue
+      }
+      if (!diagram.region) {
+        throw new Error('请填写本图在整页原照上的 region，以便核对电源的长短极板。')
+      }
+      const [left, top, right, bottom] = diagram.region
+      const inside = (p: {x: number; y: number}) => p.x >= left && p.x <= right && p.y >= top && p.y <= bottom
+      const all = this.printedCells.filter(inside)
+      const horizontal = (side: string | undefined) => side === 'left' || side === 'right'
+      const matches = all.length > 1 ? all.filter(c => horizontal(c.positive) === horizontal(cells[0].aSide)) : all
+      if (matches.length === 1 && cells[0].aSide !== matches[0].positive) {
+        throw new Error(`${diagram.label} 的电池长极板在 ${matches[0].positive}。请按长线为正极复核 aSide 和 nets 中电池的两个端子，保持原图外部导线位置。`)
+      }
+      const fixed = diagram.components?.filter(p => p.kind === 'resistor')
+      const marks = this.plainResistors.filter(inside)
+      if (fixed?.length === 1 && marks.length === 1 && matches.length === 1) {
+        for (const hit of marks[0].battery.filter(c => c.x === matches[0].x && c.y === matches[0].y)) {
+          const pin = fixed[0].id + (hit.pin === (fixed[0].aSide ?? 'left') ? '.a' : '.b')
+          const pole = cells[0].id + (hit.pole === '+' ? '.a' : '.b')
+          if (!diagram.nets.some(group => group.includes(pin) && group.includes(pole))) {
+            throw new Error(fixed[0].id + ' 的 ' + hit.pin + ' 引线在原图上与电源' + hit.pole + '极共点。请保留元件方向并核对两个电源端子的 nets。')
+          }
+        }
+      }
     }
     this.verifyRegions(observations)
     this.diagrams = observations
@@ -501,6 +681,44 @@ export class UploadedCircuits {
       if (netSignature(drawingNets(g)) !== netSignature(nets)) {
         throw new Error(label + ' 的物理端子接线与原图记录不一致，应为 ' + JSON.stringify(nets))
       }
+      const unmarked = components?.filter(p => p.meterPolarity === 'unmarked')
+      const ratios = this.diagrams[i].resistanceRatios
+      if (ratios?.length) {
+        const ohms = new Map(g.parts.map(p => [p.id, resolvedParams(p).resistance]))
+        for (const { part, base, factor } of ratios) {
+          const actual = ohms.get(part), reference = ohms.get(base)
+          if (actual === undefined || reference === undefined || Math.abs(actual - reference * factor) > 1e-6 * Math.max(1, actual)) {
+            throw new Error(`题设 ${part} 的阻值是 ${base} 的 ${factor} 倍。请按比例填写 params.resistance，并保留已知的绝对阻值和原图接线。`)
+          }
+        }
+      }
+      const references = this.diagrams[i].referenceReadings
+      const initial = unmarked?.length || references?.length ? inspectCircuit(g) : undefined
+      if (references?.length && initial) {
+        for (const { meter, value } of references) {
+          const metric = initial.metrics.get(meter)
+          const isVoltage = components?.some(p => p.id === meter && p.kind === 'voltmeter')
+          const shown = isVoltage ? metric?.signedVoltage : metric?.signedCurrent
+          if (shown === undefined || Math.abs(shown - value) > Math.max(1e-6, Math.abs(value) * 0.01)) {
+            throw new Error(`${meter} 的原图读数为 ${value} ${isVoltage ? 'V' : 'A'}，仿真显示 ${metric?.meterDisplay ?? '无读数'}。复查题干的元件阻值、内阻、电动势及接线，保留原图开关状态和给定读数。`)
+          }
+        }
+      }
+      if (initial && unmarked?.length && !this.choice && g.parts.filter(p => p.kind === 'cell').length === 1 &&
+          !g.parts.some(p => p.kind === 'ac')) {
+        const closed = g.parts.some(p => p.kind === 'switch' && !p.closed)
+          ? inspectCircuit({ ...g, parts: g.parts.map(p => p.kind === 'switch' ? { ...p, closed: true } : p) })
+          : initial
+        const reversed = unmarked.filter(p => {
+          const initialReading = initial.meters.get(p.id)
+          return (initialReading === '反向偏转' || initialReading === '正向偏转' || initialReading === '有电压'
+            ? initialReading : closed.meters.get(p.id)) === '反向偏转'
+        })
+        if (reversed.length) {
+          throw new Error('仿真核对发现未标极性的 ' + reversed.map(p => p.id).join('、') +
+            ' 反向偏转。仅对这些表同时翻转 aSide、互换 nets 及引线记录中该表的 .a/.b，维持纸面两侧接线、开关和电源不动。')
+        }
+      }
       const known = this.confirmedMeters.get(label)
       if (known) {
         const cells = g.parts.filter(p => !p.auxiliary && p.kind === 'cell')
@@ -521,7 +739,9 @@ export class UploadedCircuits {
       try {
         this.photoCheck.verify(graphs[0])
       } catch (error) {
-        if (!this.drawn) this.discardRejectedReading()
+        if (!this.drawn) {
+          this.discardRejectedReading()
+        }
         throw error
       }
     }

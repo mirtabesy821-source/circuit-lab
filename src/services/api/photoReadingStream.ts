@@ -16,7 +16,9 @@ function modelDiagram(text: string, previousDiagram?: Record<string, unknown>): 
   let value: unknown
   if (marker >= 0) {
     const calls = parseDsmlCalls(trimmed.slice(marker), new Set(['read_uploaded_circuits']))
-    if (calls?.length === 1) value = calls[0].input
+    if (calls?.length === 1) {
+      value = calls[0].input
+    }
   } else {
     value = parseArgumentJson(trimmed.replace(/^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```$/i, '$1'))
     if (value === undefined) {
@@ -26,17 +28,21 @@ function modelDiagram(text: string, previousDiagram?: Record<string, unknown>): 
       }
     }
   }
-  if (!record(value))
+  if (!record(value)) {
     throw new PhotoReadingFormatError('AI 读图数据不完整，请只返回要求的 JSON 对象。')
+  }
   if (
     Object.keys(value).length === 1 &&
     typeof value.question === 'string' &&
     value.question.trim()
-  )
+  ) {
     return { question: value.question.trim() }
+  }
   let diagram: unknown = Array.isArray(value.diagrams) && value.diagrams.length === 1 ? value.diagrams[0] : value
   if (Object.hasOwn(value, 'replace')) {
-    if (!previousDiagram) throw new PhotoReadingFormatError('首次读图必须提交完整图，不能只提交 replace。')
+    if (!previousDiagram) {
+      throw new PhotoReadingFormatError('首次读图必须提交完整图，不能只提交 replace。')
+    }
     const patch = value.replace
     if (Object.keys(value).length !== 1 || !record(patch) || !Object.keys(patch).length ||
         !Object.keys(patch).every(key => diagramFields.has(key))) {
@@ -44,8 +50,9 @@ function modelDiagram(text: string, previousDiagram?: Record<string, unknown>): 
     }
     diagram = { ...previousDiagram, ...patch }
   }
-  if (!record(diagram) || !Array.isArray(diagram.rows))
+  if (!record(diagram) || !Array.isArray(diagram.rows)) {
     throw new PhotoReadingFormatError('AI 读图数据缺少元件行序。')
+  }
   let rows = diagram.rows
   if (
     Array.isArray(diagram.components) &&
@@ -57,8 +64,9 @@ function modelDiagram(text: string, previousDiagram?: Record<string, unknown>): 
       parts.size !== rows.flat().length ||
       parts.size !== new Set(rows.flat()).size ||
       rows.flat().some((id) => !parts.has(id))
-    )
+    ) {
       throw new PhotoReadingFormatError('元件表与行序不一致，请重新抄录。')
+    }
     rows = rows.map((row) => row.map((id: string) => parts.get(id)))
   }
   if (!rows.every((row) => Array.isArray(row) && row.every(record))) {
@@ -66,9 +74,13 @@ function modelDiagram(text: string, previousDiagram?: Record<string, unknown>): 
   }
   const components = new Map(rows.flat().map(part => [part.id, part]))
   function canonicalPin(pin: unknown): unknown {
-    if (typeof pin !== 'string') return pin
+    if (typeof pin !== 'string') {
+      return pin
+    }
     const match = /^(.+)\.(left|right|top|bottom)$/.exec(pin)
-    if (!match) return pin
+    if (!match) {
+      return pin
+    }
     const [, id, side] = match
     const part = components.get(id)
     if (!part || (part.kind !== 'cell' && part.kind !== 'switch' && part.kind !== 'lamp')) {
@@ -115,16 +127,23 @@ export async function* photoReadingStream(
         thinkingIndexes.add(event.index)
         yield event
       }
-      if (event.content_block.type === 'text') text += event.content_block.text
+      if (event.content_block.type === 'text') {
+        text += event.content_block.text
+      }
       continue
     }
     if (event.type === 'content_block_delta') {
-      if (thinkingIndexes.has(event.index)) yield event
-      else if (event.delta.type === 'text_delta') text += event.delta.text
+      if (thinkingIndexes.has(event.index)) {
+        yield event
+      } else if (event.delta.type === 'text_delta') {
+        text += event.delta.text
+      }
       continue
     }
     if (event.type === 'content_block_stop') {
-      if (thinkingIndexes.delete(event.index)) yield event
+      if (thinkingIndexes.delete(event.index)) {
+        yield event
+      }
       continue
     }
     if (event.type === 'message_delta' && event.delta.stop_reason === 'max_tokens') {

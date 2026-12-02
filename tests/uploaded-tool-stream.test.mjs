@@ -17,7 +17,14 @@ const resolver = registerHooks({
   load(url, context, next) {
     if (url === src + 'services/chat/db.ts') {
       return { format: 'module', shortCircuit: true,
-        source: 'const stored = new Map(); export async function saveSession(_session, files = []) { for (const f of files) stored.set(f.id, f.blob) } export async function loadFile(id) { return stored.get(id) }' }
+        source: `
+          export const stored = new Map(), writes = {}
+          export async function saveSession(_session, files = []) {
+            if (writes.paused) await writes.paused
+            for (const file of files) stored.set(file.id, file.blob)
+          }
+          export async function loadFile(id) { return stored.get(id) }
+        ` }
     }
     if (url === src + 'services/api/client.ts') {
       return { format: 'module', shortCircuit: true,
@@ -26,7 +33,8 @@ const resolver = registerHooks({
     return next(url, context)
   },
 })
-const { continueReply, retryUpload, saveCanvasEdit, sendMessage, stopReply, useChatStore } = await import('../src/services/chat/store.ts')
+const { continueReply, regenerateReply, retryUpload, saveCanvasEdit, sendMessage, sendRealLabPhoto, stopReply, useChatStore } = await import('../src/services/chat/store.ts')
+const { stored, writes } = await import('../src/services/chat/db.ts')
 const { useSettings } = await import('../src/services/settings.ts')
 const { addDraftFiles, getDraft, setDraftText } = await import('../src/services/chat/drafts.ts')
 const { useUploads } = await import('../src/services/attachments.ts')
@@ -157,7 +165,7 @@ async function sendPhoto(t, responseBlocks, firstResponse = stream([native('read
   useChatStore.setState({ ready: true, activeId: sessionId })
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+yR9sAAAAASUVORK5CYII=', 'base64')
   setDraftText(sessionId, prompt)
-  assert.equal(addDraftFiles(sessionId, [new File([png], 'question.png', { type: 'image/png' })], ''), null)
+  assert.equal(addDraftFiles(sessionId, [new File([png], 'question.png', { type: 'image/png' })]), null)
   const attachment = getDraft(sessionId).attachments[0]
   await t.waitFor(() => assert.equal(useUploads.getState().tasks[attachment.id]?.status, 'done'))
   const unsubscribe = useChatStore.subscribe(({ activeId, sessionCache }) => {
@@ -295,6 +303,18 @@ const rewired = {
   nets: nets.map(net => net.map(pin => pin === 'L2.a' ? 'L2.b' : pin === 'L2.b' ? 'L2.a' : pin)),
 }
 const readWithDrawing = (drawing, format = native) => stream([format('read_uploaded_circuits', { ...observation, drawing })])
+for (const [prompt, requestsExpected] of [
+  ['请画第5题的原电路图，保留原图接线和开关初态。', 1],
+  ['请画第5题的电路图，并解释开关闭合后电流表的读数。', 2],
+]) {
+  test('photo response honors the requested drawing and explanation: ' + prompt, async t => {
+    const { reply, requests } = await sendPhoto(t, () => [finalText], readWithDrawing(circuit), { prompt })
+    assert.equal(reply.status, 'done', reply.error?.message)
+    assert.equal(requests.length, requestsExpected)
+    assert.equal(currentWorkspace().graphs[0].title, circuit.title)
+  })
+}
+
 test('the first drawing appears only after the AI returns the wiring from the attachment', async t => {
   const firstResponse = () => {
     assert.equal(currentWorkspace(), undefined)
@@ -686,4 +706,135 @@ test('a corrected tool call after a rejected wiring can still finish the drawing
   assert.equal(reply.status, 'done', reply.error?.message)
   assert.equal(reply.workspace.graphs[0].title, circuit.title)
   assert.equal(conversationText(reply), finalText)
+})
+
+function useCustomTestProvider(t) {
+  const previous = useSettings.getState()
+  const profile = { baseUrl: 'https://classroom.invalid/v1', model: 'classroom-vision', apiKey: 'classroom-key' }
+  useSettings.setState({ provider: 'custom', customProvider: profile, apiKey: null })
+  t.after(() => useSettings.setState(previous))
+  const reader = globalThis.FileReader
+  globalThis.FileReader = class {
+    async readAsDataURL(blob) {
+      this.result = 'data:' + blob.type + ';base64,' + Buffer.from(await blob.arrayBuffer()).toString('base64')
+      this.onloadend()
+    }
+  }
+  t.after(() => {
+    if (reader) globalThis.FileReader = reader
+    else delete globalThis.FileReader
+  })
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url.endsWith('/circuit-teaching-skill')) {
+      assert.equal(new Headers(init.headers).has('authorization'), false)
+      return Response.json({ id: 'middle-school-circuits', protocol: 1, instructions: cloudInstructions })
+    }
+    assert.equal(url, profile.baseUrl + '/chat/completions')
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer classroom-key')
+    requests.push(JSON.parse(init.body))
+    return Response.json({ choices: [{ message: { role: 'assistant', content: '检查电路。' }, finish_reason: 'stop' }] })
+  })
+  return requests
+}
+
+const waitForReply = async (t, sessionId) => {
+  await t.waitFor(() => assert.equal(useChatStore.getState().streaming[sessionId], undefined))
+  return useChatStore.getState().sessionCache[sessionId].messages.at(-1)
+}
+
+const imageUrls = request => request.messages.flatMap(message =>
+  Array.isArray(message.content) ? message.content.filter(part => part.type === 'image_url').map(part => part.image_url.url) : []
+)
+
+test('custom follow-ups read a previous DeepSeek image from local storage and leave its native ID intact', async t => {
+  const nativeId = 'private-native-photo'
+  let sessionId
+  await t.test('send the original question through DeepSeek', async t => {
+    const previous = await sendPhoto(t, () => [finalText], readWithDrawing(circuit), { fileId: nativeId })
+    assert.equal(previous.reply.status, 'done')
+    sessionId = previous.sessionId
+  })
+  const requests = useCustomTestProvider(t)
+  const { sessionCache } = useChatStore.getState()
+  const original = sessionCache[sessionId].messages[0].files[0]
+  const source = stored.get(original.id)
+  const expected = 'data:image/png;base64,' + Buffer.from(await source.arrayBuffer()).toString('base64')
+  setDraftText(sessionId, '请再看一次刚才的照片。')
+  assert.equal(sendMessage(sessionId), true)
+  assert.equal((await waitForReply(t, sessionId)).status, 'done')
+  assert.deepEqual(imageUrls(requests[0]), [expected])
+  assert.equal(JSON.stringify(requests[0]).includes(nativeId), false)
+  assert.equal(useChatStore.getState().sessionCache[sessionId].messages[0].files[0].serverId, nativeId)
+  stored.delete(original.id)
+  setDraftText(sessionId, '继续解释。')
+  assert.equal(sendMessage(sessionId), true)
+  assert.equal((await waitForReply(t, sessionId)).status, 'done')
+  assert.deepEqual(imageUrls(requests[1]), [])
+  assert.equal(JSON.stringify(requests[1]).includes(nativeId), false)
+})
+
+test('custom real-lab reads before the local save, then requires the original on regeneration and retry', async t => {
+  const requests = useCustomTestProvider(t)
+  let release
+  writes.paused = new Promise(resolve => { release = resolve })
+  t.after(() => { release(); delete writes.paused })
+  useChatStore.setState({ ready: true })
+  const photo = new File(['desk'], '学生实验台.png', { type: 'image/png' })
+  assert.equal(sendRealLabPhoto(null, photo, 'all_off'), true)
+  const sessionId = useChatStore.getState().activeId
+  const first = await waitForReply(t, sessionId)
+  assert.equal(first.status, 'done', first.error?.message)
+  const [question] = useChatStore.getState().sessionCache[sessionId].messages
+  const id = question.realLab.photoFileId
+  assert.equal(stored.has(id), false)
+  assert.equal(question.files[0].serverId, null)
+  assert.deepEqual(imageUrls(requests[0]), ['data:image/png;base64,ZGVzaw=='])
+  release()
+  await t.waitFor(() => assert.equal(stored.get(id), photo))
+  stored.delete(id)
+  regenerateReply(sessionId, first.id)
+  const missing = await waitForReply(t, sessionId)
+  assert.equal(missing.status, 'error')
+  assert.equal(missing.error.kind, 'upload')
+  assert.equal(requests.length, 1)
+  stored.set(id, photo)
+  retryUpload(sessionId, missing.id)
+  const retried = await waitForReply(t, sessionId)
+  assert.equal(retried.status, 'done', retried.error?.message)
+  assert.deepEqual(imageUrls(requests[1]), imageUrls(requests[0]))
+})
+
+test('a locally picked draft switched to DeepSeek uploads once on send, even before storage commits', async t => {
+  const previous = useSettings.getState()
+  t.after(() => useSettings.setState(previous))
+  useSettings.setState({ provider: 'custom', apiKey: 'native-key' })
+  let release
+  writes.paused = new Promise(resolve => { release = resolve })
+  t.after(() => { release(); delete writes.paused })
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    requests.push(url)
+    if (url.endsWith('/files')) {
+      assert.equal(new Headers(init.headers).get('x-api-key'), 'native-key')
+      assert.equal(init.body.get('file').name, 'switch.png')
+      return Response.json({ id: 'file-on-send' })
+    }
+    assert.equal(url, '/anthropic/v1/messages')
+    assert.equal(new Headers(init.headers).get('x-api-key'), 'native-key')
+    assert.equal(JSON.parse(init.body).messages.at(-1).content[0].source.file_id, 'file-on-send')
+    return stream(['请再拍一次。'], { stopReason: 'refusal' })
+  })
+  useChatStore.setState({ ready: true })
+  assert.equal(addDraftFiles(null, [new File(['switch'], 'switch.png', { type: 'image/png' })]), null)
+  const [{ id }] = getDraft(null).attachments
+  useSettings.setState({ provider: 'deepseek' })
+  assert.deepEqual(requests, [])
+  assert.equal(sendMessage(null), true)
+  const sessionId = useChatStore.getState().activeId
+  const reply = await waitForReply(t, sessionId)
+  assert.equal(reply.status, 'done', reply.error?.message)
+  assert.equal(stored.has(id), false)
+  assert.deepEqual(requests, ['/anthropic/v1/files', '/anthropic/v1/messages'])
+  assert.equal(useChatStore.getState().sessionCache[sessionId].messages[0].files[0].serverId, 'file-on-send')
 })

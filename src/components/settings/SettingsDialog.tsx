@@ -20,6 +20,7 @@ import { useIsMobile } from '../../app/viewport.js'
 import { useChatStore } from '../../services/chat/store.js'
 import {
   setLocale,
+  setProvider,
   setSchoolStage,
   setThemePreference,
   useSettings,
@@ -31,6 +32,7 @@ import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
 import { ApiKeyConfirm, ApiKeyField, useApiKeyEditor } from './ApiKeyField.js'
+import { CustomProviderForm } from './CustomProviderForm.js'
 import { closeSettings, useSettingsDialog, type SettingsSection } from './settingsDialogState.js'
 import styles from './Settings.module.css'
 
@@ -64,6 +66,14 @@ const SettingsContent = ({
   const [section, setSection] = useState(() => useSettingsDialog.getState().section)
   // 切换分组不丢失正在输入的 API Key
   const apiKeyEditor = useApiKeyEditor()
+  const editingAccountKey = useSettingsDialog((state) => state.editingAccountKey)
+  const provider = useSettings((state) => state.provider)
+  const customProvider = useSettings((state) => state.customProvider)
+  const [configuringCustom, setConfiguringCustom] = useState(false)
+  const [customDraft, setCustomDraft] = useState(
+    () => customProvider ?? { baseUrl: '', model: '', apiKey: '' }
+  )
+  const showCustom = !editingAccountKey && (provider === 'custom' || configuringCustom)
   const historyDelete = useHistoryDelete()
   const replacingHistory = useChatStore((state) => state.importingHistory)
   const historyBusy = historyImport.busy || historyDelete.busy || replacingHistory
@@ -105,7 +115,37 @@ const SettingsContent = ({
             </>
           ) : (
             <>
-              <ApiKeyField editor={apiKeyEditor} />
+              {!editingAccountKey && (
+                <SettingCell
+                  label={t('modelService')}
+                  status={null}
+                  action={
+                    <Select<'deepseek' | 'custom'>
+                      ariaLabel={t('modelService')}
+                      value={showCustom ? 'custom' : 'deepseek'}
+                      options={[
+                        { value: 'deepseek', label: 'DeepSeek' },
+                        { value: 'custom', label: t('customProviderName') },
+                      ]}
+                      onChange={(next) => {
+                        const needsProfile = next === 'custom' && !customProvider
+                        setConfiguringCustom(needsProfile)
+                        if (next === 'custom' && customProvider && !showCustom) {
+                          setCustomDraft(customProvider)
+                        }
+                        if (!needsProfile) {
+                          setProvider(next)
+                        }
+                      }}
+                    />
+                  }
+                />
+              )}
+              {showCustom ? (
+                <CustomProviderForm draft={customDraft} onChange={setCustomDraft} />
+              ) : (
+                <ApiKeyField editor={apiKeyEditor} />
+              )}
               <ImportHistory historyImport={historyImport} disabled={historyBusy} />
               <ExportHistory disabled={historyBusy} />
               <SettingCell
@@ -123,7 +163,7 @@ const SettingsContent = ({
                   </Button>
                 }
               />
-              {isMobile ? <ApiKeyConfirm editor={apiKeyEditor} /> : null}
+              {isMobile && !showCustom ? <ApiKeyConfirm editor={apiKeyEditor} /> : null}
             </>
           )}
         </div>

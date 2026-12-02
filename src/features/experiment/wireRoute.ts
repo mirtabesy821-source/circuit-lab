@@ -210,25 +210,35 @@ function previewPath(
 }
 
 function indexObstacles(boxes: Box[]) {
-  const rows = new Map<number, PreviewObstacle[]>(), columns = new Map<number, PreviewObstacle[]>()
-  const bucket = (value: number) => Math.floor(value / 48)
-  const insert = (index: Map<number, PreviewObstacle[]>, from: number, to: number, box: PreviewObstacle) => {
-    for (let i = bucket(from); i <= bucket(to); i++) {
-      const group = index.get(i)
-      if (group) {
-        group.push(box)
-      } else {
-        index.set(i, [box])
+  function axis(low: 'left' | 'top', high: 'right' | 'bottom') {
+    const groups = new Map<number, PreviewObstacle[]>()
+    const limit = 512
+    const extent = boxes.reduce((n, box) => Math.max(n, Math.abs(box[low]), Math.abs(box[high])), 0)
+    const size = Math.max(48, extent / limit)
+    // A settled detour may extend beyond all current parts. Its outer bucket still uses exact intersection tests.
+    const bucket = (value: number) => Math.max(-limit, Math.min(limit, Math.floor(value / size)))
+    return {
+      at: (value: number) => groups.get(bucket(value)) ?? [],
+      add(box: PreviewObstacle) {
+        const last = bucket(box[high])
+        for (let i = bucket(box[low]); i <= last; i++) {
+          const group = groups.get(i)
+          if (group) {
+            group.push(box)
+          } else {
+            groups.set(i, [box])
+          }
+        }
       }
     }
   }
+  const rows = axis('top', 'bottom'), columns = axis('left', 'right')
   function add(box: PreviewObstacle) {
-    insert(rows, box.top, box.bottom, box)
-    insert(columns, box.left, box.right, box)
+    rows.add(box)
+    columns.add(box)
   }
   boxes.forEach(add)
-  const along = ({ a, b }: Segment) =>
-    (a.y === b.y ? rows.get(bucket(a.y)) : columns.get(bucket(a.x))) ?? []
+  const along = ({ a, b }: Segment) => a.y === b.y ? rows.at(a.y) : columns.at(a.x)
   return { add, along }
 }
 

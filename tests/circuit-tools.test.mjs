@@ -35,8 +35,8 @@ const { composeCircuit, executeCircuitTool, getCircuitClientTools } =
 const { generateSchematicVariants } =
   await import('../src/features/experiment/schematicVariants.ts')
 const { UploadedCircuits } = await import('../src/features/experiment/uploadedCircuits.ts')
-const { sendMessage, useChatStore } = await import('../src/services/chat/store.ts')
-const { useDrafts } = await import('../src/services/chat/drafts.ts')
+const { sendInquiryMessage, sendMessage, useChatStore } = await import('../src/services/chat/store.ts')
+const { setDraftText, useDrafts } = await import('../src/services/chat/drafts.ts')
 const { useUploads } = await import('../src/services/attachments.ts')
 const { applyToolWorkspace, completeCanvasReply, conversationText, getSessionCanvas } =
   await import('../src/features/experiment/sessionCanvas.ts')
@@ -71,6 +71,114 @@ test('terminal groups draw the loaded three-terminal divider through the chat to
 
 test('thinking mode defaults to enabled when localStorage has not disabled it', () => {
   assert.equal(useSettings.getState().thinking, true)
+})
+
+test('an inquiry without a key keeps the previous draft and stays offline', (t) => {
+  const chat = useChatStore.getState()
+  const drafts = useDrafts.getState()
+  const { apiKey } = useSettings.getState()
+  t.after(() => {
+    useSettings.setState({ apiKey })
+    useDrafts.setState(drafts)
+    useChatStore.setState(chat)
+  })
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.error())
+  useSettings.setState({ apiKey: null })
+  useChatStore.setState({ ready: true })
+  useDrafts.setState({ drafts: new Map([[null, { text: '已有预测', attachments: [] }]]) })
+  assert.equal(sendInquiryMessage(null, '  电流会改变吗？  '), false)
+  assert.equal(useDrafts.getState().drafts.get(null).text, '已有预测\n电流会改变吗？')
+  assert.equal(useChatStore.getState().activeId, chat.activeId)
+  assert.equal(useChatStore.getState().sessions, chat.sessions)
+  assert.equal(fetch.mock.callCount(), 0)
+})
+
+test('sending a preset inquiry leaves the student’s own unsent text in the open session', async (t) => {
+  const chat = useChatStore.getState()
+  const drafts = useDrafts.getState()
+  const { apiKey } = useSettings.getState()
+  globalThis.document = { visibilityState: 'hidden' }
+  globalThis.cancelAnimationFrame = () => {}
+  t.after(() => {
+    delete globalThis.document
+    delete globalThis.cancelAnimationFrame
+    useSettings.setState({ apiKey })
+    useDrafts.setState(drafts)
+    useChatStore.setState(chat)
+  })
+  t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 401 }))
+  useSettings.setState({ apiKey: 'test-key' })
+  useChatStore.setState({ ready: true, activeId: null })
+  useDrafts.setState({ drafts: new Map([[null, { text: '我的下一道题', attachments: [] }]]) })
+  assert.equal(sendInquiryMessage(null, '为什么灯不亮？'), true)
+  const id = useChatStore.getState().activeId
+  await t.waitFor(() => assert.equal(useChatStore.getState().streaming[id], undefined))
+  assert.equal(useChatStore.getState().sessionCache[id].messages[0].content, '为什么灯不亮？')
+  assert.equal(useDrafts.getState().drafts.get(id)?.text, '我的下一道题')
+})
+
+test('switching services during a drawing keeps all tool rounds on their original endpoint', async (t) => {
+  const chat = useChatStore.getState()
+  const drafts = useDrafts.getState()
+  const settings = useSettings.getState()
+  globalThis.document = { visibilityState: 'hidden' }
+  globalThis.cancelAnimationFrame = () => {}
+  t.after(() => {
+    delete globalThis.document
+    delete globalThis.cancelAnimationFrame
+    useSettings.setState(settings)
+    useDrafts.setState(drafts)
+    useChatStore.setState(chat)
+  })
+  const profile = { baseUrl: 'https://gateway.example/v1', model: 'school-model', apiKey: 'custom-test' }
+  useSettings.setState({ provider: 'custom', customProvider: profile, model: 'deepseek-v4-pro', apiKey: 'deepseek-test' })
+  useChatStore.setState({ ready: true, activeId: null })
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const headers = new Headers(init.headers)
+    if (url.endsWith('/circuit-teaching-skill')) {
+      assert.equal(headers.has('authorization') || headers.has('x-api-key'), false)
+      return Response.json({ id: 'middle-school-circuits', protocol: 1, instructions: '按题意画图。' })
+    }
+    const body = JSON.parse(init.body)
+    requests.push({ url, headers, body })
+    if (requests.length === 1) {
+      useSettings.setState({ provider: 'deepseek', customProvider: { ...profile, baseUrl: 'https://other.example', apiKey: 'other-key' } })
+      const call = { id: 'draw-1', type: 'function', function: {
+        name: 'open_experiment', arguments: JSON.stringify({ circuit: 'two_lamps_parallel' }),
+      } }
+      return Response.json({ choices: [{ message: { role: 'assistant', content: null, tool_calls: [call] }, finish_reason: 'tool_calls' }] })
+    }
+    if (url.endsWith('/anthropic/v1/messages')) return new Response('', { status: 401 })
+    return Response.json({ choices: [{ message: { role: 'assistant', content: '两灯并联。' }, finish_reason: 'stop' }] })
+  })
+
+  setDraftText(null, '请画两盏灯并联的电路')
+  sendMessage(null)
+  const id = useChatStore.getState().activeId
+  const waitForReply = () => t.waitFor(() => assert.equal(useChatStore.getState().streaming[id], undefined))
+  await waitForReply()
+  const reply = useChatStore.getState().sessionCache[id].messages.at(-1)
+  assert.equal(reply.status, 'done', reply.error?.message)
+  assert.equal(reply.model, profile.model)
+  assert.ok(reply.workspace.graphs[0].parts.length > 0)
+  assert.equal(requests.length, 2)
+  for (const { url, headers, body } of requests) {
+    assert.equal(url, profile.baseUrl + '/chat/completions')
+    assert.equal(headers.get('authorization'), 'Bearer custom-test')
+    assert.equal(headers.has('x-api-key'), false)
+    assert.equal(body.model, profile.model)
+  }
+  assert.ok(requests[1].body.messages.some(m => m.role === 'tool' && m.tool_call_id === 'draw-1'))
+
+  setDraftText(id, '继续')
+  sendMessage(id)
+  await waitForReply()
+  assert.equal(requests.length, 3)
+  assert.ok(requests[2].url.endsWith('/anthropic/v1/messages'))
+  assert.equal(requests[2].headers.get('x-api-key'), 'deepseek-test')
+  assert.equal(requests[2].headers.has('authorization'), false)
+  assert.equal(requests[2].body.model, 'deepseek-v4-pro')
 })
 
 test('question checks apply independent slider states and distinguish failure from unavailable readings', () => {
@@ -189,6 +297,18 @@ test('compose_circuit builds clean orthogonal parallel-current circuits for both
     assert.equal(inspected.meters.get('A1'), '正向偏转')
     assert.ok(inspected.live.has('L1') && inspected.live.has('L2'))
   }
+})
+
+test('generated bus junctions keep component identifiers and branch connections distinct', () => {
+  const graph = composeCircuit({
+    title: '独立接线点',
+    branches: [[{ id: 'Jleft0', kind: 'resistor' }], [{ id: 'Jright1', kind: 'resistor' }]],
+    trunk: [{ id: 'E', kind: 'cell' }],
+  })
+  assert.equal(new Set(graph.parts.map(p => p.id)).size, graph.parts.length)
+  assert.ok(graph.wires.every(([from, to]) => from !== to))
+  const result = inspectCircuit(graph)
+  for (const id of ['Jleft0', 'Jright1']) assert.equal(result.metrics.get(id).voltage, 3)
 })
 
 test('lamp power measurement fits a compact loop with the voltmeter across the lamp', () => {
@@ -707,6 +827,42 @@ test('a single source transcription draws all three lamps, oriented symbols and 
   assert.deepEqual(result.workspace.graphs[0].wires, expected.wires)
 })
 
+test('source operating readings reject default parameters and accept the calculated loaded terminal voltage', () => {
+  const upload = new UploadedCircuits(false)
+  const cell = { id: 'E', kind: 'cell', aSide: 'left', params: { internalResistance: 5 } }
+  const diagram = {
+    label: '带内阻的电源', rows: [[{ id: 'V', kind: 'voltmeter' }], [cell],
+      ...['R1', 'R2'].map(id => [{ id, kind: 'resistor', params: { resistance: 30 } }])],
+    nets: ['a', 'b'].map(pin => ['V', 'E', 'R1', 'R2'].map(id => id + '.' + pin)),
+    bridges: [], openSwitches: [], referenceReadings: [{ meter: 'V', value: 30 }],
+  }
+  const draw = () => executeCircuitTool('read_uploaded_circuits', { choice: false, diagrams: [diagram] }, emptyWorkspace(), { upload })
+  const rejected = draw()
+  assert.equal(rejected.isError, true)
+  assert.match(rejected.output, /原图读数为 30 V/)
+  assert.equal(upload.awaitingRead, true)
+  cell.params.voltage = 40
+  const accepted = draw()
+  assert.equal(accepted.isError, false, accepted.output)
+  assert.ok(Math.abs(inspectCircuit(accepted.workspace.graphs[0]).metrics.get('V').voltage - 30) < 1e-6)
+})
+
+test('symbolic instrument resistance ratios survive the drawing even without an absolute resistance in the question', () => {
+  const upload = new UploadedCircuits(false)
+  upload.checkProblemReadings = true
+  const resistor = { id: 'R', kind: 'resistor' }
+  const diagram = { label: '分流表', rows: [[{ id: 'G', kind: 'galvanometer' }], [resistor]],
+    nets: [['R.a', 'G.a'], ['R.b', 'G.b']], openSwitches: [], bridges: [] }
+  const draw = () => executeCircuitTool('read_uploaded_circuits', { choice: false, diagrams: [diagram] }, emptyWorkspace(), { upload })
+  assert.match(draw().output, /resistanceRatios/)
+  diagram.resistanceRatios = [{ part: 'R', base: 'G', factor: 4 }]
+  assert.match(draw().output, /4 倍/)
+  resistor.params = { resistance: 40 }
+  const result = draw()
+  assert.equal(result.isError, false, result.output)
+  assert.equal(result.workspace.graphs[0].parts.find(p => p.id === 'R').params.resistance, 40)
+})
+
 test('source transcription checks polarities and switch hinges before drawing and preserves them in precise layouts', () => {
   for (const kind of ['cell', 'switch']) {
     const opts = { upload: new UploadedCircuits(false) }
@@ -971,6 +1127,36 @@ test('preserveUploadedLayout gates tool schema and rejects equivalent branches/t
   assert.deepEqual(editReport.visualRows, ['第0行: S, E', '第1行: L1, L2, L3'])
 })
 
+test('a paper limiting rheostat leaves its far fixed end free and reaches maximum resistance there', () => {
+  // 4ef26bef, question 1. Trace each lead from the symbol before tracing the common rails.
+  const rows = [
+    [{ id: 'V', kind: 'voltmeter', col: 0 }],
+    [{ id: 'L', kind: 'lamp', col: 0 }, { id: 'S2', kind: 'switch', aSide: 'left', col: 2 }],
+    [{ id: 'R1', kind: 'resistor', col: 0 }, { id: 'S1', kind: 'switch', aSide: 'left', col: 2 }],
+    [{ id: 'A', kind: 'ammeter', aSide: 'top', col: 3 }],
+    [{ id: 'R2', kind: 'rheostat', col: 0, leads: { fixedA: 'L.a', fixedB: 'open', wiper: 'E.a' },
+       params: { maxResistance: 20 } },
+     { id: 'E', kind: 'cell', aSide: 'left', col: 1, params: { voltage: 6 } },
+     { id: 'S', kind: 'switch', aSide: 'left', col: 2 }],
+  ]
+  const read = (nets) => executeCircuitTool('read_uploaded_circuits', { choice: false, diagrams: [
+    { label: '第1题', rows, nets, openSwitches: ['S2', 'S1', 'S'], bridges: [] },
+  ] }, emptyWorkspace(), { upload: new UploadedCircuits(false) })
+  const common = [['L.b', 'V.b', 'S2.a'], ['S2.b', 'S1.b', 'A.a'], ['R1.b', 'S1.a'], ['E.b', 'S.a'], ['S.b', 'A.b']]
+  const left = ['L.a', 'V.a', 'R1.a', 'R2.a']
+  const wrong = read([...common, [...left, 'R2.c'], ['R2.b', 'E.a']])
+  assert.equal(wrong.isError, true, 'The platform must reject the extra wire at the free fixed end')
+  const correct = read([...common, left, ['R2.c', 'E.a']])
+  assert.equal(correct.isError, false, correct.output)
+  const graph = correct.workspace.graphs[0]
+  for (const [setting, expected] of [[0, 0.6], [100, 0.2]]) {
+    const closed = applyEdits(graph, [{ op: 'set', id: 'S1', closed: true },
+      { op: 'set', id: 'S', closed: true }, { op: 'adjust', id: 'R2', value: setting }])
+    const current = inspectCircuit(closed).metrics.get('A').current
+    assert.ok(Math.abs(current - expected) < 0.0001, `P at ${setting}%: ${current} A (expected ${expected} A)`)
+  }
+})
+
 test('vertical cell/rheostat circuit with explicit col aligns cleanly with zero crossings and accurate physics', () => {
   const opts = { upload: new UploadedCircuits(false) }
   const rows = [
@@ -978,7 +1164,8 @@ test('vertical cell/rheostat circuit with explicit col aligns cleanly with zero 
     [
       { id: 'E', kind: 'cell', aSide: 'top', col: 0, params: { voltage: 12, internalResistance: 2 } },
       { id: 'B', kind: 'lamp', aSide: 'top', col: 2, params: { ratedVoltage: 12 } },
-      { id: 'R', kind: 'rheostat', aSide: 'top', col: 3, setting: 30, params: { maxResistance: 20 } },
+      { id: 'R', kind: 'rheostat', aSide: 'top', col: 3, setting: 30, params: { maxResistance: 20 },
+        leads: { fixedA: 'S.b', fixedB: 'A.b', wiper: 'R.a' } },
     ],
     [{ id: 'A', kind: 'lamp', aSide: 'left', col: 1, params: { ratedVoltage: 12 } }],
   ]

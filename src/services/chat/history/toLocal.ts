@@ -15,7 +15,8 @@ import type {
 } from '../types.js'
 import { fail } from './errors.js'
 import type { ChatMessage, FileEntry, Fragment, SessionFile } from './format.js'
-import { sessionFilesDir } from './paths.js'
+import { imagePath, sessionFilesDir } from './paths.js'
+import { sessionFiles } from '../sessionFiles.js'
 
 export type LocalSession = {
   session: Session
@@ -36,6 +37,7 @@ const toFile = (file: FileEntry): FileAttachment => ({
 })
 
 const toUser = (message: ChatMessage): UserMessage => ({
+  ...(message.real_lab && { realLab: message.real_lab }),
   id: String(message.id),
   role: 'user',
   createdAt: time(message.inserted_at),
@@ -213,6 +215,8 @@ const toAssistant = (message: ChatMessage): AssistantMessage => {
   const blocks = toBlocks(message.fragments, id)
   const refused = message.status === 'CONTENT_FILTER'
   return {
+    ...(message.circuit_workspace && { workspace: message.circuit_workspace }),
+    ...(message.photo_timing && { photoTiming: message.photo_timing }),
     id,
     role: 'assistant',
     createdAt: time(message.inserted_at),
@@ -279,8 +283,18 @@ export const toLocalSession = (file: SessionFile): LocalSession => {
     createdAt: time(file.inserted_at),
     updatedAt: time(file.updated_at),
     ...buildTree(file),
+    ...(file.circuit_workspace && { manualWorkspace: file.circuit_workspace }),
   }
   const images = new Map<string, string>()
+  for (const ref of sessionFiles(session)) {
+    if (ref.experimentPhoto) {
+      const path = imagePath(file.id, ref.id, ref.name)
+      if (images.has(path) && images.get(path) !== ref.id) {
+        fail('backupInvalidFiles')
+      }
+      images.set(path, ref.id)
+    }
+  }
   for (const message of file.messages) {
     for (const item of message.fragments) {
       if (item.type !== 'FILE') {

@@ -1,5 +1,17 @@
 import { BackupError, fail } from './errors.js'
 import {
+  boolean,
+  count,
+  invalid,
+  list,
+  number,
+  oneOf,
+  record,
+  string,
+  type Read,
+} from './fields.js'
+import { readPhotoTiming, readRealLabPhoto, readWorkspace } from './workspace.js'
+import {
   EXPORT_FORMAT_VERSION,
   type ChatMessage,
   type FileEntry,
@@ -13,26 +25,6 @@ import {
  * 按格式定义校验，返回只含已定义字段的新对象：容器与元数据严格校验，无法解析的内容片段丢弃。
  * 可空字段必须显式为 null；可选字段允许缺省，存在时严格校验。
  */
-
-type Read<T> = (value: unknown) => T
-
-const invalid = () => fail('backupIncomplete')
-
-const record = (value: unknown): Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : invalid()
-
-const string: Read<string> = (value) => (typeof value === 'string' ? value : invalid())
-
-const boolean: Read<boolean> = (value) => (typeof value === 'boolean' ? value : invalid())
-
-const number: Read<number> = (value) =>
-  typeof value === 'number' && Number.isFinite(value) ? value : invalid()
-
-/** 非负安全整数（u32 等） */
-const count: Read<number> = (value) =>
-  Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : invalid()
 
 const time: Read<string> = (value) => {
   if (typeof value !== 'string') {
@@ -54,16 +46,6 @@ const nullable =
   <T>(read: Read<T>): Read<T | null> =>
   (value) =>
     value === null ? null : read(value)
-
-const list =
-  <T>(read: Read<T>): Read<T[]> =>
-  (value) =>
-    Array.isArray(value) ? value.map(read) : invalid()
-
-const oneOf =
-  <const T extends string>(...values: T[]): Read<T> =>
-  (value) =>
-    values.includes(value as T) ? (value as T) : invalid()
 
 const tipStyle = oneOf('INFO', 'WARNING', 'CAUTION')
 const searchStatus = oneOf('WIP', 'FINISHED', 'FAILED')
@@ -199,10 +181,21 @@ const fragment: Read<Fragment | null> = (value) => {
 
 const message: Read<ChatMessage> = (value) => {
   const item = record(value)
+  const role = oneOf('USER', 'ASSISTANT')(item.role)
+  if (
+    role === 'USER' ? 'circuit_workspace' in item || 'photo_timing' in item : 'real_lab' in item
+  ) {
+    invalid()
+  }
   return {
     id: count(item.id),
     parent_id: nullable(count)(item.parent_id),
-    role: oneOf('USER', 'ASSISTANT')(item.role),
+    role,
+    ...('circuit_workspace' in item && {
+      circuit_workspace: readWorkspace(item.circuit_workspace),
+    }),
+    ...('real_lab' in item && { real_lab: readRealLabPhoto(item.real_lab) }),
+    ...('photo_timing' in item && { photo_timing: readPhotoTiming(item.photo_timing) }),
     status: oneOf(
       'WIP',
       'FINISHED',
@@ -256,6 +249,9 @@ export const readSessionFile: Read<SessionFile> = (value) => {
     title: nullable(string)(item.title),
     pinned: false,
     current_message_id: count(item.current_message_id),
+    ...('circuit_workspace' in item && {
+      circuit_workspace: readWorkspace(item.circuit_workspace),
+    }),
     inserted_at: time(item.inserted_at),
     updated_at: time(item.updated_at),
     messages: list(message)(item.messages),

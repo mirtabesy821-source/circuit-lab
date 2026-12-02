@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } 
 import { createPortal } from 'react-dom'
 import { saveCanvasEdit, sendInquiryMessage } from '../../services/chat/store.js'
 import { getDraft, setDraftText } from '../../services/chat/drafts.js'
-import { setInquiryMode, useSettings } from '../../services/settings.js'
+import { isProviderReady, setInquiryMode, useSettings } from '../../services/settings.js'
 import { showToast } from '../../components/base/toastState.js'
 import { useDismiss } from '../../components/base/anchored.js'
 import { CircuitSymbol } from './CircuitSymbols.js'
@@ -255,6 +255,7 @@ function Circuit({
     ? measureOnCanvas(schematicGraph, schematicInspection, observedMeter, displayAliases) : trace,
     [isVariantActive, schematicGraph, schematicInspection, observedMeter, displayAliases, trace])
   const visibleTrace = view === 'schematic' ? schematicTrace : trace
+  const hasMeterTrace = Boolean(visibleTrace)
   const noteId = useId()
   const activeMarker = useRef<SVGGElement>(null)
   const sceneRef = useRef<SVGSVGElement>(null)
@@ -427,7 +428,7 @@ function Circuit({
       observer.observe(meterCardRef.current)
     }
     return () => observer.disconnect()
-  }, [overview, workspace.graphs.length, Boolean(visibleTrace)])
+  }, [overview, workspace.graphs.length, hasMeterTrace])
   function drawingAt(point: Point) {
     const second = drawings[1]
     return second &&
@@ -754,8 +755,9 @@ function Circuit({
   const dispatchInquiryText = (text: string) => {
     const sent = sendInquiryMessage(sessionId, text)
     if (!sent) {
-      setDraftText(sessionId, text)
-      showToast('请先填写 DeepSeek API Key，问题已填入右侧输入框')
+      showToast(isProviderReady()
+        ? '问题已填入右侧输入框，可稍后发送'
+        : '请先在设置中配置模型服务，问题已填入右侧输入框')
     }
     onAsk()
   }

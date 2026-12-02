@@ -98,6 +98,7 @@
 }
 .sheet {
   position: relative;
+  isolation: isolate;
   container-type: size;
   flex: 1;
   min-height: 0;

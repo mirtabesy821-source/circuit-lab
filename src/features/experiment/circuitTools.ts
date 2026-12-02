@@ -830,20 +830,16 @@ export function composeCircuit(raw: unknown): CircuitGraph {
   }
 
   const shuntedPartIds = new Set(shuntVoltmeters.flatMap((s) => s.spanIds))
+  let previousRail: { left: string; right: string } | undefined
 
   allRows.forEach((row, r) => {
     const y = rowHeights[r]
     const isTrunkRow = r === allRows.length - 1
-    const leftId = 'Jleft' + r
-    const rightId = 'Jright' + r
-    parts.push(newPiece('junction', leftId, { x: leftX, y }))
-    parts.push(newPiece('junction', rightId, { x: rightX, y }))
+    const curLeft = makeJunction('Jleft' + r, leftX, y)
+    const curRight = makeJunction('Jright' + r, rightX, y)
 
-    if (r > 0) {
-      const prevLeft = 'Jleft' + (r - 1) + '.a'
-      const curLeft = leftId + '.a'
-      const prevRight = 'Jright' + (r - 1) + '.a'
-      const curRight = rightId + '.a'
+    if (previousRail) {
+      const { left: prevLeft, right: prevRight } = previousRail
       if (isTrunkRow && railMeter) {
         const sideX = railMeter.side === 'left' ? leftX : rightX
         const midY = Math.round((rowHeights[r - 1] + y) / 2)
@@ -879,9 +875,10 @@ export function composeCircuit(raw: unknown): CircuitGraph {
       }
     }
 
+    previousRail = { left: curLeft, right: curRight }
     const slots = isTrunkRow ? row.length : columns
     const firstX = leftX + (railSpan - spacing * (slots - 1)) / 2
-    let previous = leftId + '.a'
+    let previous = curLeft
 
     row.forEach((item, col) => {
       itemById.set(item.id, item)
@@ -955,7 +952,7 @@ export function composeCircuit(raw: unknown): CircuitGraph {
         previous = exitPin
       }
     })
-    const endWire: Wire = [previous, rightId + '.a']
+    const endWire: Wire = [previous, curRight]
     wires.push(endWire)
     const lastItem = row.at(-1)
     if (lastItem && !wireByPartId.has(lastItem.id)) {

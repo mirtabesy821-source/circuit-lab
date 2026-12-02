@@ -82,6 +82,17 @@ test('an unrelated move preserves settled wire detours in the preview', () => {
   assert.deepEqual(preview.routes.map((r) => r.visible), settled.routes.map((r) => r.visible))
 })
 
+test('sparse preview routes retain their endpoints with bounded obstacle buckets', (t) => {
+  const set = t.mock.method(Map.prototype, 'set')
+  for (const [start, end] of [[100, 240100], [-240100, -100], [-120000, 120000]]) {
+    const parts = [newPiece('junction', 'A', { x: start, y: 80 }), newPiece('junction', 'B', { x: end, y: 80 })]
+    const before = set.mock.callCount()
+    const preview = routeCircuit(parts, [['A.a', 'B.a']], 200, 460, { fast: true })
+    assert.ok(set.mock.callCount() - before < 1500, 'a single lead must not allocate one bucket per 48 units')
+    assert.deepEqual(preview.routes[0].points, [{ x: start, y: 80 }, { x: end, y: 80 }])
+  }
+})
+
 test('drag preview routes changed wires around settled wires regardless of their array order', () => {
   const parts = [[40, 140], [180, 70], [100, 100], [100, 180]].map(([x, y], i) =>
     newPiece('junction', 'J' + i, { x, y }))
