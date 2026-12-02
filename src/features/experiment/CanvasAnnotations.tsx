@@ -1,4 +1,5 @@
 import { useLayoutEffect, type Dispatch, type SetStateAction } from 'react'
+import { useIsMobile } from '../../app/viewport.js'
 import type { CircuitGraph } from './editorGraph.js'
 import styles from './CircuitCanvas.module.css'
 import ui from './Editor.module.css'
@@ -31,6 +32,7 @@ export function useGraphNotes(
     feedback: string
   }
 ) {
+  const isMobile = useIsMobile()
   useLayoutEffect(() => {
     if (!visible) {
       return
@@ -42,10 +44,10 @@ export function useGraphNotes(
     if (removed) {
       notes.push({ text: '已移除 ' + removed + '。', change: true })
     }
-    if (arrows) {
+    if (arrows && !isMobile) {
       notes.push({ text: '箭头表示电流方向。' })
     }
-    if (crossed) {
+    if (crossed && !isMobile) {
       notes.push({ text: '电路图跨线处留隙，两条导线各自通过。' })
     }
     if (schematic) {
@@ -64,7 +66,7 @@ export function useGraphNotes(
           notes.push({ text })
         }
       }
-    } else {
+    } else if (!isMobile) {
       notes.push(
         { text: '点两个端子连线，点元件切换开关或设置参数。' },
         { text: '点导线可查看状态、加节点或删除导线。' },
@@ -82,6 +84,7 @@ export function useGraphNotes(
     setNotes,
     index,
     visible,
+    isMobile,
     changed,
     removed,
     arrows,
