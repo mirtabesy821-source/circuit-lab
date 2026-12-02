@@ -63,3 +63,53 @@ export function threeLampPaper() {
   photo.stroke(255, 274, 255, 230)
   return photo
 }
+
+export function meteredRheostatPaper() {
+  const photo = paper(480, 280)
+  const { stroke, circle } = photo
+  const voltmeter = (x, y, r) => {
+    circle(x, y, r)
+    stroke(x - 5, y - 5, x, y + 5, 1)
+    stroke(x, y + 5, x + 5, y - 5, 1)
+  }
+  const resistor = (x, y) => {
+    stroke(x - 5, y - 13, x + 5, y - 13, 2)
+    stroke(x + 5, y - 13, x + 5, y + 13, 2)
+    stroke(x + 5, y + 13, x - 5, y + 13, 2)
+    stroke(x - 5, y + 13, x - 5, y - 13, 2)
+  }
+  stroke(130, 43, 261, 43)
+  circle(274, 43, 13)
+  stroke(270, 48, 274, 37, 1)
+  stroke(274, 37, 278, 48, 1)
+  stroke(272, 44, 276, 44, 1)
+  stroke(287, 43, 414, 43)
+  stroke(130, 43, 130, 63, 2)
+  circle(130, 65, 2)
+  stroke(130, 65, 141, 84, 2)
+  stroke(130, 84, 130, 127, 2)
+  stroke(115, 127, 145, 127, 2)
+  stroke(122, 139, 138, 139, 2)
+  stroke(130, 139, 130, 243, 2)
+  stroke(199, 43, 199, 131)
+  voltmeter(199, 143, 12)
+  stroke(199, 155, 199, 243)
+  stroke(360, 43, 360, 63, 2)
+  resistor(360, 76)
+  stroke(360, 89, 360, 167, 2)
+  resistor(360, 180)
+  stroke(360, 193, 360, 243, 2)
+  stroke(328, 180, 354, 180, 2)
+  stroke(348, 176, 354, 180, 2)
+  stroke(348, 184, 354, 180, 2)
+  stroke(328, 180, 328, 208, 2)
+  stroke(328, 208, 360, 208, 2)
+  stroke(130, 243, 414, 243)
+  stroke(360, 116, 414, 116)
+  stroke(414, 43, 414, 65)
+  voltmeter(414, 76, 11)
+  stroke(414, 87, 414, 168)
+  voltmeter(414, 180, 12)
+  stroke(414, 192, 414, 243)
+  return photo
+}

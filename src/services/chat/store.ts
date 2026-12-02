@@ -30,7 +30,7 @@ import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
 import { streamCustomMessage } from '../api/customProvider.js'
-import { uploadedToolStream } from '../api/uploadedToolStream.js'
+import { uploadedToolStream, UploadedToolFormatError } from '../api/uploadedToolStream.js'
 import { PhotoReadingFormatError, photoReadingStream } from '../api/photoReadingStream.js'
 import { createPhotoDrawingChecks } from '../photoDrawingCheck.js'
 import type {
@@ -41,7 +41,7 @@ import type {
   ToolResultBlockParam,
   ToolUseBlockParam,
 } from '../api/types.js'
-import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
+import { extractFileIds, getFileErrorCode, isRetryableApiError, isTransientGenerationError } from '../api/errors.js'
 import {
   cancelUpload,
   checkImageFileIds,
@@ -105,7 +105,7 @@ const photoReadingPrompt = [
   '题干给原图状态下两电表的读数比时，在 referenceReadings 逐项填 {meter,relativeTo,factor} 并用串并联关系选取满足比值的参数；若还说某灯正常发光，它在该状态的电压应等于 ratedVoltage。只有比例没有绝对值时，解答中说明数值用于演示。',
   '逐件核对电阻符号。两端出线的空白矩形若为定值或待测电阻，用 resistor；单独标有电阻箱或带调节斜箭头的两端电阻箱用 resistanceBox；滑片另有引出线才按 rheostat 追线。题面出现电阻箱一词只指该元件。若原图是带调档旋钮的实物，按铭牌识别。',
   '竖放元件填 top/bottom，横放默认 a 在左。电源按长极板、开关按固定支点填 aSide。沿电阻丝两端中心及滑片箭头尾的外接线分别填 leads.fixedA、fixedB、wiper；未引出填 open。箭尖的滑动接触在元件内部，绕过端面的线有间隙则分开。独立沿母线写 nets，用滑片两端的电阻变化方向复核。',
-  'bridges 填同行跨线的 row、pin 和 above/below；openSwitches 与 bridges 无则填 []。一次交齐即可出图；仅当行序和跨线不足以定位时用 preciseLayout:true。接点有决定性歧义时用 ```circuit 代码块输出 {"action":"clarify","question":"具体的疑点"}。',
+  '滑片旁的 P 是滑动触点自身的标记；testPoints 只登记题图中的独立测点。bridges 填同行跨线的 row、pin 和 above/below；openSwitches 与 bridges 无则填 []。一次交齐即可出图；仅当行序和跨线不足以定位时用 preciseLayout:true。接点有决定性歧义时用 ```circuit 代码块输出 {"action":"clarify","question":"具体的疑点"}。',
 ].join('\n')
 
 const singlePhotoPrompt = [
@@ -989,11 +989,17 @@ export const regenerateReply = (sessionId: string, messageId?: string) => {
   const index =
     messageId === undefined ? path.length - 1 : path.findIndex((m) => m.id === messageId)
   const question = path[index - 1]
-  if (question?.role !== 'user' || path[index]?.role !== 'assistant') {
+  const previous = path[index]
+  if (question?.role !== 'user' || previous?.role !== 'assistant') {
     return
   }
   const history = path.slice(0, index - 1)
   const reply = createReply()
+  // A multi-diagram choice needs the original option-judging protocol on regeneration.
+  if (previous.status === 'error' && previous.photoTiming?.drawingMs !== undefined && previous.workspace?.graphs.length === 1) {
+    reply.workspace = previous.workspace
+    reply.photoTiming = previous.photoTiming
+  }
   updateSession(sessionId, (s) => ({
     ...appendBranch(s, question.id, [reply]),
     updatedAt: Date.now(),
@@ -1538,6 +1544,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             const checks = await createPhotoDrawingChecks(blob, controller.signal)
             upload.photoCheck = checks?.single
             upload.regionMeter = checks?.regionMeter
+            upload.regionLayout = checks?.regionLayout
+            upload.regionResistors = checks?.regionResistors
             upload.printedCells = checks?.cells ?? []
             upload.openBlades = checks?.openBlades ?? []
             upload.printedRheostats = checks?.rheostats ?? []
@@ -1622,6 +1630,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         let previousToolFailure: string | undefined
         let previousDiagram: Record<string, unknown> | undefined
         let retriedPhotoFormat = false
+        let interruptedAnswer: ReplyBlock[] | undefined
+        let answerTextOnly = false
         for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
           let roundStart = reply.blocks.length
           if (round > 0) {
@@ -1639,7 +1649,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           }
           const allowClientTools = round < MAX_TOOL_ROUNDS && !prepared.prefix
           const checkedSingle = Boolean(publishedWorkspace && upload?.photoCheck && !inquiryMode && !upload.needsAnswer && publishedWorkspace.graphs.length === 1)
-          const clientTools = !allowClientTools ? [] : getCircuitClientTools(toolOptions).filter(tool =>
+          const clientTools = !allowClientTools || answerTextOnly ? [] : getCircuitClientTools(toolOptions).filter(tool =>
             !checkedSingle || tool.name === 'verify_circuit' || tool.name === 'explain_fault')
           const readingMessages = upload && (upload.awaitingRead || upload.awaitingDrawing) ? photoMessages : undefined
           if (readingMessages && reply.prefix) {
@@ -1677,13 +1687,15 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             answerPrompt ??= checkedSingle
               ? '你是物理老师。学段：' + schoolStage + '。逐问作答，列必要计算。nets 每组是同一导线节点。闭合后电流方向是按已核接线推算的结果，图上是否标了箭头要看原照。判断短接依据灯两端是否被导线直接连通。需要观察电流时，可提示学生点画布的开关闭合，再点恢复。电压、电阻按题干取值，缺失时用符号。剪断位置有歧义时分线段说明。正文使用“电源正极/负极、左端/右端”等课堂语言，禁止在正文中出现 .a/.b 等内部端口名。'
               : await loadAnswerPrompt()
-            system = answerPrompt
+            system = answerTextOnly
+              ? answerPrompt + '\n本轮电路已经绘制并保留在画布上。直接用正文作答和计算，陈述依据。此轮没有可调用的工具。'
+              : answerPrompt
             answerMessages ??= messagesForAnswer(photoMessages && request.history.length > 0
               ? await prepare(requestWithFiles)
               : prepared)
             contextMessages = answerMessages
           }
-          const requestTools = jsonReading
+          const requestTools = jsonReading || answerTextOnly
             ? []
             : custom || readingMessages || checkedSingle
               ? clientTools
@@ -1786,6 +1798,23 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               }
             }
           } catch (error) {
+            const badAnswerTool = error instanceof UploadedToolFormatError && !upload?.needsAnswer && !inquiryMode && !realLabMode
+            if (stage === 'answer' && publishedWorkspace && reply.photoTiming && !controller.signal.aborted &&
+                !reply.stopReason && (badAnswerTool || isTransientGenerationError(error))) {
+              notePhotoIssue(error.message || '答题响应中断')
+              const partial = reply.blocks.slice(roundStart).filter(b => b.type === 'text' && b.text.trim())
+              if (!interruptedAnswer) {
+                answerTextOnly = badAnswerTool
+                interruptedAnswer = partial
+                reply = { ...reply, blocks: reply.blocks.slice(0, roundStart) }
+                round -= 1 // Replay this request with the same tool budget and verified circuit.
+                continue
+              }
+              if (!partial.length && interruptedAnswer.length) {
+                reply = { ...reply, blocks: [...reply.blocks.slice(0, roundStart), ...interruptedAnswer] }
+              }
+              throw new ApiError(error.kind, { key: 'photoAnswerInterrupted' }, error.status)
+            }
             if (!jsonReading || !(error instanceof PhotoReadingFormatError)) {
               throw error
             }
@@ -1797,6 +1826,10 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             loopMessages.push({ role: 'user', content: '请对照原图重新提交完整 JSON。' + error.message })
             reply = { ...reply, blocks: keepRoundThinking(reply.blocks, roundStart), stopReason: undefined }
             continue
+          }
+          // Keep the retry limit for this answer, but never restore text from a completed tool round.
+          if (interruptedAnswer) {
+            interruptedAnswer = []
           }
           const toolCalls = [...roundBlocks.entries()]
             .sort(([a], [b]) => a - b)

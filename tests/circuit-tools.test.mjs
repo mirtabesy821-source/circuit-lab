@@ -1234,7 +1234,7 @@ test('a paper limiting rheostat leaves its far fixed end free and reaches maximu
     [{ id: 'L', kind: 'lamp', col: 0 }, { id: 'S2', kind: 'switch', aSide: 'left', col: 2 }],
     [{ id: 'R1', kind: 'resistor', col: 0 }, { id: 'S1', kind: 'switch', aSide: 'left', col: 2 }],
     [{ id: 'A', kind: 'ammeter', aSide: 'top', col: 3 }],
-    [{ id: 'R2', kind: 'rheostat', col: 0, leads: { fixedA: 'L.a', fixedB: 'open', wiper: 'E.a' },
+    [{ id: 'R2', kind: 'rheostat', col: 0, leads: { fixedA: 'L.left', fixedB: 'open', wiper: 'E.left' },
        params: { maxResistance: 20 } },
      { id: 'E', kind: 'cell', aSide: 'left', col: 1, params: { voltage: 6 } },
      { id: 'S', kind: 'switch', aSide: 'left', col: 2 }],

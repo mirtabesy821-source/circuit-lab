@@ -5,9 +5,9 @@ import type { ApplianceId } from './contract.js'
 import type { OperatingState } from './inspectCircuit.js'
 import styles from './CircuitCanvas.module.css'
 
-function Switch({ physical, closed }: { physical: boolean; closed: boolean }) {
+function Switch({ physical, closed, bladeBelow }: { physical: boolean; closed: boolean; bladeBelow?: boolean }) {
   return (
-    <>
+    <g transform={bladeBelow ? 'scale(1 -1)' : undefined}>
       <path d={physical ? 'M-38 0 H-19 M19 -8 V0 H38' : 'M-38 0 H-19 M19 0 H38'} />
       {physical && (
         <rect x="-30" y="-7" width="60" height="15" rx="4" fill="#d4d8de" stroke="#727b87" />
@@ -24,7 +24,7 @@ function Switch({ physical, closed }: { physical: boolean; closed: boolean }) {
         <circle cx="-19" cy="0" r={physical ? 4.3 : 3.3} />
         <circle cx="19" cy={physical ? -8 : 0} r={physical ? 4.3 : 3.3} />
       </g>
-    </>
+    </g>
   )
 }
 
@@ -253,7 +253,7 @@ export function CircuitSymbol({
   meterFraction,
   maxResistance,
 }: {
-  part: Omit<Part, 'kind'> & { kind: Part['kind'] | TeachingKind; rotation?: 270; flipped?: boolean; setting?: number }
+  part: Omit<Part, 'kind'> & { kind: Part['kind'] | TeachingKind; rotation?: 270; flipped?: boolean; bladeBelow?: boolean; setting?: number }
   physical: boolean
   closed: boolean
   active: boolean
@@ -286,7 +286,7 @@ export function CircuitSymbol({
     )
   }
   if (kind === 'switch') {
-    return <Switch physical={physical} closed={closed} />
+    return <Switch physical={physical} closed={closed} bladeBelow={part.bladeBelow} />
   }
   if (kind === 'ac' || kind === 'cell') {
     return <Supply ac={kind === 'ac'} physical={physical} bench={benchSupply} />

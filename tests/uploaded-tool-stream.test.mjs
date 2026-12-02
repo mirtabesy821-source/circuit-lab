@@ -680,10 +680,86 @@ for (const [reason, status] of [['stopped', 'stopped'], ['interrupted', 'error']
       if (status === 'stopped') stopReply(useChatStore.getState().activeId)
       throw new TypeError('simulated interrupted request')
     })
+    assert.equal(drawingsAtRequest.length, status === 'stopped' ? 3 : 4)
     const shown = drawingsAtRequest[2]
     assert.equal(shown?.graphs[0].title, circuit.title)
     assert.equal(reply.status, status)
     assert.equal(currentWorkspace(), shown)
+  })
+}
+
+const incompleteMessage = 'The model failed to generate a complete response. Please retry.'
+function incompleteAnswer(partial = '') {
+  const frames = [
+    { type: 'message_start', message: { role: 'assistant' } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: partial } },
+    { type: 'error', error: { type: 'api_error', message: incompleteMessage } },
+  ]
+  return new Response(frames.map(e => 'event: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n').join(''),
+    { headers: { 'Content-Type': 'text/event-stream' } })
+}
+
+test('an incomplete photo answer retries only its answer round and replaces the partial text', async t => {
+  const { reply, requests, drawingsAtRequest } = await sendPhoto(t,
+    round => round === 2 ? incompleteAnswer('中断的一句') : [finalText], readWithDrawing(circuit))
+  assert.equal(reply.status, 'done', reply.error?.message)
+  assert.equal(conversationText(reply), finalText)
+  assert.equal(requests.length, 3)
+  assert.deepEqual(requests[1].messages, requests[2].messages)
+  assert.equal(drawingsAtRequest[1], drawingsAtRequest[2])
+  assert.equal(reply.photoTiming.requestsToDrawing, 1)
+})
+
+test('two interrupted answers keep the partial explanation and a manual retry reuses the drawing', async t => {
+  const partial = '两灯的接线已经核对。'
+  const { sessionId, reply, requests } = await sendPhoto(t,
+    round => round === 2 ? incompleteAnswer(partial) : round === 3 ? incompleteAnswer() : [finalText],
+    readWithDrawing(circuit))
+  assert.equal(requests.length, 3)
+  assert.equal(reply.status, 'error')
+  assert.equal(reply.error.localMessage.key, 'photoAnswerInterrupted')
+  assert.equal(conversationText(reply), partial)
+  const before = currentWorkspace()
+  regenerateReply(sessionId, reply.id)
+  await t.waitFor(() => assert.equal(Object.keys(useChatStore.getState().streaming).length, 0))
+  assert.equal(requests.length, 4)
+  assert.ok(JSON.stringify(requests[3].messages).includes('已验图的接线'))
+  assert.equal(currentWorkspace(), before)
+  assert.equal(conversationText(useChatStore.getState().sessionCache[sessionId].messages.at(-1)), finalText)
+})
+
+test('an invalid tool envelope in a verified answer retries as prose on the same diagram', async t => {
+  const { reply, requests, drawingsAtRequest } = await sendPhoto(t,
+    round => round === 2 ? ['准备分析。' + envelope] : [finalText], readWithDrawing(circuit))
+  assert.equal(reply.status, 'done', reply.error?.message)
+  assert.equal(conversationText(reply), finalText)
+  assert.equal(requests.length, 3)
+  assert.equal(requests[2].tools?.length ?? 0, 0)
+  assert.equal(drawingsAtRequest[1], drawingsAtRequest[2])
+})
+
+test('a rejected key during a photo answer is reported without an automatic retry', async t => {
+  const { reply, requests } = await sendPhoto(t,
+    () => Response.json({ error: { type: 'authentication_error', message: 'Invalid key' } }, { status: 401 }),
+    readWithDrawing(circuit))
+  assert.equal(requests.length, 2)
+  assert.equal(reply.error.status, 401)
+})
+
+for (const [name, response] of [
+  ['an overloaded generator', () => new Response(
+    'event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"Busy"}}\n\n',
+    { headers: { 'Content-Type': 'text/event-stream' } })],
+  ['an interrupted response body', () => new Response(new ReadableStream({
+    start(controller) { controller.error(new TypeError('Connection lost')) },
+  }), { headers: { 'Content-Type': 'text/event-stream' } })],
+  ['an HTTP generation failure', () => Response.json({ error: { message: incompleteMessage } }, { status: 422 })],
+]) {
+  test(name + ' retries the answer on the published circuit', async t => {
+    const { reply, requests } = await sendPhoto(t, round => round === 2 ? response() : [finalText], readWithDrawing(circuit))
+    assert.equal(requests.length, 3)
+    assert.equal(reply.status, 'done', reply.error?.message)
+    assert.equal(conversationText(reply), finalText)
   })
 }
 

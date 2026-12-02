@@ -1970,6 +1970,7 @@ function Circuit({
                                 data-edit-detail={
                                   (!physical &&
                                     (p.auxiliary ||
+                                      (!variantView && p.meterPolarity === 'unmarked' && activeInspection.meters.get(p.id) !== '反向偏转') ||
                                       (connectedPins[i] &&
                                         ['cell', 'switch', 'lamp', 'resistor', 'rheostat', 'changeover'].includes(p.kind)))) ||
                                   undefined

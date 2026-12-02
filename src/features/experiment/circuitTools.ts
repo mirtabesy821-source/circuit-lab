@@ -29,6 +29,7 @@ import { adjustmentFor } from './teachingParts.js'
 import { compactCircuitLayout, layoutTextbookCircuit } from './textbookLayout.js'
 import { routeCircuit } from './wireRoute.js'
 import { composeTerminals, terminalFields } from './terminalCircuit.js'
+import type { PrintedLayout } from './printedLayout.js'
 import { completePartialCircuit } from './completePartialCircuit.js'
 import { questionCases, verifyQuestion } from './questionChecks.js'
 import { visualRows, type UploadedCircuits } from './uploadedCircuits.js'
@@ -604,12 +605,12 @@ function parseComposeItem(raw: unknown, allowSupplyProps: boolean): ComposeItem 
   }
 }
 
-export function composeCircuit(raw: unknown): CircuitGraph {
+export function composeCircuit(raw: unknown, printed?: PrintedLayout): CircuitGraph {
   if (!isRecord(raw) || typeof raw.title !== 'string' || !raw.title.trim() || raw.title.length > 60) {
     throw new Error('compose_circuit 需要 1–60 字的 title')
   }
   if (raw.components !== undefined || raw.nets !== undefined) {
-    return composeTerminals(raw, raw.title.trim())
+    return composeTerminals(raw, raw.title.trim(), printed)
   }
   if (!Array.isArray(raw.branches) || raw.branches.length < 1 || raw.branches.length > 6) {
     throw new Error('compose_circuit 需要 1 至 6 条支路（branches）')
@@ -1053,9 +1054,9 @@ export function composeCircuit(raw: unknown): CircuitGraph {
   }
 }
 
-function buildGraphFromSpec(raw: unknown): CircuitGraph {
+function buildGraphFromSpec(raw: unknown, printed?: PrintedLayout): CircuitGraph {
   if (isRecord(raw) && (raw.components !== undefined || raw.nets !== undefined)) {
-    return composeCircuit(raw)
+    return composeCircuit(raw, printed)
   }
   if (isRecord(raw) && Array.isArray(raw.edits)) {
     if (typeof raw.title !== 'string' || !raw.title.trim() || raw.title.length > 60) {
@@ -1388,7 +1389,7 @@ export function executeCircuitTool(
           }
         }
       }
-      const graph = composeCircuit(input)
+      const graph = composeCircuit(input, upload?.layoutFor(0))
       const shouldAutoComplete = Boolean(upload?.awaitingDrawing && !upload.isChoice && !options?.realLabMode)
       let next: Workspace
       if (input.mode === 'append') {
@@ -1469,11 +1470,12 @@ export function executeCircuitTool(
           }
         }
       }
-      const graphs = input.circuits.map((spec) =>
+      const graphs = input.circuits.map((spec, i) =>
         buildGraphFromSpec(
           preserve && isRecord(spec) && Array.isArray(spec.edits) && spec.rearrange === undefined
             ? { ...spec, rearrange: false }
-            : spec
+            : spec,
+          upload?.layoutFor(i)
         )
       )
       const cases = new Map(input.circuits.map((spec, i) => [i, spec.cases] as const))

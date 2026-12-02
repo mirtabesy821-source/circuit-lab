@@ -82,8 +82,10 @@ const partFields = fields(
   {
     rotation: (v): 270 => (v === 270 ? 270 : invalid()),
     flipped: boolean,
+    bladeBelow: boolean,
     sourceSymbol: oneOf('plates', 'dc'),
     excludeBurnout: boolean,
+    meterPolarity: oneOf('unmarked', 'specified'),
     setting: count,
     auxiliary: boolean,
     nodeLabel: string,

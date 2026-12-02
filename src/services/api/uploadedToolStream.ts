@@ -1,6 +1,13 @@
 import { createId } from '../../utils/id.js'
 import { dsmlPrefixLength, dsmlStart, parseDsmlCalls } from './dsml.js'
 import type { ClientToolDefinition, MessageStreamEvent } from './types.js'
+import { ApiError } from './client.js'
+
+export class UploadedToolFormatError extends ApiError {
+  constructor() {
+    super('protocol', '模型返回的绘图指令不完整或与当前步骤不符，请重试。')
+  }
+}
 
 /** Some model responses serialize a tool call in a text block. Only a whole, allowed
  * assistant call can enter the native tool path. Never publish its text to chat. */
@@ -59,7 +66,7 @@ export async function* uploadedToolStream(
             ? parseDsmlCalls(envelope.join(''), new Set(tools.map(tool => tool.name)))
             : undefined
           if (!calls) {
-            throw new Error('模型返回的绘图指令不完整或与当前步骤不符，请重试。')
+            throw new UploadedToolFormatError()
           }
           for (const { name, input } of calls) {
             const index = ++maxIndex

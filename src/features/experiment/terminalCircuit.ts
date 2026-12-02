@@ -10,6 +10,8 @@ import {
 } from './editorGraph.js'
 import { portsFor } from './teachingParts.js'
 import { layoutTextbookCircuit } from './textbookLayout.js'
+import { tracePrintedCircuit } from './printedWires.js'
+import type { PrintedLayout } from './printedLayout.js'
 
 const roles: Partial<Record<Kind, Record<string, string>>> = {
   rheostat: { fixedA: 'a', fixedB: 'b', wiper: 'c' },
@@ -305,7 +307,7 @@ function resolveNets(rawNets: unknown[], names: Map<string, string>): string[][]
   })
 }
 
-export function composeTerminals(raw: Record<string, unknown>, title: string): CircuitGraph {
+export function composeTerminals(raw: Record<string, unknown>, title: string, printed?: PrintedLayout): CircuitGraph {
   if (
     !Array.isArray(raw.components) ||
     !raw.components.length ||
@@ -656,6 +658,13 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
     })
   )
 
+  if (printed) {
+    const opticalHints = hints.map(h => ({ ...h, pin: names.get(h.pin) ?? h.pin }))
+    const traced = tracePrintedCircuit(graph, parsedNets, printed, opticalHints)
+    if (traced) {
+      return applyTestPointLabels(traced, testPointHints, positions)
+    }
+  }
   const wiring: Edit[] = []
   const partIds = new Set(graph.parts.map((p) => p.id))
   const junctionCoords = new Set<string>()
@@ -1250,7 +1259,10 @@ export function composeTerminals(raw: Record<string, unknown>, title: string): C
     }
   }
 
-  let builtGraph: CircuitGraph = { ...applyEdits(graph, wiring), changes: undefined }
+  return applyTestPointLabels({ ...applyEdits(graph, wiring), changes: undefined }, testPointHints, positions)
+}
+
+function applyTestPointLabels(builtGraph: CircuitGraph, testPointHints: TestPointHint[], positions: Record<string, PinInfo>) {
   if (testPointHints.length > 0) {
     const parts = builtGraph.parts.map((p) => ({ ...p }))
     let wires = [...builtGraph.wires]

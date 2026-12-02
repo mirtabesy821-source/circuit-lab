@@ -161,6 +161,7 @@ export const en = {
   readingLink: 'Reading',
   commonNetworkErrorToast: 'Network Error. Please check your network status.',
   replyTimedOut: 'The model stopped responding. Please try again.',
+  photoAnswerInterrupted: 'Your circuit has been kept. The model could not finish the explanation after a retry. Please try again.',
   replyInvalidApiKey:
     'The API Key is invalid or has been deleted. Please replace it and try again.',
   replyInsufficientBalance: 'Insufficient account balance. Please top up and try again.',

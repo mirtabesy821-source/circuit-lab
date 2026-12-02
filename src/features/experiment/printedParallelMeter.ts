@@ -22,7 +22,7 @@ const circleSamples = Array.from({ length: 40 }, (_, i) => {
   return [Math.cos(angle), Math.sin(angle)]
 })
 
-function cropInk(raster: Raster, region: PhotoRegion): Mask | undefined {
+export function cropInk(raster: Raster, region: PhotoRegion): Mask | undefined {
   if (region.length !== 4 || !region.every((v) => Number.isFinite(v) && v >= 0 && v <= 1000)) {
     return
   }

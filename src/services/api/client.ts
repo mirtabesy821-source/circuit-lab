@@ -38,7 +38,8 @@ export class ApiError extends Error {
   constructor(
     readonly kind: ApiErrorKind,
     message: string | TranslationMessage,
-    readonly status?: number
+    readonly status?: number,
+    readonly providerType?: string
   ) {
     super(typeof message === 'string' ? message : translate(message.key, message.params))
     this.name = 'ApiError'
@@ -171,6 +172,10 @@ export async function* streamMessage(
     }
   } catch (error) {
     throwIfAborted(deadline.signal)
+    // A fetch body can reject with TypeError after headers and earlier SSE frames have arrived.
+    if (error instanceof TypeError) {
+      throw new ApiError('network', error.message)
+    }
     throw error
   } finally {
     deadline.dispose()
@@ -225,7 +230,7 @@ async function* receiveMessage(
       }
     }
     if (isErrorBody(payload)) {
-      throw new ApiError('stream', payload.error.message)
+      throw new ApiError('stream', payload.error.message, undefined, payload.error.type)
     }
     if (eventName === 'error') {
       throw new ApiError('stream', data)

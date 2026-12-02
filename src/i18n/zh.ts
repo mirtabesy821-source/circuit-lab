@@ -157,6 +157,7 @@ export const zh = {
   readingLink: '正在阅读',
   commonNetworkErrorToast: '网络异常，请检查你的网络状况',
   replyTimedOut: '长时间未收到模型响应，请重试。',
+  photoAnswerInterrupted: '电路图已保留。模型重试后仍未完成解析，请点击重试。',
   replyInvalidApiKey: 'API Key 无效或已被删除，请更换后重试',
   replyInsufficientBalance: '账户余额不足，请充值后重试',
   replyRateLimited: '请求过于频繁，请稍后再试',

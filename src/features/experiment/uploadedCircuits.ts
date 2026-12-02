@@ -6,6 +6,8 @@ import { terminalFields } from './terminalCircuit.js'
 import { portsFor } from './teachingParts.js'
 import type { PhotoDrawingCheck } from './checkPrintedWiring.js'
 import type { PhotoRegion, printedParallelMeter } from './printedParallelMeter.js'
+import type { PrintedLayout } from './printedLayout.js'
+import { placePrintedParts } from './paperPlacement.js'
 import type { PrintedCell } from './printedCells.js'
 import type { OpenBlade } from './printedSwitches.js'
 import type { PrintedFixed, PrintedRheostat } from './printedRheostats.js'
@@ -50,7 +52,7 @@ const readSource: ClientToolDefinition = {
             },
             region: {
               type: 'array', minItems: 4, maxItems: 4, items: { type: 'number', minimum: 0, maximum: 1000 },
-              description: '相对于整张原照以 0–1000 填 [左,上,右,下]，只框本图的完整导线与元件。当提供极板像素记录或有多幅图时必须填写。',
+              description: '相对于整张原照以 0–1000 填 [左,上,右,下]，框入本图的完整导线、元件和最外侧接点。平台据此量取元件间距；同页多题分别取所问题图的范围。',
             },
             rows: {
               type: 'array',
@@ -193,7 +195,7 @@ function observedComponent(raw: unknown) {
     throw new Error(`${id} 的 name 需要文字，params 需要参数对象，setting 需要整数。`)
   }
   return {
-    id, kind, aSide: aSide as ASide | undefined, name, params, setting, leads, meterPolarity, boxCaption,
+    id, kind, aSide: aSide as ASide | undefined, name, params, setting, leads, meterPolarity: meterPolarity as Piece['meterPolarity'], boxCaption,
     sourceSymbol: sourceSymbol as Piece['sourceSymbol'], excludeBurnout,
     ...(col !== undefined ? { col: col as number } : {}),
     ...(aSide === 'right' || aSide === 'top' ? { flipped: true } : {}),
@@ -216,7 +218,7 @@ function physicalPin(pin: unknown, parts?: ReturnType<typeof observedComponent>[
   return match[1] + (index === 0 ? '.a' : '.b')
 }
 
-function verifyRheostatLeads(id: string, leads: unknown, nets: string[][], testPoints: unknown) {
+function verifyRheostatLeads(id: string, leads: unknown, nets: string[][], testPoints: unknown, parts: ReturnType<typeof observedComponent>[]) {
   if (!record(leads)) {
     throw new Error(`${id} 请分别追踪电阻丝两端和滑片引线，填写 leads.fixedA、fixedB、wiper；悬空填 open。`)
   }
@@ -228,7 +230,7 @@ function verifyRheostatLeads(id: string, leads: unknown, nets: string[][], testP
   const pinsByLead = { fixedA: [id + '.a'], fixedB: [id + '.b'], wiper: twoLeads ? [c] : [c, d],
     ...(twoLeads && { secondWiperLead: [d] }) }
   for (const [role, pins] of Object.entries(pinsByLead)) {
-    const target = leads[role]
+    const target = physicalPin(leads[role], parts)
     const groups = nets.filter(group => pins.some(pin => group.includes(pin)))
     const points = Array.isArray(testPoints) ? testPoints.filter(p => record(p) && pins.includes(p.pin as string)) : []
     const matches = target === 'open' ? !groups.length && !points.length : typeof target === 'string' &&
@@ -397,6 +399,8 @@ export class UploadedCircuits {
   private readonly inquiry: boolean
   photoCheck?: PhotoDrawingCheck
   regionMeter?: (region: PhotoRegion) => ReturnType<typeof printedParallelMeter>
+  regionLayout?: (region: PhotoRegion) => PrintedLayout | undefined
+  regionResistors?: (region: PhotoRegion) => { rheostats: PrintedRheostat[]; fixed: PrintedFixed[] }
   printedCells: PrintedCell[] = []
   openBlades: OpenBlade[] = []
   printedRheostats: PrintedRheostat[] = []
@@ -410,6 +414,22 @@ export class UploadedCircuits {
 
   get isChoice() {
     return this.choice
+  }
+  layoutFor(index: number) {
+    const region = this.diagrams[index]?.region
+    const layout = region && this.regionLayout?.(region)
+    if (!layout || !region) {
+      return undefined
+    }
+    const [left, top, right, bottom] = region
+    const anchors = [
+      ...this.printedCells.map(p => ({ ...p, kind: 'cell' as const })),
+      ...this.openBlades.map(p => ({ ...p, kind: 'switch' as const })),
+      ...this.plainResistors.map(p => ({ ...p, kind: 'resistor' as const })),
+      ...this.printedRheostats.map(p => ({ ...p, kind: 'rheostat' as const })),
+    ].filter(p => p.x >= left && p.x <= right && p.y >= top && p.y <= bottom)
+    const local = layout.anchors ?? []
+    return { ...layout, anchors: [...local, ...anchors.filter(p => !local.some(mark => mark.kind === p.kind))] }
   }
   get needsAnswer() {
     return this.choice && this.drawn && !this.inquiry
@@ -631,11 +651,18 @@ export class UploadedCircuits {
           throw new Error('沿这些未接端子复查原图：' + missing.join('、') + '。面对面的两端间一段直导线也要写成一个 net；确实无引线的端子逐个写入 unwiredPins。')
         }
       }
-      for (const part of components ?? []) {
-        if (part.kind === 'rheostat') {
-          verifyRheostatLeads(part.id, part.leads, nets, d.testPoints)
+      // P printed beside a wired slider labels its moving contact. The symbol already carries that label.
+      const testPoints = Array.isArray(d.testPoints) ? d.testPoints.filter(point => {
+        if (!record(point) || point.label !== 'P' || typeof point.pin !== 'string' || !pins.includes(point.pin)) {
+          return true
         }
-      }
+        return !components?.some(p => p.kind === 'rheostat' && [p.id + '.c', p.id + '.d'].includes(point.pin as string))
+      }) : d.testPoints
+      components?.forEach(part => {
+        if (part.kind === 'rheostat') {
+          verifyRheostatLeads(part.id, part.leads, nets, d.testPoints, components)
+        }
+      })
       const switchIds = components?.filter(p => p.kind === 'switch').map(p => p.id) ?? ids
       const openSwitches = !structured && d.openSwitches === undefined ? [] : d.openSwitches
       if (!Array.isArray(openSwitches) || new Set(openSwitches).size !== openSwitches.length ||
@@ -666,7 +693,7 @@ export class UploadedCircuits {
         ...(resistanceRatios && { resistanceRatios }),
         ...(d.region !== undefined ? { region: readRegion(d.region, d.label) } : {}),
         ...(components && { components, bridges: d.bridges, preciseLayout: d.preciseLayout === true }),
-        ...(d.testPoints !== undefined && { testPoints: d.testPoints }),
+        ...(testPoints !== undefined && { testPoints }),
         ...(this.photoCheck && diagrams.length === 1 && typeof d.rowGapRatio === 'number' && { rowGapRatio: d.rowGapRatio }),
       }
     })
@@ -676,20 +703,23 @@ export class UploadedCircuits {
     for (const diagram of observations) {
       const cells = diagram.components?.filter(p => p.kind === 'cell')
       const boxes = diagram.components?.filter(p => p.kind === 'resistanceBox')
-      if (boxes?.length && this.plainResistors.length && diagram.components) {
+      const measured = diagram.region && this.regionResistors?.(diagram.region)
+      const fixedMarks = measured?.fixed ?? this.plainResistors
+      const sliderMarks = measured?.rheostats ?? this.printedRheostats
+      if (boxes?.length && fixedMarks.length && diagram.components) {
         if (!diagram.region) { throw new Error('请填写本图的整页 region，以便核对普通电阻和电阻箱。') }
         const [l, t, r, b] = diagram.region
-        const plain = this.plainResistors.filter(p => p.x >= l && p.x <= r && p.y >= t && p.y <= b)
+        const plain = fixedMarks.filter(p => p.x >= l && p.x <= r && p.y >= t && p.y <= b)
         const other = diagram.components.filter(p => ['resistor', 'rheostat', 'thermistor', 'photoresistor'].includes(p.kind))
         if (plain.length > other.length + boxes.filter(p => p.boxCaption).length && plain.length <= other.length + boxes.length) {
           throw new Error('原图检测到 ' + plain.length + ' 个双端普通电阻框。请核对各自的调节箭头：普通或待测定值电阻填 resistor，只有电阻箱才填 resistanceBox。若题干明确把无箭头符号指定为电阻箱，在对应元件的 boxCaption 抄出原文。')
         }
       }
       const rheostats = diagram.components?.filter(p => p.kind === 'rheostat')
-      if (this.printedRheostats.length && rheostats?.length === 1) {
+      if ((sliderMarks.length || this.regionResistors) && rheostats?.length === 1) {
         if (!diagram.region) { throw new Error('请填写本图的整页 region，以核对滑片与固定端引线。') }
         const [l, t, r, b] = diagram.region
-        const matches = this.printedRheostats.filter(p => p.x >= l && p.x <= r && p.y >= t && p.y <= b)
+        const matches = sliderMarks.filter(p => p.x >= l && p.x <= r && p.y >= t && p.y <= b)
         if (matches.length === 1) { verifyPrintedRheostat(diagram, rheostats[0], matches[0], cells) }
       }
       if (!this.printedCells.length || cells?.length !== 1) {
@@ -710,7 +740,7 @@ export class UploadedCircuits {
         cells[0].sourceSymbol = 'plates'
       }
       const fixed = diagram.components?.filter(p => p.kind === 'resistor')
-      const marks = this.plainResistors.filter(inside)
+      const marks = fixedMarks.filter(inside)
       if (fixed?.length === 1 && marks.length === 1 && matches.length === 1) {
         for (const hit of marks[0].battery.filter(c => c.x === matches[0].x && c.y === matches[0].y)) {
           const pin = fixed[0].id + (hit.pin === (fixed[0].aSide ?? 'left') ? '.a' : '.b')
@@ -739,19 +769,41 @@ export class UploadedCircuits {
     }
     graphs = graphs.map((g, i) => {
       const { label, rows, nets, openSwitches, components } = this.diagrams[i]
-      const annotations = new Map(components?.filter(p => p.sourceSymbol || p.excludeBurnout).map(p => [p.id, p]))
+      const annotations = new Map(components?.filter(p => p.sourceSymbol || p.excludeBurnout || p.meterPolarity).map(p => [p.id, p]))
       if (annotations.size) {
         g = { ...g, parts: g.parts.map(part => {
           const seen = annotations.get(part.id)
           return seen ? { ...part, ...(seen.sourceSymbol && { sourceSymbol: seen.sourceSymbol }),
+            ...(seen.meterPolarity && { meterPolarity: seen.meterPolarity }),
             ...(seen.excludeBurnout && { excludeBurnout: true }) } : part
         }) }
+      }
+      const region = this.diagrams[i].region
+      if (region && components && this.openBlades.length) {
+        const switches = components.filter(p => p.kind === 'switch' && openSwitches.includes(p.id))
+        const marks = this.openBlades.filter(m => m.x >= region[0] && m.x <= region[2] && m.y >= region[1] && m.y <= region[3])
+        const below = switches.filter(p => {
+          const matches = marks.filter(m => m.hinge === p.aSide)
+          return matches.length === 1 && matches[0].bladeBelow && switches.filter(s => s.aSide === p.aSide).length === 1
+        }).map(p => p.id)
+        if (below.length) {
+          g = { ...g, parts: g.parts.map(p => below.includes(p.id) ? { ...p, bladeBelow: true } : p) }
+        }
       }
       if (graphs.length > 1 && g.title !== label) {
         throw new Error('第 ' + (i + 1) + ' 图的 title 应为 ' + label)
       }
       if (JSON.stringify(visualRows(g)) !== JSON.stringify(rows)) {
-        throw new Error(label + ' 的元件排布与读图记录不符，应为 ' + JSON.stringify(rows))
+        // The model can split slightly staggered symbols into separate rows on the same paper rail.
+        const parts = g.parts.filter(p => p.kind !== 'junction' && !p.auxiliary)
+        const paper = this.layoutFor(i)
+        const measured = paper && placePrintedParts(parts, paper)
+        if (!measured || !parts.every(p => {
+          const center = measured.centers.get(p.id)
+          return center && Math.abs(center.x - p.x) <= 2 && Math.abs(center.y - p.y) <= 2
+        })) {
+          throw new Error(label + ' 的元件排布与读图记录不符，应为 ' + JSON.stringify(rows))
+        }
       }
       for (const seen of components ?? []) {
         const part = g.parts.find(p => p.id === seen.id)

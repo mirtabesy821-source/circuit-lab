@@ -9,8 +9,8 @@ import { MessageFile } from '../messages/MessageFile.js'
 import { Markdown } from '../markdown/Markdown.js'
 import styles from './CanvasWorkspace.module.css'
 
-const assistantContent = (message: AssistantMessage) => ({
-  text: conversationText(message) || describeReply(message)?.text || '',
+const assistantContent = (message: AssistantMessage, latest = false) => ({
+  text: conversationText(message) || (latest && message.status === 'error' ? '' : describeReply(message)?.text) || '',
   thinking: message.stopReason === 'refusal' || message.thinking === false ? '' : message.blocks
     .filter(block => block.type === 'thinking')
     .map(block => block.thinking.trim())
@@ -111,7 +111,7 @@ export function CircuitConversation({ session, open }: { session?: Session; open
   const log = useRef<HTMLDivElement>(null)
   const positionedId = useRef<string>()
   const latest = messages.at(-1)
-  const latestReply = latest?.role === 'assistant' ? assistantContent(latest) : undefined
+  const latestReply = latest?.role === 'assistant' ? assistantContent(latest, true) : undefined
   const replyId = latestReply?.text || latestReply?.thinking ? latest?.id : undefined
   const anchorId = replyId ?? messages.findLast((message) => message.role === 'user')?.id
 

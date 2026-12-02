@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { test } from 'node:test'
-import { paper, schematic, threeLampPaper } from './fixtures/printed-paper.mjs'
+import { meteredRheostatPaper, paper, schematic, threeLampPaper } from './fixtures/printed-paper.mjs'
 
 const resolver = registerHooks({
   resolve(id, context, next) {
@@ -10,14 +10,61 @@ const resolver = registerHooks({
 })
 const { checkPrintedWiring } = await import('../src/features/experiment/checkPrintedWiring.ts')
 const { diagramRegions } = await import('../src/features/experiment/diagramRegions.ts')
+const { printedLayout } = await import('../src/features/experiment/printedLayout.ts')
 const { printedCells } = await import('../src/features/experiment/printedCells.ts')
 const { printedOpenBlades } = await import('../src/features/experiment/printedSwitches.ts')
 const { printedResistors } = await import('../src/features/experiment/printedRheostats.ts')
 const { UploadedCircuits } = await import('../src/features/experiment/uploadedCircuits.ts')
 const { executeCircuitTool } = await import('../src/features/experiment/circuitTools.ts')
-const { emptyWorkspace } = await import('../src/features/experiment/editorGraph.ts')
+const { applyEdits, emptyWorkspace } = await import('../src/features/experiment/editorGraph.ts')
+const { inspectCircuit } = await import('../src/features/experiment/inspectCircuit.ts')
 const { photoReadingStream, PhotoReadingFormatError } = await import('../src/services/api/photoReadingStream.ts')
 resolver.deregister()
+
+test('uploaded meter branches follow a wide printed diagram and preserve the rheostat response', () => {
+  const page = meteredRheostatPaper()
+  const upload = new UploadedCircuits(false)
+  upload.regionLayout = region => printedLayout(page, region)
+  upload.printedCells = printedCells(page)
+  upload.openBlades = printedOpenBlades(page)
+  const symbols = printedResistors(page, [{ x: 0, y: 0, width: page.width, height: page.height }], upload.printedCells)
+  upload.plainResistors = symbols.fixed
+  upload.printedRheostats = symbols.rheostats
+  upload.openBlades = printedOpenBlades(page)
+  const part = (id, kind, col, aSide = 'top', extra) => ({ id, kind, col, aSide, ...extra })
+  const rows = [
+    [part('G', 'ammeter', 2, 'left')],
+    [part('K', 'switch', 0), part('Rx', 'resistor', 3), part('U1', 'voltmeter', 4)],
+    [part('B', 'cell', 0, 'top', { params: { voltage: 12, internalResistance: 2 } }), part('U', 'voltmeter', 1)],
+    [part('Rp', 'rheostat', 3, 'top', { leads: { fixedA: 'Rx.bottom', fixedB: 'B.bottom', wiper: 'Rp.b' } }),
+      part('U2', 'voltmeter', 4)],
+  ]
+  const nets = [['K.top', 'U.top', 'G.left'], ['G.right', 'Rx.top', 'U1.top'],
+    ['Rx.bottom', 'U1.bottom', 'Rp.a', 'U2.top'], ['B.bottom', 'U.bottom', 'Rp.b', 'Rp.c', 'U2.bottom'],
+    ['B.top', 'K.bottom']]
+  const result = executeCircuitTool('read_uploaded_circuits', { choice: false, diagrams: [{
+    label: '测量路端电压', region: [230, 95, 920, 925], rows, nets, openSwitches: ['K'], bridges: [],
+    testPoints: [{ label: 'P', pin: 'Rp.c' }],
+  }] }, emptyWorkspace(), { upload })
+  assert.equal(result.isError, false, result.output)
+  const graph = result.workspace.graphs[0]
+  assert.equal(graph.parts.find(p => p.id === 'K').bladeBelow, true)
+  const cycled = applyEdits(graph, [{ op: 'set', id: 'K', closed: true }, { op: 'set', id: 'K', closed: false }])
+  assert.deepEqual(cycled.parts.find(p => p.id === 'K'), graph.parts.find(p => p.id === 'K'))
+  assert.deepEqual(cycled.wires, graph.wires)
+  const reading = setting => inspectCircuit(applyEdits(graph, [{ op: 'set', id: 'K', closed: true },
+    { op: 'adjust', id: 'Rp', value: setting }])).metrics
+  const before = reading(20), after = reading(80)
+  const diff = (id, field) => after.get(id)[field] - before.get(id)[field]
+  assert.ok(diff('G', 'current') < 0 && diff('U1', 'voltage') < 0)
+  assert.ok(diff('U2', 'voltage') > 0 && diff('U', 'voltage') > 0)
+  assert.ok(Math.abs(diff('U', 'voltage') / diff('G', 'current') + 2) < 1e-4)
+  const meters = Object.fromEntries(graph.parts.filter(p => ['ammeter', 'voltmeter'].includes(p.kind)).map(p => [p.id, p]))
+  // Compare distances as fractions of the voltmeter separation so the checks are independent of zoom.
+  const span = meters.U1.x - meters.U.x
+  assert.ok(Math.abs((meters.G.x - meters.U.x) / span - (274 - 199) / (414 - 199)) < 0.09)
+  assert.ok(Math.abs((meters.U2.y - meters.U1.y) / span - (180 - 76) / (414 - 199)) < 0.11)
+})
 
 test('sloping open blades on both axes are distinct from an empty wire gap and closed baseline', () => {
   const page = paper(185, 135)
@@ -82,7 +129,7 @@ test('paper traces distinguish a free end beside a passing wiper wire from a rea
     assert.deepEqual(evidence.battery.map(p => [p.pin, p.pole]), tied ? [['wiper', '+'], ['right', '+']] : [['wiper', '+']])
     const source = (fixedB, net) => {
       const upload = new UploadedCircuits(false)
-      upload.printedRheostats = [evidence]
+      upload.regionResistors = () => ({ rheostats: [evidence], fixed: [] })
       const rows = [[{ id: 'R', kind: 'rheostat', leads: { fixedA: 'E.b', fixedB, wiper: 'E.a' } }],
         [{ id: 'E', kind: 'cell', aSide: 'right' }]]
       return () => upload.read({ choice: false, diagrams: [{ label: '图', region: [0, 0, 1000, 1000],
@@ -126,9 +173,16 @@ test('meter polarity uses a closed-switch copy for unmarked meters and preserves
   const reversed = draw('unmarked', false)
   assert.equal(reversed.isError, true)
   assert.match(reversed.output, /A、V 反向偏转/)
-  for (const correct of [draw('unmarked', true), draw('specified', false)]) {
+  for (const [marking, positive] of [['unmarked', true], ['specified', false]]) {
+    const correct = draw(marking, positive)
     assert.equal(correct.isError, false, correct.output)
-    assert.equal(correct.workspace.graphs[0].parts.find(p => p.id === 'S').closed, false)
+    const graph = correct.workspace.graphs[0]
+    assert.equal(graph.parts.find(p => p.id === 'S').closed, false)
+    const closed = inspectCircuit(applyEdits(graph, [{ op: 'set', id: 'S', closed: true }]))
+    for (const id of ['A', 'V']) {
+      assert.equal(graph.parts.find(p => p.id === id).meterPolarity, marking)
+      assert.equal(closed.meters.get(id) === '反向偏转', !positive)
+    }
   }
 })
 

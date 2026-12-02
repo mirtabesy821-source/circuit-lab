@@ -72,6 +72,8 @@ const photo = {
   symptomNote: '检查灯座',
 }
 const graph = workspace.graphs[1]
+graph.parts.find(p => p.kind === 'switch').bladeBelow = true
+graph.parts.push({ ...newPiece('voltmeter', 'V', { x: 120, y: 140 }), meterPolarity: 'unmarked' })
 graph.realLab = {
   ...photo,
   stage: 'hardware_check',
