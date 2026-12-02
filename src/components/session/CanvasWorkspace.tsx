@@ -108,6 +108,7 @@ export const CanvasWorkspace = ({
         <div className={styles.board}>
           <CircuitCanvas
             key={(session?.id ?? 'new') + '/' + (canvas?.drawing?.uploadId ?? '')}
+            centerDrawing={!building && Boolean(canvas?.drawing && canvas.drawing.replyId !== 'manual')}
             schematic={Boolean(canvas?.drawing?.uploadId)}
             replyId={canvas?.drawing?.replyId ?? 'empty'}
             sessionId={session?.id ?? null}

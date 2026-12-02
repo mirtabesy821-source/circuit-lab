@@ -29,6 +29,7 @@ import {
 } from './editorGraph.js'
 import { inspectCircuit } from './inspectCircuit.js'
 import { nearestWirePoint, physicalWirePoints, routeCircuit, routingSheet } from './wireRoute.js'
+import { centeredFrame, drawingBounds } from './canvasFrame.js'
 import { schematicWiperJoins } from './wiperDisplay.js'
 import { layoutWireDrag } from './dragLayout.js'
 import { captionText } from './partCaption.js'
@@ -53,6 +54,7 @@ type Drawing = Exclude<ViewMode, 'compare'>
 type Presentation = { view?: ViewMode; zoom: number; markerView: Drawing }
 type CircuitProps = {
   overview: boolean
+  centerDrawing: boolean
   openOption?: () => void
   sessionId: string | null
   annotationFooter: HTMLElement | null
@@ -154,6 +156,7 @@ function ViewSwitch({ view, onChange }: { view: ViewMode; onChange: (mode: ViewM
 
 function Circuit({
   overview,
+  centerDrawing,
   openOption,
   sessionId,
   annotationFooter,
@@ -200,6 +203,9 @@ function Circuit({
   const [stageWidth, setStageWidth] = useState(VIEW_WIDTH)
   const [stageHeight, setStageHeight] = useState(560)
   const [editBounds, setEditBounds] = useState({ width: 0, height: 0 })
+  const [manualFrame, setManualFrame] = useState<{
+    view: Drawing; variant: number; width: number; height: number; bounds: NonNullable<ReturnType<typeof drawingBounds>>
+  }>()
   const initial = useRef(graph)
   const [selected, select] = useState<Selection>()
   const [meterId, setMeterId] = useState<string>()
@@ -291,6 +297,33 @@ function Circuit({
   const physicalSheet = useMemo(() => routingSheet(graph.parts), [graph.parts])
   const schematicSheet = useMemo(() => isVariantActive ? routingSheet(schematicGraph.parts) : physicalSheet,
     [isVariantActive, schematicGraph.parts, physicalSheet])
+  const settledRoutes = useMemo(
+    () => routeCircuit(graph.parts, graph.wires, physicalSheet.height, physicalSheet.width),
+    [graph.parts, graph.wires, physicalSheet]
+  )
+  const variantRoutes = useMemo(() => isVariantActive
+    ? routeCircuit(schematicGraph.parts, schematicGraph.wires, schematicSheet.height, schematicSheet.width)
+    : undefined, [isVariantActive, schematicGraph, schematicSheet])
+  const physicalPaths = useMemo(
+    () => settledRoutes.routes.map(route => physicalWirePoints(route.points, physicalSheet.height, physicalSheet.width)),
+    [settledRoutes, physicalSheet]
+  )
+  const contentBounds = useMemo(() => {
+    if (!centerDrawing || view === 'compare' || overview) {
+      return
+    }
+    const schematic = view === 'schematic', routed = (schematic && variantRoutes) || settledRoutes
+    return drawingBounds(schematic ? schematicGraph.parts : graph.parts, routed.labels,
+      schematic ? routed.routes.map(r => r.points) : physicalPaths, view)
+  }, [centerDrawing, view, overview, variantRoutes, settledRoutes, schematicGraph.parts, graph.parts, physicalPaths])
+  const activeBounds = contentBounds && manualFrame?.view === view && manualFrame.variant === variantIndex &&
+    manualFrame.width === stageWidth && manualFrame.height === stageHeight ? manualFrame.bounds : contentBounds
+  const frame = activeBounds && centeredFrame(activeBounds, { width: stageWidth, height: stageHeight })
+  function retainFrame() {
+    if (activeBounds && view !== 'compare') {
+      setManualFrame({ view, variant: variantIndex, width: stageWidth, height: stageHeight, bounds: activeBounds })
+    }
+  }
   const naturalSheetWidth = Math.max(editBounds.width, physicalSheet.width, schematicSheet.width)
   const minViewHeight = view === 'compare' ? 0 : 280
   const physicalHeight = Math.max(minViewHeight, editBounds.height, physicalSheet.height)
@@ -311,17 +344,23 @@ function Circuit({
   const stacked = view === 'compare' && !sideBySide
   // Stacked drawings on a narrow canvas share the full width and scroll vertically together.
   const compareScale = sideBySide ? sideScale : Math.min(singleScale, Math.max(0.55, stackScale))
-  const scale = view === 'compare' && stageWidth >= 680 ? compareScale : singleScale
+  const scale = frame?.scale ?? (view === 'compare' && stageWidth >= 680 ? compareScale : singleScale)
   const tagScale = Math.min(1.75, Math.max(1, 0.92 / (scale * zoom)))
   const sheetWidth =
     view === 'compare' ? naturalSheetWidth : Math.max(singleTargetWidth, naturalSheetWidth)
   const height = view === 'schematic' ? schematicHeight : physicalHeight
-  const width = sideBySide ? sheetWidth * 2 + VIEW_GAP : sheetWidth
-  const sceneHeight = stacked
+  const fitZoom = Math.min(1, zoom)
+  const width = frame ? frame.width / fitZoom : sideBySide ? sheetWidth * 2 + VIEW_GAP : sheetWidth
+  const sceneHeight = frame ? frame.height / fitZoom : stacked
     ? physicalHeight + VIEW_GAP + schematicHeight
     : view === 'compare'
       ? Math.max(physicalHeight, schematicHeight)
       : height
+  const viewLeft = frame ? frame.x + (frame.width - width) / 2 : 0
+  const viewTop = frame ? frame.y + (frame.height - sceneHeight) / 2 : 0
+  const editWidth = Math.max(sheetWidth, frame ? viewLeft + width : 0)
+  const editHeight = (drawing: Drawing) => Math.max(drawing === 'schematic' ? schematicHeight : physicalHeight,
+    frame ? viewTop + sceneHeight : 0)
   const surfaceWidth = Math.round(width * scale * zoom)
   const surfaceHeight = Math.round(sceneHeight * scale * zoom)
   const zoomed = zoom > 1
@@ -343,10 +382,6 @@ function Circuit({
     ]
   }, [view, sideBySide, sheetWidth, physicalHeight])
   const noteDrawing = view === 'compare' ? markerView : view
-  const settledRoutes = useMemo(
-    () => routeCircuit(graph.parts, graph.wires, physicalSheet.height, physicalSheet.width),
-    [graph.parts, graph.wires, physicalSheet]
-  )
   const physicalParts = useMemo(() => {
     const part = preview && graph.parts.find(p => p.id === preview.id)
     return part && preview
@@ -354,10 +389,6 @@ function Circuit({
       : graph.parts
   }, [graph, preview, settledRoutes])
   const schematicParts = isVariantActive ? schematicGraph.parts : physicalParts
-  const physicalPaths = useMemo(
-    () => settledRoutes.routes.map(route => physicalWirePoints(route.points, physicalSheet.height, physicalSheet.width)),
-    [settledRoutes, physicalSheet]
-  )
   const physicalRouted = useMemo(() => {
     if (physicalParts === graph.parts) {
       return settledRoutes
@@ -372,12 +403,7 @@ function Circuit({
       fast: true, settled: settledRoutes.routes,
     })
   }, [physicalParts, graph.parts, graph.wires, settledRoutes, preview?.canInsert])
-  const schematicRouted = useMemo(
-    () => isVariantActive
-      ? routeCircuit(schematicGraph.parts, schematicGraph.wires, schematicSheet.height, schematicSheet.width)
-      : physicalRouted,
-    [isVariantActive, schematicGraph.parts, schematicGraph.wires, schematicSheet, physicalRouted]
-  )
+  const schematicRouted = variantRoutes ?? physicalRouted
   const noteRoutes = noteDrawing === 'schematic' ? schematicRouted.routes : physicalRouted.routes
   const wiperJoins = useMemo(() => schematicWiperJoins(schematicParts, schematicGraph.wires, schematicRouted.routes,
     schematicGraph.currentLabels), [schematicParts, schematicGraph.wires, schematicRouted.routes, schematicGraph.currentLabels])
@@ -561,6 +587,7 @@ function Circuit({
     }
     // Folding wire runs inward must leave the same space available for the next drag.
     setEditBounds({ width: naturalSheetWidth, height: Math.max(editBounds.height, physicalSheet.height) })
+    retainFrame()
     commit(markChanges(graph, { ...graph, parts }))
   }
   function connect(pin: string, drawing: Drawing) {
@@ -584,6 +611,7 @@ function Circuit({
   function insert(wire: Wire, hit: WireHit, partId?: string) {
     try {
       const next = insertOnWire(graph, wire, hit, partId)
+      retainFrame()
       commit(next)
       select({ type: 'part', id: partId ?? next.parts[next.parts.length - 1].id })
       setStartPin(undefined)
@@ -646,8 +674,8 @@ function Circuit({
       center,
       gesture.origin.kind,
       gesture.origin.rotation,
-      sheetWidth,
-      physicalHeight
+      editWidth,
+      editHeight(gesture.drawing)
     )
     let target: { wire: Wire; hit: WireHit } | undefined
     const sheet = drawingAt(now)
@@ -1025,6 +1053,7 @@ function Circuit({
                       }
                       return
                     }
+                    setManualFrame(undefined)
                     commit(arranged)
                     select(undefined)
                     setStartPin(undefined)
@@ -1404,6 +1433,7 @@ function Circuit({
         className={styles.viewport}
         ref={viewportRef}
         data-mode={viewportMode}
+        style={frame && zoomed ? { maxHeight: stageHeight } : undefined}
       >
         <div
           className={ui.surface}
@@ -1421,7 +1451,7 @@ function Circuit({
           <svg
             ref={sceneRef}
             className={styles.scene}
-            viewBox={`0 0 ${width} ${sceneHeight}`}
+            viewBox={`${viewLeft} ${viewTop} ${width} ${sceneHeight}`}
             preserveAspectRatio="xMinYMin meet"
             style={
               fitsWidth
@@ -1454,7 +1484,6 @@ function Circuit({
               e.stopPropagation()
               const pt = coords(e.currentTarget, e.clientX, e.clientY)
               const origin = drawingAt(pt)
-              const dropHeight = origin.name === 'schematic' ? schematicHeight : physicalHeight
               try {
                 addToCanvas(
                   sessionId,
@@ -1464,11 +1493,12 @@ function Circuit({
                     { x: pt.x - origin.x, y: pt.y - origin.y },
                     kind,
                     undefined,
-                    sheetWidth,
-                    dropHeight
+                    editWidth,
+                    editHeight(origin.name)
                   ),
                   index
                 )
+                retainFrame()
               } catch (err) {
                 showToast(String(err))
               }
@@ -1492,7 +1522,6 @@ function Circuit({
               const activeTrace = variantView ? schematicTrace : trace
               const activeRouted = physical ? physicalRouted : schematicRouted
               const activeSheet = variantView ? schematicSheet : physicalSheet
-              const activeHeight = physical ? physicalHeight : schematicHeight
               const activeDegree = physical ? physicalDegree : schematicDegree
               const activePins = activeRouted.pins
               const activeRoutes = activeRouted.routes
@@ -1849,7 +1878,7 @@ function Circuit({
                               placePart(p.id, editablePosition({
                                 x: p.x + (e.key === 'ArrowLeft' ? -5 : e.key === 'ArrowRight' ? 5 : 0),
                                 y: p.y + (e.key === 'ArrowUp' ? -5 : e.key === 'ArrowDown' ? 5 : 0),
-                              }, p.kind, p.rotation, sheetWidth, activeHeight))
+                              }, p.kind, p.rotation, editWidth, editHeight(drawing)))
                             }
                           }}
                         >
@@ -2322,6 +2351,7 @@ export function CircuitCanvas({
   annotationFooter,
   workspace,
   replyId,
+  centerDrawing,
   schematic = false,
   onAsk,
   onOpenRealLab,
@@ -2330,6 +2360,7 @@ export function CircuitCanvas({
   annotationFooter: HTMLElement | null
   workspace?: Workspace
   replyId: string
+  centerDrawing: boolean
   schematic?: boolean
   onAsk: () => void
   onOpenRealLab?: () => void
@@ -2379,6 +2410,7 @@ export function CircuitCanvas({
           <CircuitPanel
             key={index}
             replyId={replyId}
+            centerDrawing={centerDrawing}
             view={view}
             onViewChange={setChosenView}
             overview={overview}
