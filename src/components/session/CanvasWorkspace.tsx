@@ -49,6 +49,10 @@ export const CanvasWorkspace = ({
     return () => observer.disconnect()
   }, [])
   const [showChat, setShowChat] = useState<boolean>()
+  const [toolsExpanded, setToolsExpanded] = useState(false)
+  const toolsCollapsed = isMobile && !toolsExpanded
+  const toolsId = useId()
+  const toolsToggleRef = useRef<HTMLButtonElement>(null)
   const chatOpen = showChat ?? (isMobile ? !building : !compact)
   const chatId = useId()
   const chatRef = useRef<HTMLElement>(null)
@@ -76,6 +80,7 @@ export const CanvasWorkspace = ({
       data-chat={chatOpen}
       data-compact={compact}
       data-mobile={isMobile}
+      data-tools-collapsed={toolsCollapsed}
     >
       <header className={styles.canvasBar} data-collapsed={siderCollapsed}>
         {isMobile ? (
@@ -83,26 +88,43 @@ export const CanvasWorkspace = ({
         ) : (
           <span>{title}</span>
         )}
-        {modes}
-        {tools}
-        <button
-          type="button"
-          className={styles.chatToggle}
-          ref={toggleRef}
-          aria-expanded={chatOpen}
-          aria-controls={chatId}
-          onClick={() => (chatOpen ? setShowChat(false) : openChat())}
-        >
-          <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path
-              d="M3 3.5h10a1.5 1.5 0 0 1 1.5 1.5v5.8a1.5 1.5 0 0 1-1.5 1.5H7.2L4.2 14.4v-2.1H3A1.5 1.5 0 0 1 1.5 10.8V5A1.5 1.5 0 0 1 3 3.5Z"
-              stroke="currentColor"
-              strokeWidth="1.4"
-              strokeLinejoin="round"
-            />
-          </svg>
-          <span>{t('circuitConversation')}</span>
-        </button>
+        {isMobile && (
+          <button
+            type="button"
+            className={styles.chatToggle}
+            ref={toolsToggleRef}
+            aria-expanded={toolsExpanded}
+            aria-controls={toolsId}
+            onClick={() => setToolsExpanded((open) => !open)}
+          >
+            {t('canvasTools')}
+            <svg width={12} height={12} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path d={toolsExpanded ? 'm2 8 4-4 4 4' : 'm2 4 4 4 4-4'} stroke="currentColor" strokeWidth="1.5" />
+            </svg>
+          </button>
+        )}
+        <div id={toolsId} data-canvas-tools="">
+          {modes}
+          {tools}
+          <button
+            type="button"
+            className={styles.chatToggle}
+            ref={toggleRef}
+            aria-expanded={chatOpen}
+            aria-controls={chatId}
+            onClick={() => (chatOpen ? setShowChat(false) : openChat())}
+          >
+            <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M3 3.5h10a1.5 1.5 0 0 1 1.5 1.5v5.8a1.5 1.5 0 0 1-1.5 1.5H7.2L4.2 14.4v-2.1H3A1.5 1.5 0 0 1 1.5 10.8V5A1.5 1.5 0 0 1 3 3.5Z"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span>{t('circuitConversation')}</span>
+          </button>
+        </div>
       </header>
       <section className={styles.sheet} data-canvas-sheet="" data-photo-reading={Boolean(!building && canvas?.drawing?.uploadId)} aria-label={t('canvasName')}>
         <div className={styles.board}>
@@ -141,7 +163,8 @@ export const CanvasWorkspace = ({
         onKeyDown={(e) => {
           if (e.key === 'Escape' && !e.defaultPrevented) {
             setShowChat(false)
-            toggleRef.current?.focus()
+            const trigger = toolsCollapsed ? toolsToggleRef : toggleRef
+            trigger.current?.focus()
           }
         }}
       >

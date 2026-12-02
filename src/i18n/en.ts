@@ -74,6 +74,7 @@ export const en = {
   accountNew: 'Create an account',
   accountStorage: 'Verify and save encrypted to your account',
   canvasName: 'Circuit canvas',
+  canvasTools: 'Canvas tools',
   untitledCanvas: 'Untitled canvas',
   emptyCanvasHint: 'Describe a circuit or upload an image.',
   drawingInProgress: 'The assistant is replying…',

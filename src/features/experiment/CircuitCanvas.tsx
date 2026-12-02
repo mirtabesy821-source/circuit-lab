@@ -414,13 +414,13 @@ function Circuit({
   useLayoutEffect(() => {
     const viewport = viewportRef.current
     const probe = overview ? viewport : stageMetaRef.current
-    if (!probe) {
+    if (!probe || !viewport) {
       return
     }
-    const sheet = viewport?.closest('[data-canvas-sheet]')
+    const sheet = viewport.closest('[data-canvas-sheet]')
     const dock = dockRef.current
     const measure = () => {
-      const w = Math.floor(probe.getBoundingClientRect().width)
+      const w = Math.floor(viewport.getBoundingClientRect().width)
       if (w > 0) {
         setStageWidth((previous) => (previous === w ? previous : w))
       }
@@ -428,7 +428,7 @@ function Circuit({
         setStageHeight(Math.max(1, probe.clientHeight))
         return
       }
-      if (sheet && viewport) {
+      if (sheet) {
         const rect = sheet.getBoundingClientRect()
         if (rect.height > 0) {
           // Fit a single diagram below its toolbar at 100%, even when a saved sheet is scrolled.
@@ -873,7 +873,7 @@ function Circuit({
           </div>
         </header>
       )}
-      {!overview && <div className={styles.viewBar} ref={stageMetaRef}>
+      {!overview && <div className={styles.viewBar} ref={stageMetaRef} data-canvas-tools="">
         <div className={styles.viewControls}>
           {!openOption && (
             <ViewSwitch view={view} onChange={(mode) => {
@@ -1244,7 +1244,7 @@ function Circuit({
             </div>
           )}
           {legendOpen && (
-            <div className={styles.legendBar} role="note" aria-label="电流状态颜色图例">
+            <div className={styles.legendBar} role="note" aria-label="电流状态颜色图例" data-canvas-tools="">
               <div className={styles.legendItems}>
                 <span className={styles.legendItem}>
                   <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
@@ -2391,7 +2391,7 @@ export function CircuitCanvas({
   return (
     <>
       {multi && (
-        <div className={styles.multiBar}>
+        <div className={styles.multiBar} data-canvas-tools="">
           <nav className={styles.scopeButtons} aria-label="多电路切换">
             <button type="button" aria-pressed={scope === 'all'} onClick={() => selectScope('all')}>
               全部显示 ({displayed.graphs.length})

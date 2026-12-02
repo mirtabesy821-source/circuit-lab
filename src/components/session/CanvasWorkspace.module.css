@@ -10,6 +10,8 @@
   grid-template-columns: minmax(0, 1fr) clamp(290px, 29%, 395px);
 }
 .canvasBar { grid-column: 1 / -1; }
+.canvasBar > [data-canvas-tools] { display: contents; }
+.container[data-tools-collapsed='true'] [data-canvas-tools] { display: none; }
 .annotationFooter {
   grid-column: 1 / -1;
   display: flex;
@@ -77,7 +79,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 3px 8px;
-  padding: 0 8px 6px;
+  padding: 0 8px;
   height: auto;
 }
 .container[data-mobile='true'] .canvasBar > :first-child {
@@ -86,6 +88,15 @@
 .container[data-mobile='true'] .chatToggle {
   height: 40px;
   justify-self: end;
+}
+.container[data-mobile='true'][data-tools-collapsed='false'] .canvasBar > [data-canvas-tools] {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding-bottom: 6px;
+  & > :first-child { margin-inline-start: 0; }
 }
 .canvasBar > span {
   min-width: 0;

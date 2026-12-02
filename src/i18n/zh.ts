@@ -71,6 +71,7 @@ export const zh = {
   accountNew: '注册个人账号',
   accountStorage: '验证后加密保存到当前账号',
   canvasName: '电路画布',
+  canvasTools: '画布工具',
   untitledCanvas: '未命名画布',
   emptyCanvasHint: '输入你的电路想法，或上传一张图片。',
   drawingInProgress: 'AI 正在回复…',
