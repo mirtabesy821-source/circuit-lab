@@ -21,6 +21,7 @@ export function TeachingSymbol({
   physical,
   closed,
   connectedPins,
+  wiperAnchor,
   rotation,
   flipped,
   setting,
@@ -34,6 +35,7 @@ export function TeachingSymbol({
   physical: boolean
   closed: boolean
   connectedPins?: readonly boolean[]
+  wiperAnchor?: number
   rotation?: 270
   flipped?: boolean
   setting?: number
@@ -332,8 +334,8 @@ export function TeachingSymbol({
       const leads = [
         'M-38 0 H-24',
         'M24 0 H38',
-        `M-38 ${RHEOSTAT_WIPER_Y} H${wiperX}`,
-        `M${wiperX} ${RHEOSTAT_WIPER_Y} H38`,
+        `M${leftWiper ? wiperAnchor ?? -38 : -38} ${RHEOSTAT_WIPER_Y} H${wiperX}`,
+        `M${wiperX} ${RHEOSTAT_WIPER_Y} H${rightWiper ? wiperAnchor ?? 38 : 38}`,
       ]
       return (
         <>
@@ -357,8 +359,7 @@ export function TeachingSymbol({
             stroke="none"
           />
           <text
-            x={wiperX + (limiter && leftWiper ? 9 : -9)}
-            y="-12"
+            transform={`translate(${wiperX + (limiter && leftWiper ? 9 : -9)} -12) ${upright}`}
             textAnchor="middle"
             fill="currentColor"
             stroke="none"

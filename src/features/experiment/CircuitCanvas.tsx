@@ -29,6 +29,7 @@ import {
 } from './editorGraph.js'
 import { inspectCircuit } from './inspectCircuit.js'
 import { nearestWirePoint, physicalWirePoints, routeCircuit, routingSheet } from './wireRoute.js'
+import { schematicWiperJoins } from './wiperDisplay.js'
 import { layoutWireDrag } from './dragLayout.js'
 import { captionText } from './partCaption.js'
 import { positionFaultNote } from './faultNoteLayout.js'
@@ -378,6 +379,8 @@ function Circuit({
     [isVariantActive, schematicGraph.parts, schematicGraph.wires, schematicSheet, physicalRouted]
   )
   const noteRoutes = noteDrawing === 'schematic' ? schematicRouted.routes : physicalRouted.routes
+  const wiperJoins = useMemo(() => schematicWiperJoins(schematicParts, schematicGraph.wires, schematicRouted.routes,
+    schematicGraph.currentLabels), [schematicParts, schematicGraph.wires, schematicRouted.routes, schematicGraph.currentLabels])
   const pins = physicalRouted.pins
   const focus = findings.find((f) => f.id === graph.focus) ?? findings[0]
   const noteOpen = !blindTest && graph.checked && focus && hiddenFault !== focus.id
@@ -1527,7 +1530,9 @@ function Circuit({
                   const key = pairKey(a, b)
                   const route = activeRoutes[i]
                   const path = physical ? route.lead.d : route.full
-                  const arrow = physical ? route.lead.arrow : route.arrow
+                  const folded = !physical && wiperJoins.folded.has(i)
+                  const visiblePath = folded ? undefined : physical ? path : route.visible
+                  const arrow = folded ? undefined : physical ? route.lead.arrow : route.arrow
                   const points = physical ? physicalPaths[i] : route.points
                   function selectWire(at: Point) {
                     const hit = nearestWirePoint(points, at)
@@ -1620,18 +1625,18 @@ function Circuit({
                     >
                       <path d={path} stroke="transparent" strokeWidth="13" />
                       {activeTrace?.wires.has(key) && (
-                        <path d={physical ? path : route.visible} data-trace={activeTrace.wires.get(key)}
+                        <path d={visiblePath} data-trace={activeTrace.wires.get(key)}
                           className={styles.traceWire} aria-hidden="true" />
                       )}
-                      <path d={physical ? path : route.visible} className={ui.wireHalo} />
+                      <path d={folded ? path : visiblePath} className={ui.wireHalo} />
                       {changedWire && flowKind && (
-                        <path d={physical ? path : route.visible} className={ui.changeHalo} />
+                        <path d={visiblePath} className={ui.changeHalo} />
                       )}
                       {physical && <path d={path} className={ui.insulation} />}
-                      <path d={physical ? path : route.visible} className={ui.line} />
+                      <path d={visiblePath} className={ui.line} />
                       {flowKind && direction && (
                         <path
-                          d={physical ? path : route.visible}
+                          d={visiblePath}
                           className={ui.flowStream}
                           data-reverse={direction < 0 || undefined}
                           style={(() => {
@@ -1878,6 +1883,7 @@ function Circuit({
                               meterState={activeInspection.meters.get(p.id)}
                               meterFraction={partMetric?.meterFraction}
                               connectedPins={connectedPins}
+                              wiperAnchor={physical ? undefined : wiperJoins.anchors.get(p.id)}
                               maxResistance={
                                 p.kind === 'rheostat' ? resolvedParams(p).maxResistance : undefined
                               }

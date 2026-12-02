@@ -249,6 +249,7 @@ export function CircuitSymbol({
   overloaded,
   operatingState,
   connectedPins,
+  wiperAnchor,
   meterState,
   meterFraction,
   maxResistance,
@@ -262,6 +263,7 @@ export function CircuitSymbol({
   overloaded?: boolean
   operatingState?: OperatingState
   connectedPins?: readonly boolean[]
+  wiperAnchor?: number
   meterState?: string
   meterFraction?: number
   maxResistance?: number
@@ -274,6 +276,7 @@ export function CircuitSymbol({
         physical={physical}
         closed={closed}
         connectedPins={connectedPins}
+        wiperAnchor={wiperAnchor}
         rotation={part.rotation}
         flipped={part.flipped}
         setting={part.setting}

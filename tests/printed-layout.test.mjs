@@ -39,6 +39,44 @@ test('empty paper and text-only strokes provide no circuit evidence', () => {
   assert.equal(printedLayout(photo, [0, 0, 1000, 1000]), undefined)
 })
 
+test('a clipped drawing follows continuous leads to the first outside rail and ignores disconnected ink', () => {
+  const page = meteredRheostatPaper()
+  page.stroke(120, 252, 428, 252, 2)
+  const region = [230, 95, 920, 820]
+  const verified = printedLayout(page, region)
+  const y = px => px * 1000 / page.height
+  assert.ok(verified.horizontal.some(s => Math.abs(s.at - y(243)) < 7 && s.to - s.from > 550))
+  assert.ok(!verified.horizontal.some(s => Math.abs(s.at - y(252)) < 7))
+  const stem = verified.vertical.find(s => Math.abs(s.at - 199 * 1000 / page.width) < 5 && s.from > y(150))
+  assert.ok(stem && stem.to >= y(242))
+  for (let row = 233; row <= 238; row++) {
+    page.data.fill(255, row * page.width * 4, (row + 1) * page.width * 4)
+  }
+  const isolated = printedLayout(page, region)
+  assert.ok(isolated.horizontal.every(s => s.at < y(240)))
+})
+
+test('a conductor cut at the top, left or right edge is traced in the same way', () => {
+  const original = meteredRheostatPaper()
+  for (const [swap, reverse] of [[false, true], [true, false], [true, true]]) {
+    const width = swap ? original.height : original.width
+    const height = swap ? original.width : original.height
+    const data = new Uint8ClampedArray(4 * width * height)
+    for (let y = 0; y < original.height; y++) {
+      const v = reverse ? original.height - y - 1 : y
+      for (let x = 0; x < original.width; x++) {
+        const from = (y * original.width + x) * 4
+        data.set(original.data.subarray(from, from + 4), 4 * (swap ? x * width + v : v * width + x))
+      }
+    }
+    const [lo, hi] = reverse ? [180, 905] : [95, 820]
+    const region = swap ? [lo, 230, hi, 920] : [230, lo, 920, hi]
+    const layout = printedLayout({ width, height, data }, region)
+    const rail = (reverse ? original.height - 244 : 243) * 1000 / original.height
+    assert.ok((swap ? layout.vertical : layout.horizontal).some(s => Math.abs(s.at - rail) < 7 && s.to - s.from > 550))
+  }
+})
+
 test('a thick resistor outline separates three leads and a dangling socket never joins the slider bus', () => {
   for (const vertical of [false, true]) {
     for (const strokeWidth of [3, 5]) {

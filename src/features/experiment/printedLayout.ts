@@ -46,6 +46,65 @@ function strokes(mask: Ink, horizontal: boolean): Stroke[] {
 
 const directions = Array.from({ length: 32 }, (_, i) => [Math.cos(i * Math.PI / 16), Math.sin(i * Math.PI / 16)])
 
+function pageCoordinates(raster: Raster, region: PhotoRegion, mask: Ink) {
+  return (value: number, axis: 0 | 1) => {
+    const length = axis ? raster.height : raster.width
+    const origin = Math.round(region[axis] * length / 1000)
+    const extent = Math.round(region[axis + 2] * length / 1000) - origin
+    return Math.round((origin + (value + 0.5) * extent / (axis ? mask.height : mask.width)) * 1000 / length)
+  }
+}
+
+function extendClippedRails(raster: Raster, region: PhotoRegion, mask: Ink, horizontal: Stroke[], vertical: Stroke[]) {
+  for (const axis of [0, 1] as const) {
+    const leads = axis ? vertical : horizontal, rails = axis ? horizontal : vertical
+    const tolerance = Math.max(2, 2 * (region[axis + 2] - region[axis]) / (axis ? mask.height : mask.width))
+    for (const sign of [-1, 1]) {
+      const side = sign === 1 ? 'to' : 'from'
+      const boundary = region[axis + (sign === 1 ? 2 : 0)]
+      const clipped = leads.filter(s => Math.abs(s[side] - boundary) <= tolerance)
+      if (clipped.length < 2) {
+        continue
+      }
+      // Inspect a narrow strip across this crop edge. Only uninterrupted extensions of the
+      // original leads may bring a rail into the diagram, even when another figure is close.
+      const depth = Math.max(36 * 1000 / (axis ? raster.height : raster.width), (region[axis + 2] - region[axis]) * 0.18)
+      const strip: [number, number, number, number] = [...region]
+      strip[axis] = Math.max(0, Math.round(boundary - depth * (sign === 1 ? 0.4 : 1)))
+      strip[axis + 2] = Math.min(1000, Math.round(boundary + depth * (sign === 1 ? 1 : 0.4)))
+      if ((sign === 1 ? strip[axis + 2] - boundary : boundary - strip[axis]) <= tolerance) {
+        continue
+      }
+      const ink = cropInk(raster, strip)
+      if (!ink) {
+        continue
+      }
+      const across = axis ? 0 : 1, page = pageCoordinates(raster, strip, ink)
+      const segments = (horizontalRun: boolean, along: 0 | 1, at: 0 | 1) => strokes(ink, horizontalRun)
+        .map(s => ({ at: page(s.at, at), from: page(s.from, along), to: page(s.to, along) }))
+      const continuations = segments(axis === 0, axis, across)
+      const lateralTolerance = Math.max(2, 2 * (strip[across + 2] - strip[across]) / (across ? ink.height : ink.width))
+      const candidates = segments(axis === 1, across, axis)
+        .filter(s => (s.at - boundary) * sign > 0)
+        .sort((a, b) => (a.at - b.at) * sign)
+      for (const rail of candidates) {
+        const joined = clipped.filter(lead => Math.abs(lead[side] - boundary) <= tolerance &&
+          lead.at >= rail.from - lateralTolerance && lead.at <= rail.to + lateralTolerance &&
+          continuations.some(s => Math.abs(s.at - lead.at) <= lateralTolerance &&
+            s.from < boundary && s.to > boundary && Math.abs(s[side] - rail.at) <= tolerance * 2))
+        const from = Math.min(...joined.map(s => s.at)), to = Math.max(...joined.map(s => s.at))
+        if (to - from <= 2 * lateralTolerance) {
+          continue
+        }
+        for (const lead of joined) {
+          lead[side] = rail.at
+        }
+        rails.push({ at: rail.at, from, to })
+      }
+    }
+  }
+}
+
 function meterRim(mask: Ink, x: number, y: number, gap: number) {
   const ink = (dx: number, dy: number) => {
     const u = Math.round(x + dx), v = Math.round(y + dy)
@@ -78,12 +137,7 @@ export function printedLayout(raster: Raster, region: PhotoRegion): PrintedLayou
   if (horizontal.filter(h => vertical.some(v => crosses(h, v))).length < 2) {
     return
   }
-  const page = (value: number, axis: 0 | 1) => {
-    const length = axis ? raster.height : raster.width
-    const origin = Math.round(region[axis] * length / 1000)
-    const extent = Math.round(region[axis + 2] * length / 1000) - origin
-    return Math.round((origin + (value + 0.5) * extent / (axis ? mask.height : mask.width)) * 1000 / length)
-  }
+  const page = pageCoordinates(raster, region, mask)
   const meters: PrintedLayout['meters'] = []
   for (const axis of ['horizontal', 'vertical'] as const) {
     const across = axis === 'horizontal'
@@ -105,10 +159,14 @@ export function printedLayout(raster: Raster, region: PhotoRegion): PrintedLayou
       }
     }
   }
-  return {
+  const layout = {
     pageAspect: raster.width / raster.height,
     horizontal: horizontal.map(s => ({ at: page(s.at, 1), from: page(s.from, 0), to: page(s.to, 0) })),
     vertical: vertical.map(s => ({ at: page(s.at, 0), from: page(s.from, 1), to: page(s.to, 1) })),
     meters,
   }
+  if (meters.length) {
+    extendClippedRails(raster, region, mask, layout.horizontal, layout.vertical)
+  }
+  return layout
 }
