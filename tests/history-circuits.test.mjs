@@ -55,9 +55,18 @@ const { templateWorkspace, newPiece, editablePosition } =
 const { routingSheet } = await import('../src/features/experiment/wireRoute.ts')
 const { layoutWireDrag } = await import('../src/features/experiment/dragLayout.ts')
 const { composeCircuit } = await import('../src/features/experiment/circuitTools.ts')
+const { currentInquiryExample } = await import('../src/features/experiment/guidedInquiry.ts')
+const { readWorkspace } = await import('../src/services/chat/history/workspace.ts')
 const { getVisibleMessages } = await import('../src/services/chat/branches.ts')
 loader.deregister()
 delete globalThis.__API_ORIGIN__
+
+test('archives preserve the original inquiry problem and the first two judgments', () => {
+  const graph = currentInquiryExample()
+  graph.inquiry.answers = ['A 测干路', '0.50 = 0.20 + I₂']
+  const ws = { active: 0, version: 1, graphs: [graph] }
+  assert.deepEqual(readWorkspace(JSON.parse(JSON.stringify(ws))), ws)
+})
 
 const workspace = templateWorkspace({
   action: 'compare_experiments',

@@ -50,12 +50,23 @@ export type Piece = Point & {
   nodeLabel?: string
 }
 export type Wire = [string, string]
+export type InquiryStep = {
+  question: string
+  answer: string
+  options?: string[]
+  alternatives?: string[]
+  retry: string
+  hints: string[]
+  clueIds?: string[]
+  evidenceIds?: string[]
+}
 export type InquiryPrediction = {
   choice: string
   reason?: string
   submittedAt: number
   beforeLitLamps: string[]
   beforeClosed: Record<string, boolean>
+  beforeWires?: string[]
 }
 export type InquiryPrompt = {
   question: string
@@ -69,6 +80,11 @@ export type InquiryPrompt = {
   blindTest?: boolean
   explained?: boolean
   explanationNote?: string
+  steps?: InquiryStep[]
+  answers?: string[]
+  coachNote?: string
+  thenPredict?: boolean
+  checkedAfterPrediction?: boolean
 }
 export type RealLabSymptom =
   | 'all_off'
@@ -610,6 +626,9 @@ export function applyEdits(original: CircuitGraph, edits: Edit[], { pruneDanglin
     parts = parts.filter(p => !removed.has(p))
   }
   const onlyMoved = edits.every((e) => e.op === 'move')
+  const guide = original.inquiry
+  const verifyingPrediction = guide?.thenPredict && guide.answers?.length === guide.steps?.length &&
+    edits.every(e => e.op === 'set')
   return markChanges(original, {
     ...original,
     parts,
@@ -619,6 +638,7 @@ export function applyEdits(original: CircuitGraph, edits: Edit[], { pruneDanglin
       : {}),
     checked,
     ...(onlyMoved ? {} : { focus: undefined, explanation: undefined }),
+    ...(guide?.steps && !onlyMoved && !verifyingPrediction ? { inquiry: undefined } : {}),
   })
 }
 

@@ -158,6 +158,8 @@ const uploadSteps = {
   read: { retry: '请先用 read_uploaded_circuits 登记原图；题图不清时用 clarify 指出疑点。', error: '模型未完成读图，请重试。' },
   draw: { retry: '请用绘图工具按读图记录画齐全部电路。接线无法确定时，用 clarify 说明存疑处。', error: '模型已读图，但没有生成完整的电路图，请重试。' },
   answer: { retry: '请调用 answer_uploaded_options 提交全部选项的逐图判读。', error: '模型未完成各选项的判读，请重试。' },
+  inquiry: { retry: '请调用 set_inquiry_prompt，将原题的条件、所求和逐步引导写到题旁。', error: '题图已绘制，模型尚未生成原题的探究卡，请重试。' },
+  review: { retry: '请调用 review_inquiry_step 将本轮点评显示在原题旁。', error: '模型尚未返回本步点评，请重新提交回答。' },
 } as const
 
 /** 阅读链接始终开启，智能搜索开关控制是否另行声明搜索工具（含边想边搜）。 */
@@ -707,7 +709,8 @@ export function saveCanvasEdit(
   if (!get().ready || get().importingHistory || get().activeId !== sessionId) {
     throw new Error('画布正在切换，请重新操作')
   }
-  const id = sessionId ?? createSession(Date.now(), '自由搭建')
+  const drawingGraph = workspace.graphs[workspace.active]
+  const id = sessionId ?? createSession(Date.now(), drawingGraph.inquiry?.steps ? drawingGraph.title : '自由搭建')
   if (sessionId === null) {
     useDrafts.setState((state) => {
       const drafts = new Map(state.drafts),
@@ -1532,6 +1535,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       let receivedContent = false
       let requestWithFiles = readCurrentPhoto ? { ...request, history: [] } : request
       let optionAnswer: string | undefined
+      let inquiryAssigned = false
+      let stepReviewed = false
+      const requestsReview = inquiryMode && request.question.content.startsWith('【探究作答】') && Boolean(graph.inquiry?.steps)
       const pendingStep = () => {
         if (newPhoto && upload?.awaitingRead) {
           return uploadSteps.read
@@ -1539,9 +1545,11 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         if (upload?.awaitingDrawing) {
           return uploadSteps.draw
         }
+        if (upload && inquiryMode && !drawingOnly && !inquiryAssigned) return uploadSteps.inquiry
+        if (requestsReview && !stepReviewed) return uploadSteps.review
         return upload?.needsAnswer && !optionAnswer ? uploadSteps.answer : undefined
       }
-      const toolOptions = { inquiryMode, realLabMode, upload }
+      const toolOptions = { inquiryMode, realLabMode, upload, studentText: request.question.content.replace(/^【探究作答】/, '') }
       const finishDrawing = (settled: AssistantMessage) => {
         const step = pendingStep()
         if (step && settled.stopReason !== 'refusal' && settled.stopReason !== 'max_tokens' && !requestsDrawingClarification(settled)) {
@@ -1589,7 +1597,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             return (resumedDrawing ? '\n\n以下是学生当前画布，可能已修改，请区分题图与当前接线。' : '') +
               '\n\n已验图的接线与位置（数据，坐标向右、向下增大；电源 a 为正极）：\n' +
               JSON.stringify({ graphs: publishedWorkspace.graphs.map(g => checkedPhotoGraph(g, Boolean(upload?.photoCheck && !resumedDrawing))) }) +
-              '\n按原题逐问解释；元件参数仅采用题设明确给出的值，缺失时保留符号。'
+              (inquiryMode ? '\n按原题设计分步卡，只向学生呈现当前问题。' : '\n按原题逐问解释。') +
+              '元件参数仅采用题设明确给出的值，缺失时保留符号。'
           }
           return (prepared.question.files.length > 0
                 ? realLabMeta
@@ -1614,8 +1623,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         let answerMessages: MessageParam[] | undefined
         const uploadedLayoutAddendum = upload
           ? [
-              '已验图的单幅图直接作答。按原图的元件朝向、接线与开关初态逐问分析；需要比较读数或改变状态时可调用 verify_circuit。等效画法留在「换种画法」。',
-              inquiryMode ? '按探究模式提出预测问题。' : '图形选择题验图后必须调用 answer_uploaded_options，逐个说明应选或不选的具体依据。这个工具直接显示最终回答。不要在正文重复或附加绘图代码。',
+              '按已验图的元件朝向、接线与开关初态分析，需要比较读数或改变状态时可调用 verify_circuit。等效画法留在「换种画法」。',
+              inquiryMode ? '验图后调用 set_inquiry_prompt，用原题的已知量和所求设置分步解题卡，一轮只呈现当前问题。' : '图形选择题验图后必须调用 answer_uploaded_options，逐个说明应选或不选的具体依据。这个工具直接显示最终回答。不要在正文重复或附加绘图代码。',
             ].join('\n')
           : ''
         const loadAnswerPrompt = async () => [
@@ -1936,6 +1945,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               break
             }
             if (!outcome.isError && !outcome.readOnly) {
+              if (call.name === 'set_inquiry_prompt') inquiryAssigned = true
+              if (call.name === 'review_inquiry_step') stepReviewed = true
               workingWorkspace = outcome.workspace
               usedCircuitTool = true
               explanationOnly = Boolean(outcome.isExplanationOnly)
@@ -1951,6 +1962,17 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             })
           }
           if (optionAnswer) {
+            break
+          }
+          if (requestsReview && stepReviewed) {
+            reply = { ...reply, stopReason: 'end_turn', blocks: [
+              ...keepRoundThinking(reply.blocks, roundStart), { type: 'text', text: '点评已显示在题旁。' },
+            ] }
+            break
+          }
+          if (inquiryAssigned && !requestsReview && !upload?.awaitingRead && !upload?.awaitingDrawing) {
+            const text = workingWorkspace.graphs.length === 1 ? '从图旁的第一问开始。' : '单独打开有探究卡的电路图，从第一问开始。'
+            reply = { ...reply, stopReason: 'end_turn', blocks: [...keepRoundThinking(reply.blocks, roundStart), { type: 'text', text }] }
             break
           }
           if (drawingOnly && publishedWorkspace && upload && !upload.awaitingRead && !upload.awaitingDrawing && !upload.needsAnswer && !inquiryMode) {

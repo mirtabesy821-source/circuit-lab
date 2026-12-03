@@ -176,6 +176,17 @@
   font-weight: 600;
   line-height: 1.4;
 }
+.startInquiry {
+  pointer-events: auto;
+  margin-top: 12px;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 8px;
+  color: white;
+  background: var(--dsw-alias-brand-primary);
+  cursor: pointer;
+  font: inherit;
+}
 .empty p {
   margin: 0;
   font-size: 14px;

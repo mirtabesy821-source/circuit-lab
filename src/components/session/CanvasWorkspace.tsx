@@ -2,7 +2,9 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { useIsMobile } from '../../app/viewport.js'
 import { CircuitCanvas } from '../../features/experiment/CircuitCanvas.js'
 import type { getSessionCanvas } from '../../features/experiment/sessionCanvas.js'
-import { regenerateReply } from '../../services/chat/store.js'
+import { regenerateReply, saveCanvasEdit } from '../../services/chat/store.js'
+import { currentInquiryExample } from '../../features/experiment/guidedInquiry.js'
+import { useSettings } from '../../services/settings.js'
 import type { Session } from '../../services/chat/types.js'
 import { ensureApiKey, openSettings } from '../settings/settingsDialogState.js'
 import { useTranslate } from '../../i18n/index.js'
@@ -33,6 +35,7 @@ export const CanvasWorkspace = ({
   chatOpenSignal?: number
 }) => {
   const t = useTranslate()
+  const inquiry = useSettings(state => state.inquiryMode)
   const isMobile = useIsMobile()
   const frame = useRef<HTMLDivElement>(null)
   const [annotationFooter, setAnnotationFooter] = useState<HTMLElement | null>(null)
@@ -53,7 +56,7 @@ export const CanvasWorkspace = ({
   const toolsCollapsed = isMobile && !toolsExpanded
   const toolsId = useId()
   const toolsToggleRef = useRef<HTMLButtonElement>(null)
-  const chatOpen = showChat ?? (isMobile ? !building : !compact)
+  const chatOpen = showChat ?? (isMobile ? !building && !inquiry : !compact)
   const chatId = useId()
   const chatRef = useRef<HTMLElement>(null)
   const toggleRef = useRef<HTMLButtonElement>(null)
@@ -150,7 +153,12 @@ export const CanvasWorkspace = ({
               </div>
             </div>
             <h1>{t('canvasName')}</h1>
-            <p>{t(building ? 'buildModeHint' : 'emptyCanvasHint')}</p>
+            <p>{t(inquiry ? 'inquiryStartHint' : building ? 'buildModeHint' : 'emptyCanvasHint')}</p>
+            {inquiry && <button className={styles.startInquiry} type="button" disabled={streaming}
+              onClick={() => {
+                saveCanvasEdit(session?.id ?? null, { active: 0, version: 1, graphs: [currentInquiryExample()] })
+                if (compact) setShowChat(false)
+              }}>{t('inquiryExample')}</button>}
           </div>
         )}
       </section>

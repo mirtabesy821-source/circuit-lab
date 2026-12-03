@@ -26,7 +26,98 @@ const {
 } = await import('../src/features/experiment/inquiryMode.ts')
 const { formatPinFriendly, formatPinShort, pinBadge } =
   await import('../src/features/experiment/pinLabels.ts')
+const { currentInquiryExample, guideForCircuit, assessInquiryAnswer } =
+  await import('../src/features/experiment/guidedInquiry.ts')
 resolver.deregister()
+
+test('current problem separates reading and equation errors, checks units and accepts a complete solution', () => {
+  const graph = currentInquiryExample()
+  const { steps } = graph.inquiry
+  const results = inspectCircuit(graph)
+  for (const [id, expected] of [['A', 0.5], ['L1', 0.2], ['L2', 0.3]]) {
+    assert.equal(results.metrics.get(id).current.toFixed(2), expected.toFixed(2), id)
+  }
+  const submit = (answers, text, evidence) => assessInquiryAnswer(steps, answers, text, evidence)
+  assert.equal(submit([], '只有 L₁'), undefined)
+  assert.equal(submit([], '', 'Jright0'), undefined)
+  assert.ok(submit([], '', 'Jright1'))
+  const read = submit([], 'A 测干路')
+  assert.equal(read.length, 1)
+  assert.equal(submit(read, 'I₂ = 0.50 + 0.20'), undefined)
+  const related = submit(read, 'I₂ + 0.2 A = 0.5 A')
+  assert.equal(related.length, 2)
+  assert.equal(submit(related, '0.30'), undefined)
+  assert.equal(submit(related, '0.30 mA'), undefined)
+  assert.equal(submit(related, '300 mA').length, 3)
+  assert.equal(submit([], 'A测干路，两支路电流相加，所以L2是0.30A').length, 3)
+  assert.equal(submit([], 'A在干路上，I₂=0.50A-0.20A=0.30A').length, 3)
+  assert.equal(submit([], 'A测干路，I₂=0.50+0.20，所以L2是0.30A'), undefined)
+})
+
+test('measurement guides use the actual branch and require evidence on its path', () => {
+  for (const [position, answer] of [['main', '干路电流'], ['branch1', '通过 L1 的电流'], ['branch2', '通过 L2 的电流']]) {
+    const graph = templateWorkspace({ action: 'open_experiment', circuit: 'parallel_current_measurement', meterPosition: position }).graphs[0]
+    const inspection = inspectCircuit(graph)
+    const prompt = guideForCircuit(graph, inspection, buildDefaultInquiryPrompt(graph, inspection))
+    assert.equal(prompt.steps[0].answer, answer)
+    const wire = prompt.steps[1].evidenceIds.find(id => id.includes('A.'))
+    assert.ok(assessInquiryAnswer(prompt.steps, [answer], '', wire))
+    assert.equal(assessInquiryAnswer(prompt.steps, [answer], '', 'unrelated'), undefined)
+  }
+})
+
+test('a different control or a preexisting wiring change does not validate the prediction', () => {
+  const graph = currentInquiryExample()
+  const prompt = { question: '取下 L1 后会怎样？', options: ['全部不亮'], targetAction: '点击取下灯泡 L1',
+    prediction: { ...capturePredictionSnapshot(graph), choice: '全部不亮', submittedAt: 1 } }
+  const next = applyEdits(graph, [{ op: 'set', id: 'L2', closed: false }])
+  assert.equal(evaluatePredictionObservation(next, inspectCircuit(next), prompt).status, 'waiting')
+  const check = { ...prompt, targetAction: '点击检查接线' }
+  assert.equal(evaluatePredictionObservation({ ...graph, checked: true }, inspectCircuit(graph), check).status, 'waiting')
+  assert.equal(evaluatePredictionObservation(next, inspectCircuit(next), check).status, 'waiting')
+  assert.notEqual(evaluatePredictionObservation(graph, inspectCircuit(graph), { ...check, checkedAfterPrediction: true }).status, 'waiting')
+})
+
+test('switch and fault starters use a relevant diagram location, then ask for the next physical judgment', () => {
+  const graph = templateWorkspace({ action: 'open_experiment', circuit: 'two_lamps_parallel', switchPosition: 'main' }).graphs[0]
+  const promptFor = graph => {
+    const inspection = inspectCircuit(graph)
+    return guideForCircuit(graph, inspection, buildDefaultInquiryPrompt(graph, inspection))
+  }
+  const path = promptFor(graph)
+  assert.equal(path.thenPredict, true)
+  assert.ok(path.steps[0].evidenceIds.every(k => k.split('|').some(pin => pin.startsWith('S.'))))
+  const [from, to] = graph.wires.find(w => w.some(pin => pin.startsWith('L1.')))
+  const open = applyEdits(graph, [{ op: 'disconnect', from, to }])
+  const fault = promptFor(open)
+  assert.match(fault.question, /接线问题/)
+  assert.equal(fault.steps.length, 2)
+  assert.match(fault.steps[1].answer, /通路/)
+})
+
+test('photo and chat tool accept an original problem with steps and reject nonexistent evidence', () => {
+  const graph = currentInquiryExample(), ws = { active: 0, version: 0, graphs: [graph] }
+  const { question, steps } = graph.inquiry
+  const submit = steps => executeCircuitTool('set_inquiry_prompt', { question, steps }, ws, { inquiryMode: true })
+  const result = submit(steps)
+  assert.equal(result.isError, false, result.output)
+  assert.deepEqual(result.workspace.graphs[0].inquiry.steps, steps)
+  assert.equal(result.workspace.graphs[0].inquiry.lockControls, false)
+  assert.equal(submit([{ ...steps[0], evidenceIds: ['unknown'] }]).isError, true)
+})
+
+test('teacher feedback keeps the current step on a wrong answer and records only quoted student reasoning', () => {
+  const graph = currentInquiryExample(), ws = { active: 0, version: 0, graphs: [graph] }
+  const question = graph.inquiry.steps[0].question
+  const review = (studentText, evidence) => executeCircuitTool('review_inquiry_step',
+    { question, evidence, feedback: '沿汇合点再看一眼。' }, ws, { inquiryMode: true, studentText })
+  const retry = review('只流过一盏灯', [])
+  assert.deepEqual(retry.workspace.graphs[0].inquiry.answers, [])
+  assert.equal(retry.workspace.graphs[0].inquiry.coachNote, '沿汇合点再看一眼。')
+  const correct = review('两路汇合的电流都走过表', ['两路汇合的电流都走过表'])
+  assert.equal(correct.workspace.graphs[0].inquiry.answers.length, 1)
+  assert.equal(review('只流过一盏灯', ['两路都经过']).isError, true)
+})
 
 test('buildDefaultInquiryPrompt generates switch-closing and lamp-removal prompts', () => {
   const parallel = templateWorkspace({

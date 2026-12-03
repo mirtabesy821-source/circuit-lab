@@ -17,6 +17,7 @@ import {
   partNames,
   type CircuitGraph,
   type Edit,
+  type InquiryStep,
   type Kind,
   type Piece,
   type Wire,
@@ -303,13 +304,35 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
 
 const INQUIRY_EXTRA_TOOLS: ClientToolDefinition[] = [
   {
+    name: 'review_inquiry_step',
+    description: '将学生本轮的自然语言回答点评写回题旁。逐步核对物理含义；只把学生已经答出的连续步骤的原话放入 evidence，答错时传空数组，feedback 给出下一条局部追问。',
+    input_schema: { type: 'object', properties: {
+      question: { type: 'string', description: '原样填写正在作答的步骤问题' },
+      evidence: { type: 'array', items: { type: 'string' }, description: '每个已答对步骤对应一段学生本轮原话' },
+      feedback: { type: 'string', description: '给学生的一句话反馈，180 字以内' },
+    }, required: ['question', 'evidence', 'feedback'] },
+  },
+  {
     name: 'set_inquiry_prompt',
     description:
-      '在探究模式下为当前电路图布置 POE 预测问题并锁定开关/灯泡操作，直到学生提交预测后再解锁验证。',
+      '围绕学生的原题布置分步解题卡。question 写原题，steps 按解题顺序给出可核对的判断和提示。仅在实验预测题时使用 options 和 targetAction。',
     input_schema: {
       type: 'object',
       properties: {
-        question: { type: 'string', description: '面向学生的预测提问（不超过 120 字）' },
+        question: { type: 'string', description: '保留原题所求与已知量，不超过 160 字' },
+        steps: {
+          type: 'array', minItems: 1, maxItems: 6,
+          items: { type: 'object', properties: {
+            question: { type: 'string', description: '本轮只问一个判断，优先让学生读图找证据' },
+            answer: { type: 'string', description: '此步的正确回答或含单位的数值' },
+            options: { type: 'array', items: { type: 'string' }, description: '可选，判断题的 2–4 个选项，包含 answer' },
+            alternatives: { type: 'array', items: { type: 'string' }, description: '正确答案的等价表达或等式' },
+            retry: { type: 'string', description: '本步答错后，指出应回看哪一处并追问一句' },
+            hints: { type: 'array', items: { type: 'string' }, description: '1–3 条由浅入深、紧扣这一步的线索' },
+            clueIds: { type: 'array', items: { type: 'string' }, description: '第二次求助时高亮的图上元件或导线键' },
+            evidenceIds: { type: 'array', items: { type: 'string' }, description: '仅当本步可用点图回答时填写，可接受的元件 id 或导线键' },
+          }, required: ['question', 'answer', 'retry', 'hints'] },
+        },
         options: {
           type: 'array',
           items: { type: 'string' },
@@ -329,7 +352,7 @@ const INQUIRY_EXTRA_TOOLS: ClientToolDefinition[] = [
         hintLevel: { type: 'number', description: '当前提示阶梯 0–3' },
         graphIndex: { type: 'number', description: '可选指定多图序号，默认当前选中图' },
       },
-      required: ['question', 'options'],
+      required: ['question'],
     },
   },
   {
@@ -410,6 +433,7 @@ function omitKeys(obj: Record<string, unknown>, keys: readonly string[]) {
 }
 
 type CircuitToolOptions = {
+  studentText?: string
   inquiryMode?: boolean
   realLabMode?: boolean
   preserveUploadedLayout?: boolean
@@ -540,6 +564,35 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 
 const validId = (id: unknown): id is string =>
   typeof id === 'string' && /^[A-Za-z][\w-]{0,35}$/.test(id)
+
+function inquirySteps(raw: unknown, graph: CircuitGraph): InquiryStep[] {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 6) throw new Error('探究卡需要 1–6 个步骤')
+  const locations = new Set([...graph.parts.map(p => p.id), ...graph.wires.map(([a, b]) => pairKey(a, b))])
+  function phrase(v: unknown): string {
+    if (typeof v !== 'string' || !v.trim() || v.length > 200) throw new Error('探究步骤的文字应在 1–200 字内')
+    return v.trim()
+  }
+  function phrases(v: unknown, min: number, max: number): string[] {
+    if (!Array.isArray(v) || v.length < min || v.length > max) throw new Error(`此步骤字段需要 ${min}–${max} 项`)
+    return v.map(phrase)
+  }
+  return raw.map(item => {
+    if (!isRecord(item)) throw new Error('探究步骤应包含问题、答案、追问和线索')
+    const step: InquiryStep = { question: phrase(item.question), answer: phrase(item.answer), retry: phrase(item.retry), hints: phrases(item.hints, 1, 3) }
+    if (item.options !== undefined) {
+      step.options = phrases(item.options, 2, 4)
+      if (!step.options.includes(step.answer)) throw new Error('选项须包含本步正确判断')
+    }
+    if (item.alternatives !== undefined) step.alternatives = phrases(item.alternatives, 0, 12)
+    for (const key of ['clueIds', 'evidenceIds'] as const) {
+      if (item[key] === undefined) continue
+      const ids = phrases(item[key], 0, 12)
+      if (ids.some(id => !locations.has(id))) throw new Error('线索位置必须是本图的元件 id 或导线键')
+      step[key] = ids
+    }
+    return step
+  })
+}
 
 const POLAR_KINDS = new Set<Kind>(['ammeter', 'voltmeter', 'diode', 'led'])
 const UNSUPPORTED_IN_COMPOSE = new Set<Kind>([
@@ -1604,6 +1657,26 @@ export function executeCircuitTool(
       }
     }
 
+    if (name === 'review_inquiry_step') {
+      const graph = workspace.graphs[workspace.active]
+      const prompt = graph.inquiry
+      const answers = prompt?.answers ?? []
+      const pending = prompt?.steps?.slice(answers.length)
+      if (!options?.inquiryMode || !options.studentText || !prompt || !pending?.length || input.question !== pending[0].question) {
+        throw new Error('请核对学生当前作答的步骤')
+      }
+      const quotes = input.evidence
+      const studentText = options.studentText
+      if (!Array.isArray(quotes) || quotes.length > pending.length ||
+        quotes.some(q => typeof q !== 'string' || !q.trim() || !studentText.includes(q)) ||
+        typeof input.feedback !== 'string' || !input.feedback.trim() || input.feedback.length > 180) {
+        throw new Error('请为每个已答对步骤逐字引用学生本轮回答，并给出一句点评')
+      }
+      const inquiry = { ...prompt, coachNote: input.feedback.trim(), answers: [...answers, ...quotes],
+        ...(quotes.length ? { hintLevel: 0, clueIds: [], explained: !prompt.thenPredict && quotes.length === pending.length } : {}) }
+      return { workspace: editGraph(workspace, workspace.active, { ...graph, inquiry }), output: '点评已显示在题旁。',
+        isError: false, isExplanationOnly: true }
+    }
     if (name === 'set_inquiry_prompt') {
       const targetIndex =
         typeof input.graphIndex === 'number' ? input.graphIndex : workspace.active
@@ -1617,34 +1690,33 @@ export function executeCircuitTool(
       if (typeof input.question !== 'string' || !input.question.trim() || input.question.length > 160) {
         throw new Error('set_inquiry_prompt 需要 1–160 字的 question')
       }
-      if (
-        !Array.isArray(input.options) ||
-        input.options.length < 2 ||
-        input.options.length > 4 ||
-        input.options.some((o) => typeof o !== 'string' || !o.trim())
-      ) {
+      const graph = workspace.graphs[targetIndex]
+      const steps = input.steps === undefined ? undefined : inquirySteps(input.steps, graph)
+      const options = steps ? [] : input.options
+      if (!Array.isArray(options) || (!steps && options.length < 2) ||
+        options.length > 4 || options.some(o => typeof o !== 'string' || !o.trim())) {
         throw new Error('set_inquiry_prompt 需要 2 至 4 个有效 options')
       }
-      const graph = workspace.graphs[targetIndex]
       const clueIds = Array.isArray(input.clueIds)
         ? input.clueIds.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
         : undefined
       const hintLevel =
         typeof input.hintLevel === 'number' && Number.isInteger(input.hintLevel)
           ? Math.max(0, Math.min(3, input.hintLevel))
-          : graph.inquiry?.hintLevel
+          : undefined
       const next = editGraph(workspace, targetIndex, {
         ...graph,
         inquiry: {
           question: input.question.trim(),
-          options: input.options.map((o) => o.trim()),
+          options: options.map((o) => o.trim()),
+          ...(steps ? { steps } : {}),
           ...(typeof input.targetAction === 'string' && input.targetAction.trim()
             ? { targetAction: input.targetAction.trim() }
             : {}),
           ...(typeof input.misconception === 'string' && input.misconception.trim()
             ? { misconception: input.misconception.trim() }
             : {}),
-          lockControls: input.lockControls !== false,
+          lockControls: !steps && input.lockControls !== false,
           ...(clueIds?.length ? { clueIds } : {}),
           ...(typeof input.blindTest === 'boolean' ? { blindTest: input.blindTest } : {}),
           ...(hintLevel !== undefined ? { hintLevel } : {}),
@@ -1655,8 +1727,9 @@ export function executeCircuitTool(
         output: JSON.stringify({
           ok: true,
           question: input.question.trim(),
-          options: input.options.length,
-          lockControls: input.lockControls !== false,
+          options: options.length,
+          steps: steps?.length,
+          lockControls: !steps && input.lockControls !== false,
         }),
         isError: false,
         isExplanationOnly: true,

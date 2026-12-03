@@ -41,6 +41,7 @@ import { describeWireStatus } from './wireStatus.js'
 import { formatPinShort, pinBadge, resolveWireEndpointLabels } from './pinLabels.js'
 import { buildDefaultInquiryPrompt, buildHintDraftText } from './inquiryMode.js'
 import { InquiryPanel } from './InquiryPanel.js'
+import { currentInquiryExample, guideForCircuit } from './guidedInquiry.js'
 import { RealLabPanel } from './RealLabPanel.js'
 import { CanvasAnnotations, useGraphNotes, type GraphNotes, type SetGraphNotes } from './CanvasAnnotations.js'
 import styles from './CircuitCanvas.module.css'
@@ -192,8 +193,11 @@ function Circuit({
     ),
   ]
   const inspection = useMemo(() => inspectCircuit(graph), [graph])
-  const effectiveInquiry =
-    graph.inquiry ?? (inquiryMode ? buildDefaultInquiryPrompt(graph, inspection, schoolStage) : undefined)
+  const effectiveInquiry = useMemo(() => {
+    if (graph.inquiry || !inquiryMode) return graph.inquiry
+    const prediction = buildDefaultInquiryPrompt(graph, inspection, schoolStage)
+    return prediction && guideForCircuit(graph, inspection, prediction)
+  }, [graph, inspection, inquiryMode, schoolStage])
   const clueSet = useMemo(() => new Set(effectiveInquiry?.clueIds ?? []), [effectiveInquiry?.clueIds])
   const [pulseLocked, setPulseLocked] = useState(false)
   const [dismissedInquiryKey, setDismissedInquiryKey] = useState<string>()
@@ -237,7 +241,7 @@ function Circuit({
     key: topologyKey,
     index: 0,
   })
-  const inquiryCardKey = `${inquiryEpoch}:${schoolStage}:${topologyKey}:${graph.inquiry?.question ?? ''}`
+  const inquiryCardKey = `${inquiryEpoch}:${schoolStage}:${topologyKey}:${effectiveInquiry?.question ?? ''}`
   const showInquiry =
     inquiryMode && dismissedInquiryKey !== inquiryCardKey && Boolean(effectiveInquiry)
   const hasAuxiliary =
@@ -245,6 +249,7 @@ function Circuit({
   const predictionLocked = Boolean(
     showInquiry && effectiveInquiry?.lockControls && !effectiveInquiry.prediction
   )
+  const guidedStep = showInquiry && effectiveInquiry?.steps?.[effectiveInquiry.answers?.length ?? 0]
   const blindTest = Boolean(inquiryMode && graph.inquiry?.blindTest)
   const variantIndex = variantState.key === topologyKey ? variantState.index : 0
   const variants = useMemo(() => generateSchematicVariants(graph), [graph])
@@ -255,7 +260,7 @@ function Circuit({
     () => (isVariantActive ? inspectCircuit(schematicGraph) : inspection),
     [isVariantActive, schematicGraph, inspection]
   )
-  const observedMeter = blindTest || overview ? undefined : meterId
+  const observedMeter = blindTest || overview || guidedStep ? undefined : meterId
   const trace = useMemo(() => measureOnCanvas(graph, inspection, observedMeter, displayAliases),
     [graph, inspection, observedMeter, displayAliases])
   const schematicTrace = useMemo(() => isVariantActive
@@ -591,6 +596,11 @@ function Circuit({
     commit(markChanges(graph, { ...graph, parts }))
   }
   function connect(pin: string, drawing: Drawing) {
+    if (guidedStep) {
+      select({ type: 'part', id: pin.split('.')[0] })
+      setStartPin(undefined)
+      return
+    }
     if (drawing === 'schematic' && isVariantActive) {
       setFeedback('当前处于电路图不同画法练习模式，点击“恢复原画法”后可自由改线。')
       return
@@ -709,6 +719,7 @@ function Circuit({
   function activate(p: Piece) {
     const realPart = graph.parts.find((item) => item.id === p.id) ?? p
     select({ type: 'part', id: realPart.id })
+    if (guidedStep) return
     if (['voltmeter', 'ammeter', 'galvanometer'].includes(realPart.kind)) {
       if (blindTest) {
         setInspectorOpen(false)
@@ -810,7 +821,8 @@ function Circuit({
     commit(
       {
         ...graph,
-        inquiry: { ...baseInquiry, blindTest: enable },
+        inquiry: { ...baseInquiry, blindTest: enable, ...(enable && baseInquiry.steps?.length
+          ? { answers: [], hintLevel: 0, clueIds: [], coachNote: undefined, explained: false } : {}) },
       },
       false
     )
@@ -875,6 +887,8 @@ function Circuit({
       )}
       {!overview && <div className={styles.viewBar} ref={stageMetaRef} data-canvas-tools="">
         <div className={styles.viewControls}>
+          {inquiryMode && !initialDrawing && graph.parts.length === 0 && <button type="button" className={styles.toolPrimaryButton}
+            onClick={() => commit(currentInquiryExample())}>试做一道测流题</button>}
           {!openOption && (
             <ViewSwitch view={view} onChange={(mode) => {
               if (mode !== view) {
@@ -963,7 +977,8 @@ function Circuit({
             disabled={!graph.parts.length}
             onClick={() => {
               setHiddenFault(undefined)
-              commit({ ...graph, checked: true }, false)
+              commit({ ...graph, checked: true, ...(graph.inquiry?.prediction
+                ? { inquiry: { ...graph.inquiry, checkedAfterPrediction: true } } : {}) }, false)
               if (!inspection.findings.length) {
                 setFeedback(
                   schematicStudy
@@ -1072,6 +1087,11 @@ function Circuit({
                       ? {
                           ...graph.inquiry,
                           prediction: undefined,
+                          answers: undefined,
+                          hintLevel: 0,
+                          clueIds: [],
+                          checkedAfterPrediction: false,
+                          coachNote: undefined,
                           blindTest: false,
                           explained: false,
                           explanationNote: undefined,
@@ -1391,11 +1411,16 @@ function Circuit({
           )}
           {showInquiry && effectiveInquiry && (
             <InquiryPanel
-              key={effectiveInquiry.question}
+              key={inquiryCardKey}
               activePrompt={effectiveInquiry}
               graph={graph}
               inspection={inspection}
               inquiryMode={inquiryMode}
+              selectedEvidence={selected?.type === 'part' ? selected.id : selected?.type === 'wire' ? pairKey(selected.from, selected.to) : undefined}
+              onReviewAnswer={isProviderReady() ? text => {
+                if (!graph.inquiry) commit({ ...graph, inquiry: effectiveInquiry }, false)
+                return sendInquiryMessage(sessionId, '【探究作答】' + text)
+              } : undefined}
               selectedWireText={
                 selectedWireContext
                   ? `${selectedWireContext.status.endpointsText}（${selectedWireContext.status.badgeText}）`
@@ -2224,7 +2249,7 @@ function Circuit({
         </div>
       </div>
       <div className={ui.dock} ref={dockRef}>
-        {!overview && selectedWireContext && (
+        {!overview && !guidedStep && selectedWireContext && (
           <section className={ui.wireCard} aria-label="导线状态">
             <div className={ui.wireCardHeader}>
               <span

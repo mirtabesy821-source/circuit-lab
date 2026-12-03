@@ -12,6 +12,12 @@
 .inquiryCard {
   border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 28%, var(--dsw-alias-border-l1));
 }
+.answerTrail {
+  margin: 0;
+  padding-inline-start: 1.6em;
+}
+.answerTrail li { margin-block: 5px; }
+.answerTrail strong { display: block; }
 
 .inquiryCard[data-locked='true'] {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--dsw-alias-brand-primary) 28%, transparent);

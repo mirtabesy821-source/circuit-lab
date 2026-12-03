@@ -305,6 +305,22 @@ const rewired = {
   nets: nets.map(net => net.map(pin => pin === 'L2.a' ? 'L2.b' : pin === 'L2.b' ? 'L2.a' : pin)),
 }
 const readWithDrawing = (drawing, format = native) => stream([format('read_uploaded_circuits', { ...observation, drawing })])
+
+test('inquiry photo keeps the original problem and presents its first step beside the verified drawing', async t => {
+  const { inquiryMode } = useSettings.getState()
+  useSettings.setState({ inquiryMode: true })
+  t.after(() => useSettings.setState({ inquiryMode }))
+  const question = '闭合开关后，三盏灯怎样连接？'
+  const steps = [{ question: '分别从各灯的一端向外追线，这些端点相连吗？', answer: '相连',
+    options: ['相连', '不相连'], hints: ['先追 L1 右端的导线。'], retry: '顺着导线比较三盏灯所接的节点。' }]
+  const { requests, reply } = await sendPhoto(t, round => round === 2 ? ['先看图。'] :
+    [native('set_inquiry_prompt', { question, steps })], readWithDrawing(circuit), { prompt: question })
+  assert.equal(reply.status, 'done', reply.error?.message)
+  assert.equal(requests.length, 3)
+  assert.equal(reply.workspace.graphs[0].inquiry.question, question)
+  assert.deepEqual(reply.workspace.graphs[0].inquiry.steps, steps)
+  assert.equal(conversationText(reply), '从图旁的第一问开始。')
+})
 for (const [prompt, requestsExpected] of [
   ['请画第5题的原电路图，保留原图接线和开关初态。', 1],
   ['请画第5题的电路图，并解释开关闭合后电流表的读数。', 2],

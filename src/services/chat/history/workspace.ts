@@ -142,6 +142,14 @@ const inquiry = fields(
     blindTest: boolean,
     explained: boolean,
     explanationNote: string,
+    thenPredict: boolean,
+    checkedAfterPrediction: boolean,
+    answers: strings,
+    coachNote: string,
+    steps: list(fields(
+      { question: string, answer: string, retry: string, hints: strings },
+      { options: strings, alternatives: strings, clueIds: strings, evidenceIds: strings }
+    )),
     prediction: fields(
       {
         choice: string,
@@ -149,7 +157,7 @@ const inquiry = fields(
         beforeLitLamps: strings,
         beforeClosed: dictionary(boolean),
       },
-      { reason: string }
+      { reason: string, beforeWires: strings }
     ),
   }
 )
@@ -182,7 +190,13 @@ const graphFields = fields(
     ),
   }
 )
-const graph: Read<CircuitGraph> = (value) => ({ ...graphFields(value), ...readWiring(value) })
+const graph: Read<CircuitGraph> = (value) => {
+  const result = { ...graphFields(value), ...readWiring(value) }
+  const prompt = result.inquiry
+  if (prompt?.steps && (!prompt.steps.length || (prompt.answers?.length ?? 0) > prompt.steps.length ||
+    prompt.steps.some(step => !step.hints.length))) invalid()
+  return result
+}
 export const readWorkspace: Read<Workspace> = (value) => {
   const item = record(value)
   const active = count(item.active)
