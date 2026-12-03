@@ -41,7 +41,7 @@ import { describeWireStatus } from './wireStatus.js'
 import { formatPinShort, pinBadge, resolveWireEndpointLabels } from './pinLabels.js'
 import { buildDefaultInquiryPrompt, buildHintDraftText } from './inquiryMode.js'
 import { InquiryPanel } from './InquiryPanel.js'
-import { currentInquiryExample, guideForCircuit } from './guidedInquiry.js'
+import { guideForCircuit } from './guidedInquiry.js'
 import { RealLabPanel } from './RealLabPanel.js'
 import { CanvasAnnotations, useGraphNotes, type GraphNotes, type SetGraphNotes } from './CanvasAnnotations.js'
 import styles from './CircuitCanvas.module.css'
@@ -887,8 +887,6 @@ function Circuit({
       )}
       {!overview && <div className={styles.viewBar} ref={stageMetaRef} data-canvas-tools="">
         <div className={styles.viewControls}>
-          {inquiryMode && !initialDrawing && graph.parts.length === 0 && <button type="button" className={styles.toolPrimaryButton}
-            onClick={() => commit(currentInquiryExample())}>试做一道测流题</button>}
           {!openOption && (
             <ViewSwitch view={view} onChange={(mode) => {
               if (mode !== view) {

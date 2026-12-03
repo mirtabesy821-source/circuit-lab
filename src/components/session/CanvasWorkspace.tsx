@@ -2,8 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { useIsMobile } from '../../app/viewport.js'
 import { CircuitCanvas } from '../../features/experiment/CircuitCanvas.js'
 import type { getSessionCanvas } from '../../features/experiment/sessionCanvas.js'
-import { regenerateReply, saveCanvasEdit } from '../../services/chat/store.js'
-import { currentInquiryExample } from '../../features/experiment/guidedInquiry.js'
+import { regenerateReply } from '../../services/chat/store.js'
 import { useSettings } from '../../services/settings.js'
 import type { Session } from '../../services/chat/types.js'
 import { ensureApiKey, openSettings } from '../settings/settingsDialogState.js'
@@ -154,11 +153,6 @@ export const CanvasWorkspace = ({
             </div>
             <h1>{t('canvasName')}</h1>
             <p>{t(inquiry ? 'inquiryStartHint' : building ? 'buildModeHint' : 'emptyCanvasHint')}</p>
-            {inquiry && <button className={styles.startInquiry} type="button" disabled={streaming}
-              onClick={() => {
-                saveCanvasEdit(session?.id ?? null, { active: 0, version: 1, graphs: [currentInquiryExample()] })
-                if (compact) setShowChat(false)
-              }}>{t('inquiryExample')}</button>}
           </div>
         )}
       </section>
