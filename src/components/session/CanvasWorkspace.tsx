@@ -4,7 +4,7 @@ import { CircuitCanvas } from '../../features/experiment/CircuitCanvas.js'
 import type { getSessionCanvas } from '../../features/experiment/sessionCanvas.js'
 import { regenerateReply } from '../../services/chat/store.js'
 import type { Session } from '../../services/chat/types.js'
-import { openSettings } from '../settings/settingsDialogState.js'
+import { ensureApiKey, openSettings } from '../settings/settingsDialogState.js'
 import { useTranslate } from '../../i18n/index.js'
 import { ChatInput } from '../chatInput/ChatInput.js'
 import { MobileHeader } from './MobileHeader.js'
@@ -192,7 +192,7 @@ export const CanvasWorkspace = ({
                       </a>
                     )}
                     {session && retryId && (
-                      <button type="button" onClick={() => regenerateReply(session.id, retryId)}>
+                      <button type="button" onClick={() => ensureApiKey() && regenerateReply(session.id, retryId)}>
                         {t('retry')}
                       </button>
                     )}

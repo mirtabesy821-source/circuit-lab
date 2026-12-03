@@ -73,7 +73,7 @@ export const UserMessage = memo(function UserMessage({
             <MessageFile
               key={file.id}
               file={file}
-              onRetry={retryUploadId ? () => retryUpload(sessionId, retryUploadId) : null}
+              onRetry={retryUploadId ? () => ensureApiKey() && retryUpload(sessionId, retryUploadId) : null}
             />
           ))}
         </div>

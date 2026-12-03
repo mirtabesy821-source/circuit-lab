@@ -29,6 +29,7 @@ import { translate } from '../../i18n/index.js'
 import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
+import { isTrialFile, usesHostedTrial } from '../api/hostedTrial.js'
 import { streamCustomMessage } from '../api/customProvider.js'
 import { uploadedToolStream, UploadedToolFormatError } from '../api/uploadedToolStream.js'
 import { PhotoReadingFormatError, photoReadingStream } from '../api/photoReadingStream.js'
@@ -1208,6 +1209,17 @@ const prepareFiles = async (sessionId: string, request: Request, signal: AbortSi
     ...getContextRounds(request.history).flatMap(([user]) => user.files),
   ]
   const checked = await Promise.race([checkImageFileIds(files, signal), aborted])
+  // Platform file handles and personal Files API IDs belong to separate accounts.
+  const trial = usesHostedTrial(apiKey)
+  for (const file of files) {
+    if (file.serverId && isTrialFile(file.serverId) !== trial) {
+      checked.set(file.id, null)
+    }
+    const task = useUploads.getState().tasks[file.id]
+    if (task?.status === 'done' && isTrialFile(task.serverId) !== trial) {
+      cancelUpload(file.id)
+    }
+  }
   if (checked.size > 0) {
     saveServerIds(sessionId, checked)
     request = refreshRequest(sessionId, request)
@@ -1215,7 +1227,10 @@ const prepareFiles = async (sessionId: string, request: Request, signal: AbortSi
   const uploads = Promise.allSettled(
     request.question.files.map(async (file) => {
       const serverId = await ensureServerId(sessionId, apiKey, file)
-      if (serverId && serverId !== file.serverId) {
+      if (!serverId) {
+        throw new ApiError('protocol', { key: 'customAttachmentMissing', params: { name: file.name } })
+      }
+      if (serverId !== file.serverId) {
         serverIds.set(file.id, serverId)
       }
     })

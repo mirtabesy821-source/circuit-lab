@@ -6,7 +6,7 @@ import { describeReply } from '../../services/chat/describe.js'
 import { canContinueReply } from '../../services/chat/reply.js'
 import { continueReply, regenerateReply } from '../../services/chat/store.js'
 import type { AssistantMessage as AssistantMessageType } from '../../services/chat/types.js'
-import { openSettings } from '../settings/settingsDialogState.js'
+import { ensureApiKey, openSettings } from '../settings/settingsDialogState.js'
 import { IconButton } from '../base/IconButton.js'
 import { Button } from '../base/Button.js'
 import { Markdown } from '../markdown/Markdown.js'
@@ -146,7 +146,7 @@ export const AssistantMessage = memo(function AssistantMessage({
               tooltip={t('regenerate')}
               tooltipPlacement="bottom"
               disabled={busy || refused}
-              onClick={() => regenerateReply(sessionId, message.id)}
+              onClick={() => ensureApiKey() && regenerateReply(sessionId, message.id)}
             />
           </div>
           {isLast && canContinueReply(message) ? (
@@ -155,7 +155,7 @@ export const AssistantMessage = memo(function AssistantMessage({
               size="s"
               className={styles.continueButton}
               disabled={busy}
-              onClick={() => continueReply(sessionId, message.id)}
+              onClick={() => ensureApiKey() && continueReply(sessionId, message.id)}
             >
               {t('continueGenerating')}
             </Button>

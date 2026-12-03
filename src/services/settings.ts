@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { ChatModel } from './api/types.js'
 import { customChatUrl } from './api/customEndpoint.js'
+import { usesHostedTrial } from './api/hostedTrial.js'
 
 export type SchoolStage = 'primary' | 'middle' | 'high'
 export type Locale = 'zh-CN' | 'en-US'
@@ -122,7 +123,7 @@ export const useSettings = create<Settings>(() => ({
 }))
 
 export const isProviderReady = (settings = useSettings.getState()) =>
-  settings.provider === 'custom' ? Boolean(settings.customProvider) : Boolean(settings.apiKey)
+  settings.provider === 'custom' ? Boolean(settings.customProvider) : Boolean(settings.apiKey) || usesHostedTrial(settings.apiKey)
 
 export const setProvider = (provider: Provider) => {
   write(KEYS.provider, provider)

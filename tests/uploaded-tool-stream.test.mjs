@@ -36,6 +36,7 @@ const resolver = registerHooks({
 const { continueReply, regenerateReply, retryUpload, saveCanvasEdit, sendMessage, sendRealLabPhoto, stopReply, useChatStore } = await import('../src/services/chat/store.ts')
 const { stored, writes } = await import('../src/services/chat/db.ts')
 const { useSettings } = await import('../src/services/settings.ts')
+const { trialGateway } = await import('../src/services/api/hostedTrial.ts')
 const { addDraftFiles, getDraft, setDraftText } = await import('../src/services/chat/drafts.ts')
 const { useUploads } = await import('../src/services/attachments.ts')
 const { conversationText, getSessionCanvas } = await import('../src/features/experiment/sessionCanvas.ts')
@@ -128,7 +129,7 @@ test('client round timing ignores empty protocol frames and separates initial th
 })
 
 async function sendPhoto(t, responseBlocks, firstResponse = stream([native('read_uploaded_circuits', observation)]),
-  { sessionId = null, fileId = 'file-question', prompt = '', raster } = {}) {
+  { sessionId = null, fileId = 'file-question', prompt = '', raster, apiOrigin = '' } = {}) {
   if (raster) {
     const doc = globalThis.document
     const originalBitmap = globalThis.createImageBitmap
@@ -146,6 +147,7 @@ async function sendPhoto(t, responseBlocks, firstResponse = stream([native('read
   const requests = [], files = [], visible = [], drawingsAtRequest = [], timingsAtRequest = [], skillLoads = []
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url.endsWith('/files')) {
+      assert.equal(url, apiOrigin + '/anthropic/v1/files')
       files.push(init.body.get('file'))
       return Response.json({ id: fileId })
     }
@@ -153,7 +155,7 @@ async function sendPhoto(t, responseBlocks, firstResponse = stream([native('read
       skillLoads.push(requests.length)
       return Response.json({ id: 'middle-school-circuits', protocol: 1, instructions: cloudInstructions })
     }
-    assert.equal(url, '/anthropic/v1/messages')
+    assert.equal(url, apiOrigin + '/anthropic/v1/messages')
     requests.push(JSON.parse(init.body))
     drawingsAtRequest.push(currentWorkspace())
     const state = useChatStore.getState()
@@ -822,6 +824,50 @@ const waitForReply = async (t, sessionId) => {
 const imageUrls = request => request.messages.flatMap(message =>
   Array.isArray(message.content) ? message.content.filter(part => part.type === 'image_url').map(part => part.image_url.url) : []
 )
+
+test('a hosted trial photo draws and answers, then personal-key follow-up uploads the local original', async t => {
+  globalThis.location = { origin: 'https://5km5k6.gicp.fun' }
+  const previous = useSettings.getState()
+  t.after(() => { delete globalThis.location; useSettings.setState(previous) })
+  useSettings.setState({ provider: 'deepseek', apiKey: null })
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-03T12:00:00Z'))
+  let sessionId
+  const trialId = 'file-trial-file-api-guest-test.' + 'b'.repeat(43)
+  await t.test('the upload, reading and explanation all use the trial endpoint', async sub => {
+    const result = await sendPhoto(sub, round => {
+      if (round === 2) return incompleteAnswer()
+      if (round === 3) return stream(['先看支路。'], { stopReason: 'max_tokens' })
+      return [finalText]
+    }, readWithDrawing(circuit), { fileId: trialId, apiOrigin: trialGateway })
+    assert.equal(result.reply.status, 'done', result.reply.error?.message)
+    sessionId = result.sessionId
+    assert.equal(result.reply.stopReason, 'max_tokens')
+    continueReply(sessionId, result.reply.id)
+    const continued = await waitForReply(sub, sessionId)
+    assert.ok(conversationText(continued).includes(finalText))
+    assert.equal(result.requests.length, 4)
+  })
+  useSettings.setState({ apiKey: 'personal-test' })
+  const seen = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url.endsWith('/circuit-teaching-skill')) return Response.json({ id: 'middle-school-circuits', protocol: 1, instructions: cloudInstructions })
+    seen.push(url)
+    assert.equal(new Headers(init.headers).get('x-api-key'), 'personal-test')
+    if (url === '/anthropic/v1/files') {
+      assert.equal(init.body.get('file').name, 'question.png')
+      return Response.json({ id: 'file-api-personal-test' })
+    }
+    assert.equal(url, '/anthropic/v1/messages')
+    assert.equal(init.body.includes(trialId), false)
+    assert.ok(init.body.includes('file-api-personal-test'))
+    return stream([finalText])
+  })
+  setDraftText(sessionId, '继续解释。')
+  assert.equal(sendMessage(sessionId), true)
+  const reply = await waitForReply(t, sessionId)
+  assert.equal(reply.status, 'done', reply.error?.message)
+  assert.deepEqual(seen, ['/anthropic/v1/files', '/anthropic/v1/messages'])
+})
 
 test('custom follow-ups read a previous DeepSeek image from local storage and leave its native ID intact', async t => {
   const nativeId = 'private-native-photo'

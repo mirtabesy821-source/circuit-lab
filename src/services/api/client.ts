@@ -2,6 +2,7 @@ import { translate, type TranslationMessage } from '../../i18n/index.js'
 import { requestDeadline, throwIfAborted, withRequestTimeout } from '../../utils/abort.js'
 import { resizeUploadImage } from '../../utils/resizeUploadImage.js'
 import { readMessageEvent } from './parseEvent.js'
+import { isTrialFile, isTrialSite, trialGateway, usesHostedTrial } from './hostedTrial.js'
 import { readServerSentEvents } from './sse.js'
 import type {
   ApiErrorBody,
@@ -89,10 +90,19 @@ export const request = async (url: string, init: RequestInit): Promise<Response>
 
 const anthropicHeaders = (apiKey: string, beta: boolean): Record<string, string> => ({
   // DeepSeek 兼容接口的鉴权方式，也可使用 Authorization: Bearer。
-  'x-api-key': apiKey,
+  ...(apiKey ? { 'x-api-key': apiKey } : {}),
   // Files API 和通过 file_id 引用图片时必传；纯文本聊天无需携带。
   ...(beta ? { 'anthropic-beta': FILES_BETA } : {}),
 })
+
+/** Resolve on each request so an open tab observes the end of the trial. */
+export function deepSeekAccess(apiKey: string) {
+  const trial = usesHostedTrial(apiKey)
+  if (!apiKey && !trial && isTrialSite()) {
+    throw new ApiError('http', { key: 'apiKeyStart' }, 401)
+  }
+  return { origin: trial ? trialGateway : API_ORIGIN, trial }
+}
 
 /** 用 GET /models 校验 API Key（不产生费用） */
 export const verifyApiKey = async (apiKey: string, signal?: AbortSignal): Promise<void> => {
@@ -123,13 +133,18 @@ export const uploadFile = async (
         form.append('purpose', purpose)
       }
       form.append('file', purpose === null ? await resizeUploadImage(file, uploadSignal) : file)
-      const response = await request(`${ANTHROPIC_BASE_URL}/files`, {
+      const { origin, trial } = deepSeekAccess(apiKey)
+      const response = await request(`${origin}/anthropic/v1/files`, {
         method: 'POST',
         headers: anthropicHeaders(apiKey, true),
         body: form,
         signal: uploadSignal,
       })
-      return (await response.json()) as FileObject
+      const result: FileObject = await response.json()
+      if (!result || typeof result.id !== 'string' || !result.id || trial !== isTrialFile(result.id)) {
+        throw new ApiError('protocol', { key: 'uploadFileStatusFailed' })
+      }
+      return result
     }
   )
 
@@ -140,13 +155,6 @@ export const deleteFile = async (apiKey: string, fileId: string): Promise<void> 
     headers: anthropicHeaders(apiKey, true),
   })
 }
-
-const hasFile = (body: CreateMessageRequest) =>
-  body.messages.some(
-    (message) =>
-      typeof message.content !== 'string' &&
-      message.content.some((block) => block.type === 'image' || block.type === 'document')
-  )
 
 /**
  * POST /anthropic/v1/messages（stream: true），逐个产出流式事件，收到 message_stop 时结束。
@@ -206,10 +214,25 @@ async function* receiveMessage(
   body: CreateMessageRequest,
   signal: AbortSignal
 ): AsyncGenerator<MessageStreamEvent> {
-  const response = await request(`${ANTHROPIC_BASE_URL}/messages`, {
+  const { origin, trial } = deepSeekAccess(apiKey)
+  let hasFile = false
+  for (const { content } of body.messages) {
+    if (typeof content === 'string') {
+      continue
+    }
+    for (const block of content) {
+      if (block.type === 'image' || block.type === 'document') {
+        hasFile = true
+        if (block.source.type === 'file' && isTrialFile(block.source.file_id) !== trial) {
+          throw new ApiError('http', 'image.source.file_id: invalid file_id', 400)
+        }
+      }
+    }
+  }
+  const response = await request(`${origin}/anthropic/v1/messages`, {
     method: 'POST',
     headers: {
-      ...anthropicHeaders(apiKey, hasFile(body)),
+      ...anthropicHeaders(apiKey, hasFile),
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
     },

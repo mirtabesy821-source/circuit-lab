@@ -21,7 +21,10 @@ const hooks = registerHooks({
     return next(url, context)
   },
 })
-const { streamMessage, uploadFile } = await import('../src/services/api/client.ts')
+const { streamMessage, uploadFile, verifyApiKey } = await import('../src/services/api/client.ts')
+const { transcribe } = await import('../src/services/api/speech.ts')
+const { trialGateway } = await import('../src/services/api/hostedTrial.ts')
+const { isProviderReady } = await import('../src/services/settings.ts')
 const { describeUploadError } = await import('../src/services/attachments.ts')
 const { isRetryableApiError } = await import('../src/services/api/errors.ts')
 const { loadTeachingSkill } = await import('../src/features/experiment/teachingSkill.ts')
@@ -29,6 +32,59 @@ hooks.deregister()
 delete globalThis.__API_ORIGIN__
 
 const message = { model: 'test', messages: [] }
+
+test('the hosted trial admits only keyless DeepSeek on the published origin for the Beijing calendar day', async t => {
+  const site = { origin: 'https://5km5k6.gicp.fun' }
+  globalThis.location = site
+  t.after(() => { delete globalThis.location })
+  const start = Date.parse('2026-12-02T16:00:00Z'), end = Date.parse('2026-12-03T16:00:00Z')
+  let now = start - 1
+  t.mock.method(Date, 'now', () => now)
+  const guest = { provider: 'deepseek', apiKey: null }
+  assert.equal(isProviderReady(guest), false)
+  now = start
+  assert.equal(isProviderReady(guest), true)
+  assert.equal(isProviderReady({ ...guest, provider: 'custom', customProvider: null }), false)
+  site.origin = 'https://another.example'
+  assert.equal(isProviderReady(guest), false)
+  site.origin = 'https://5km5k6.gicp.fun'
+  now = end - 1
+  const seen = []
+  const fileId = 'file-trial-file-api-fixture.' + 'a'.repeat(43)
+  const personal = 'test-personal-credential'
+  const send = (key, id) => Array.fromAsync(streamMessage(key, { ...message,
+    messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'file', file_id: id } }] }],
+  }, new AbortController().signal))
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const headers = new Headers(init.headers)
+    seen.push(url)
+    if (url.startsWith(trialGateway + '/')) {
+      assert.equal(headers.has('authorization') || headers.has('x-api-key'), false)
+    } else {
+      assert.ok(headers.get('x-api-key') === personal || headers.get('authorization') === 'Bearer ' + personal)
+    }
+    if (url.endsWith('/messages')) {
+      assert.equal(headers.get('anthropic-beta'), 'files-api-2025-04-14')
+      return new Response('event: message_stop\ndata: {"type":"message_stop"}\n\n', { headers: { 'Content-Type': 'text/event-stream' } })
+    }
+    if (url.endsWith('/asr')) return Response.json({ text: '电压表' })
+    return Response.json({ id: fileId })
+  })
+  assert.equal((await uploadFile('', new File(['probe'], 'sample.txt'), 'user_data')).id, fileId)
+  assert.equal((await send('', fileId)).at(-1).type, 'message_stop')
+  assert.equal(await transcribe('', new Blob(['audio'])), '电压表')
+  await verifyApiKey(personal)
+  await send(personal, 'file-personal-fixture')
+  await transcribe(personal, new Blob(['audio']))
+  await assert.rejects(send(personal, fileId), e => e.status === 400)
+  await assert.rejects(send('', 'file-personal-fixture'), e => e.status === 400)
+  now = end
+  assert.equal(isProviderReady(guest), false)
+  assert.equal(isProviderReady({ ...guest, apiKey: personal }), true)
+  await assert.rejects(send('', fileId), e => e.status === 401)
+  assert.deepEqual(seen, [trialGateway + '/anthropic/v1/files', trialGateway + '/anthropic/v1/messages',
+    trialGateway + '/v1/tools/asr', '/models', '/anthropic/v1/messages', '/v1/tools/asr'])
+})
 const pendingFetch = (_url, { signal }) =>
   new Promise((_, reject) =>
     signal.addEventListener('abort', () => reject(signal.reason), { once: true })

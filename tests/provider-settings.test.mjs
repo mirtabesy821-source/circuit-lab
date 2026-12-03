@@ -30,8 +30,8 @@ async function loadSettings() {
   module.searchParams.set('load', String(++loadCount))
   const hook = registerHooks({
     resolve(id, context, next) {
-      if (context.parentURL === module.href && id === './api/customEndpoint.js') {
-        return next('./api/customEndpoint.ts', context)
+      if (context.parentURL === module.href && id.startsWith('./') && id.endsWith('.js')) {
+        return next(id.slice(0, -3) + '.ts', context)
       }
       return next(id, context)
     },

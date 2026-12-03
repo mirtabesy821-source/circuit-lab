@@ -1,6 +1,4 @@
-import { ApiError, API_ORIGIN, request } from './client.js'
-
-const TOOLS_BASE_URL = `${API_ORIGIN}/v1/tools`
+import { ApiError, deepSeekAccess, request } from './client.js'
 
 /** 语音识别：audio 为 WAV（单声道 16-bit PCM）或 Ogg Opus，时长不超过 120 秒、大小不超过 8 MiB */
 export const transcribe = async (
@@ -10,9 +8,10 @@ export const transcribe = async (
 ): Promise<string> => {
   const form = new FormData()
   form.append('file', audio, 'recording.wav')
-  const response = await request(`${TOOLS_BASE_URL}/asr`, {
+  const { origin, trial } = deepSeekAccess(apiKey)
+  const response = await request(`${origin}/v1/tools/asr`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${apiKey}` },
+    headers: trial ? undefined : { Authorization: `Bearer ${apiKey}` },
     body: form,
     signal,
   })
