@@ -45,7 +45,7 @@ export function GuidedInquiryCard({ prompt, steps, selectedEvidence, onReviewAns
           {step.options.map(option => <button type="button" key={option} className={ui.optionChip}
             onClick={() => submit(option)}>{option}</button>)}
         </div>}
-        <form className={ui.inputRow} onSubmit={event => { event.preventDefault(); if (text.trim()) submit(text) }}>
+        <form className={ui.inputRow} onSubmit={event => { event.preventDefault(); if (text.trim()) {submit(text)} }}>
           <input className={ui.textInput} maxLength={350} aria-label="我的回答" value={text}
             placeholder={answers.length === 0 && steps.length > 1 ? '写下判断，也可用逗号分开写出完整推理' : '写下你的回答'}
             onChange={event => setText(event.target.value)} />

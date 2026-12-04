@@ -156,8 +156,9 @@ export function evaluatePredictionObservation(
         prediction.beforeClosed[p.id] !== p.closed
     )
   const currentWires = graph.wires.map(([a, b]) => pairKey(a, b)).sort()
-  const wiresChanged = prediction.beforeWires && (currentWires.length !== prediction.beforeWires.length ||
-    currentWires.some((wire, i) => wire !== prediction.beforeWires![i]))
+  const beforeWires = prediction.beforeWires
+  const wiresChanged = beforeWires && (currentWires.length !== beforeWires.length ||
+    currentWires.some((wire, i) => wire !== beforeWires[i]))
   const targetReached = namedParts.length > 0
     ? namedParts.every(p => prediction.beforeClosed[p.id] !== p.closed)
     : checkRequested

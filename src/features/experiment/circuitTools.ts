@@ -566,28 +566,28 @@ const validId = (id: unknown): id is string =>
   typeof id === 'string' && /^[A-Za-z][\w-]{0,35}$/.test(id)
 
 function inquirySteps(raw: unknown, graph: CircuitGraph): InquiryStep[] {
-  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 6) throw new Error('探究卡需要 1–6 个步骤')
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 6) {throw new Error('探究卡需要 1–6 个步骤')}
   const locations = new Set([...graph.parts.map(p => p.id), ...graph.wires.map(([a, b]) => pairKey(a, b))])
   function phrase(v: unknown): string {
-    if (typeof v !== 'string' || !v.trim() || v.length > 200) throw new Error('探究步骤的文字应在 1–200 字内')
+    if (typeof v !== 'string' || !v.trim() || v.length > 200) {throw new Error('探究步骤的文字应在 1–200 字内')}
     return v.trim()
   }
   function phrases(v: unknown, min: number, max: number): string[] {
-    if (!Array.isArray(v) || v.length < min || v.length > max) throw new Error(`此步骤字段需要 ${min}–${max} 项`)
+    if (!Array.isArray(v) || v.length < min || v.length > max) {throw new Error(`此步骤字段需要 ${min}–${max} 项`)}
     return v.map(phrase)
   }
   return raw.map(item => {
-    if (!isRecord(item)) throw new Error('探究步骤应包含问题、答案、追问和线索')
+    if (!isRecord(item)) {throw new Error('探究步骤应包含问题、答案、追问和线索')}
     const step: InquiryStep = { question: phrase(item.question), answer: phrase(item.answer), retry: phrase(item.retry), hints: phrases(item.hints, 1, 3) }
     if (item.options !== undefined) {
       step.options = phrases(item.options, 2, 4)
-      if (!step.options.includes(step.answer)) throw new Error('选项须包含本步正确判断')
+      if (!step.options.includes(step.answer)) {throw new Error('选项须包含本步正确判断')}
     }
-    if (item.alternatives !== undefined) step.alternatives = phrases(item.alternatives, 0, 12)
+    if (item.alternatives !== undefined) {step.alternatives = phrases(item.alternatives, 0, 12)}
     for (const key of ['clueIds', 'evidenceIds'] as const) {
-      if (item[key] === undefined) continue
+      if (item[key] === undefined) {continue}
       const ids = phrases(item[key], 0, 12)
-      if (ids.some(id => !locations.has(id))) throw new Error('线索位置必须是本图的元件 id 或导线键')
+      if (ids.some(id => !locations.has(id))) {throw new Error('线索位置必须是本图的元件 id 或导线键')}
       step[key] = ids
     }
     return step

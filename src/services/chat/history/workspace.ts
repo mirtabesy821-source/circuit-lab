@@ -194,7 +194,7 @@ const graph: Read<CircuitGraph> = (value) => {
   const result = { ...graphFields(value), ...readWiring(value) }
   const prompt = result.inquiry
   if (prompt?.steps && (!prompt.steps.length || (prompt.answers?.length ?? 0) > prompt.steps.length ||
-    prompt.steps.some(step => !step.hints.length))) invalid()
+    prompt.steps.some(step => !step.hints.length))) {invalid()}
   return result
 }
 export const readWorkspace: Read<Workspace> = (value) => {

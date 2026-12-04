@@ -194,7 +194,7 @@ function Circuit({
   ]
   const inspection = useMemo(() => inspectCircuit(graph), [graph])
   const effectiveInquiry = useMemo(() => {
-    if (graph.inquiry || !inquiryMode) return graph.inquiry
+    if (graph.inquiry || !inquiryMode) {return graph.inquiry}
     const prediction = buildDefaultInquiryPrompt(graph, inspection, schoolStage)
     return prediction && guideForCircuit(graph, inspection, prediction)
   }, [graph, inspection, inquiryMode, schoolStage])
@@ -719,7 +719,7 @@ function Circuit({
   function activate(p: Piece) {
     const realPart = graph.parts.find((item) => item.id === p.id) ?? p
     select({ type: 'part', id: realPart.id })
-    if (guidedStep) return
+    if (guidedStep) {return}
     if (['voltmeter', 'ammeter', 'galvanometer'].includes(realPart.kind)) {
       if (blindTest) {
         setInspectorOpen(false)
@@ -1416,7 +1416,7 @@ function Circuit({
               inquiryMode={inquiryMode}
               selectedEvidence={selected?.type === 'part' ? selected.id : selected?.type === 'wire' ? pairKey(selected.from, selected.to) : undefined}
               onReviewAnswer={isProviderReady() ? text => {
-                if (!graph.inquiry) commit({ ...graph, inquiry: effectiveInquiry }, false)
+                if (!graph.inquiry) {commit({ ...graph, inquiry: effectiveInquiry }, false)}
                 return sendInquiryMessage(sessionId, '【探究作答】' + text)
               } : undefined}
               selectedWireText={

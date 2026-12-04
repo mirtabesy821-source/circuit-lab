@@ -1545,8 +1545,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         if (upload?.awaitingDrawing) {
           return uploadSteps.draw
         }
-        if (upload && inquiryMode && !drawingOnly && !inquiryAssigned) return uploadSteps.inquiry
-        if (requestsReview && !stepReviewed) return uploadSteps.review
+        if (upload && inquiryMode && !drawingOnly && !inquiryAssigned) {return uploadSteps.inquiry}
+        if (requestsReview && !stepReviewed) {return uploadSteps.review}
         return upload?.needsAnswer && !optionAnswer ? uploadSteps.answer : undefined
       }
       const toolOptions = { inquiryMode, realLabMode, upload, studentText: request.question.content.replace(/^【探究作答】/, '') }
@@ -1945,8 +1945,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               break
             }
             if (!outcome.isError && !outcome.readOnly) {
-              if (call.name === 'set_inquiry_prompt') inquiryAssigned = true
-              if (call.name === 'review_inquiry_step') stepReviewed = true
+              if (call.name === 'set_inquiry_prompt') {inquiryAssigned = true}
+              if (call.name === 'review_inquiry_step') {stepReviewed = true}
               workingWorkspace = outcome.workspace
               usedCircuitTool = true
               explanationOnly = Boolean(outcome.isExplanationOnly)

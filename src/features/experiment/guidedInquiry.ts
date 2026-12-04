@@ -40,7 +40,7 @@ export function guideForCircuit(graph: CircuitGraph, inspection: ReturnType<type
       const options = [...new Set(['干路电流', ...loads.slice(0, 2).map(p => `通过 ${p.id} 的电流`), measured])]
       // In an unbranched loop the line and load currents are identical.
       const branched = trace.kind === 'main' || loads.some(p => !trace.targets.includes(p.id))
-      if (branched && trace.wires.size) return {
+      if (branched && trace.wires.size) {return {
         question: `电流表 ${meter.id} 测的是哪一段电路的电流？请在图上找出依据。`,
         options: [], steps: [{
           question: `从 ${meter.id} 的接线端向两边追线，它测的是哪一处的电流？`,
@@ -53,18 +53,18 @@ export function guideForCircuit(graph: CircuitGraph, inspection: ReturnType<type
           retry: '在所选导线和电流表之间遇到分支点了吗？从表的一端重新追线。',
           hints: ['可以从表的任意一端出发。', '找一段直接接到高亮电流表的导线。'], clueIds: [meter.id],
         }],
-      }
+      }}
     }
   }
   const sw = graph.parts.find(p => p.kind === 'switch' && !p.closed)
-  if (sw && wireIdsAt(graph, sw.id).length) return {
+  if (sw && wireIdsAt(graph, sw.id).length) {return {
     ...prediction, thenPredict: true, steps: [{
       question: `先沿图追线。点一段直接连到开关 ${sw.id} 的导线，看它通向哪里。`,
       answer: `找到了直接连到 ${sw.id} 的导线`, evidenceIds: wireIdsAt(graph, sw.id), clueIds: [sw.id],
       retry: `沿这段导线找到两个端点，其中一个端点接在 ${sw.id} 上吗？`,
       hints: [`找到开关 ${sw.id} 两侧的接线端。`, '从高亮开关的一端沿线走，点到下一处接线点之前的那段线。'],
     }],
-  }
+  }}
   return prediction
 }
 
@@ -106,7 +106,7 @@ function normalizeAnswer(text: string) {
 function matches(step: InquiryStep, text: string) {
   const normalize = (s: string) => {
     const value = normalizeAnswer(s)
-    if (!value.includes('=')) return value
+    if (!value.includes('=')) {return value}
     return value.replace(/(\d)a(?=[+=-]|$)/g, '$1').split('=')
       .map(side => side.split('+').sort().join('+')).sort().join('=')
   }
@@ -116,10 +116,10 @@ function matches(step: InquiryStep, text: string) {
 
 export function assessInquiryAnswer(steps: InquiryStep[], answers: string[], text: string, evidence?: string): string[] | undefined {
   const pending = steps.slice(answers.length)
-  if (!pending.length) return undefined
+  if (!pending.length) {return undefined}
   const step = pending[0]
-  if (evidence) return step.evidenceIds?.includes(evidence) ? [...answers, step.answer] : undefined
-  if (matches(step, text)) return [...answers, text.trim()]
+  if (evidence) {return step.evidenceIds?.includes(evidence) ? [...answers, step.answer] : undefined}
+  if (matches(step, text)) {return [...answers, text.trim()]}
   const clauses = text.split(/[，,。；;\n]+/).map(s => s.trim().replace(/^(?:所以|因此|由此|则)/, '')
     .replace(/^(?:[IL][₂2]|通过\s*L[₂2]\s*的电流)(?:的电流)?\s*(?:是|为|等于|=)\s*(?=[\d.]+\s*(?:[mM]?[aA]|毫?安)\s*$)/i, '')).filter(Boolean)
   const chain = clauses.at(-1)?.normalize('NFKC').split('=')
