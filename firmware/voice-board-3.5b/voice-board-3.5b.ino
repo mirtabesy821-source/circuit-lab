@@ -13,9 +13,7 @@
 #include "es8311.h"
 #include "esp_heap_caps.h"
 
-#if !LV_FONT_SIMSUN_16_CJK
-#error "Enable LV_FONT_SIMSUN_16_CJK in lv_conf.h for Chinese status labels."
-#endif
+extern "C" { LV_FONT_DECLARE(voice_board_font); }
 
 constexpr size_t MAX_SAMPLES = 16000 * 30;
 constexpr int MIC_CHANNEL = 0; // ES8311 left slot; see the microphone check in README.
@@ -28,6 +26,7 @@ int16_t *samples = nullptr;
 size_t count = 0, sending = 0;
 bool recording = false, transferring = false, waiting = false, online = false, audioReady = false;
 bool touchHeld = false, lastHeld = false, physicalHeld = false;
+bool waitForRelease = false;
 bool rawButton = false;
 uint32_t buttonChanged = 0, started = 0, sequence = 0;
 String utterance, input;
@@ -64,6 +63,16 @@ void endRecording() {
   label("正在发送录音…");
 }
 
+void resetSession(bool connected) {
+  online = connected;
+  recording = transferring = waiting = false;
+  count = sending = 0;
+  utterance = "";
+  input = "";
+  // The host can reopen CDC before the board observes a disconnect.
+  waitForRelease = true;
+}
+
 void receiveStatus() {
   while (Serial.available()) {
     const char ch = Serial.read();
@@ -77,19 +86,19 @@ void receiveStatus() {
     input = "";
     if (error) { continue; }
     if (doc["type"] == "hello" && doc["protocol"] == 1) {
-      online = true; hello();
+      resetSession(true); hello();
       label(audioReady ? "已连接网页\n按住按钮说话" : "麦克风初始化失败");
       continue;
     }
-    if (doc["type"] != "status" || doc["id"].as<String>() != utterance) { continue; }
+    if (doc["type"] != "status" || !utterance.length() || doc["id"].as<String>() != utterance) { continue; }
     const String state = doc["state"].as<String>();
     if (state == "transcribing") { label("正在识别…"); }
-    else if (state == "select") { label(doc["message"] | "请在网页选择元件"); }
+    else if (state == "select") { label("请在网页选择元件"); }
     else if (state == "applying") { label("正在修改电路…"); }
-    else if (state == "done") { waiting = false; label(doc["message"] | "改图完成"); }
+    else if (state == "done") { waiting = false; label("操作完成\n请查看网页结果"); }
     else if (state == "error" || state == "busy") {
       recording = false; waiting = false;
-      label(doc["message"] | "操作未完成，请重试");
+      label(state == "busy" ? "正在忙，请稍后重试" : "操作未完成\n请查看网页提示");
       // Once an audio header has been sent, finish its declared payload to retain framing.
     }
   }
@@ -148,14 +157,16 @@ void setup() {
   auto touch = lv_indev_create();
   lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER); lv_indev_set_read_cb(touch, readTouch);
   auto screen = lv_screen_active();
-  lv_obj_set_style_text_font(screen, &lv_font_simsun_16_cjk, 0);
   statusLabel = lv_label_create(screen);
+  lv_obj_set_style_text_font(statusLabel, &voice_board_font, 0);
   lv_obj_set_width(statusLabel, 280); lv_obj_align(statusLabel, LV_ALIGN_TOP_MID, 0, 65);
   lv_obj_set_style_text_align(statusLabel, LV_TEXT_ALIGN_CENTER, 0);
   recordButton = lv_button_create(screen);
   lv_obj_set_size(recordButton, 240, 110); lv_obj_align(recordButton, LV_ALIGN_CENTER, 0, 55);
   lv_obj_add_event_cb(recordButton, touchEvent, LV_EVENT_ALL, nullptr);
-  auto title = lv_label_create(recordButton); lv_label_set_text(title, "按住说话"); lv_obj_center(title);
+  auto title = lv_label_create(recordButton);
+  lv_obj_set_style_text_font(title, &voice_board_font, 0);
+  lv_label_set_text(title, "按住说话"); lv_obj_center(title);
   audioReady = setupAudio();
   label(audioReady ? "循图问电\n请在网页连接语音板" : "麦克风或PSRAM初始化失败");
 }
@@ -163,15 +174,16 @@ void setup() {
 void loop() {
   lv_timer_handler();
   receiveStatus();
-  if (!Serial) {
-    if (online) { label("USB已断开\n请在网页重新连接"); }
-    online = recording = transferring = waiting = false;
+  if (online && !Serial) {
+    resetSession(false);
+    label("USB已断开\n请在网页重新连接");
   }
   const bool raw = digitalRead(0) == LOW;
   if (raw != rawButton) { rawButton = raw; buttonChanged = millis(); }
   if (millis() - buttonChanged > 30) { physicalHeld = raw; }
   const bool held = touchHeld || physicalHeld;
-  if (held && !lastHeld) { beginRecording(); }
+  if (!held && !raw && millis() - buttonChanged > 30) { waitForRelease = false; }
+  if (held && !lastHeld && !waitForRelease) { beginRecording(); }
   if (!held && lastHeld) { endRecording(); }
   lastHeld = held;
   if (recording) {

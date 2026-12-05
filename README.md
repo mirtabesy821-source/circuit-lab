@@ -37,7 +37,7 @@ pnpm build
 
 ## USB 语音板
 
-顶栏「连接语音板」可接收 ESP32-S3-Touch-LCD-3.5B 的 USB 录音。按住说话、松开后自动转写并修改当前电路，指代不清时先选择元件，整句改动可一键撤销。需烧录配套协议固件，并在电脑 Chrome/Edge 通过 HTTPS 或 localhost 使用。详见[接入协议与使用说明](docs/USB语音板接入.md)及[配套固件源码](firmware/voice-board-3.5b/README.md)。固件尚待实机编译、录音与烧录验收。
+网页画布可独立使用。要用 ESP32-S3-Touch-LCD-3.5B 语音改图，请在电脑 Chrome/Edge 通过 HTTPS 或 localhost 打开网页，从顶栏「连接语音板」选择已运行配套协议固件的设备。按住说话、松开后自动转写并修改当前电路，指代不清时先选择元件，整句改动可一键撤销。浏览器不支持 Web Serial 时，面板会显示兼容提示，画布仍可正常搭建。详见[接入协议与使用说明](docs/USB语音板接入.md)及[配套固件源码](firmware/voice-board-3.5b/README.md)。
 
 ## 中学物理绘图技能
 

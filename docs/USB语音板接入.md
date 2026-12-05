@@ -27,13 +27,13 @@
 
 ## 网页 → 设备
 
-同样为 JSON 行。连接后网页发送 `{"type":"hello","protocol":1}`，设备必须在 8 秒内回复 hello。
+同样为 JSON 行。连接后网页发送 `{"type":"hello","protocol":1}`，设备必须在 8 秒内回复 hello。每次新握手都会取消上一句的录音、传输或等待，并废弃旧录音 ID；若此时仍按着录音按钮，请松开后重新按下。
 
 ```json
 {"type":"status","id":"boot1-1","state":"transcribing","message":"正在识别语音…"}
 ```
 
-state 为 `recording`、`transcribing`、`select`、`applying`、`done`、`error`、`busy`。message 是供屏幕显示的中文短句，最大 160 字。设备不能根据“录音已发送”自行显示“改图完成”，必须等待对应 ID 的 `done`。
+state 为 `recording`、`transcribing`、`select`、`applying`、`done`、`error`、`busy`。message 提供最多 160 字的状态详情。配套固件按 state 显示内置中文提示，详细原因和元件列表请看网页。设备必须等到对应 ID 的 `done` 才能显示“操作完成”。
 **API Key 不发送到 USB 设备。**
 
 ## 取消与冲突

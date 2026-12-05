@@ -17,6 +17,16 @@ export function voiceBoardSupported() {
   return window.isSecureContext && Boolean(serialAccess())
 }
 
+export async function disconnectVoiceBoard(port: BoardConnection, notify?: (message: string) => void) {
+  try {
+    await port.close()
+  } catch (error) {
+    // eslint-disable-next-line no-console
+    console.error('[voice-board] 释放 USB 串口失败', error)
+    notify?.('未能释放 USB 串口，请重新插拔语音板后再连接。')
+  }
+}
+
 export async function connectVoiceBoard(
   onEvent: (event: BoardEvent) => void,
   onLost: (message: string) => void
@@ -41,7 +51,7 @@ export async function connectVoiceBoard(
     await port.close()
     throw new Error('无法打开语音板，请先关闭占用串口的软件。')
   }
-  let closed = false
+  let closing: Promise<void> | undefined
   let greeted = false
   let writes: Promise<void> = Promise.resolve()
   const decoder = new VoiceFrameDecoder((event) => {
@@ -53,66 +63,79 @@ export async function connectVoiceBoard(
     }
     onEvent(event)
   })
-  const release = async () => {
-    await writer.abort().catch(() => {})
-    await writes.catch(() => {})
-    writer.releaseLock()
-    await port.close().catch(() => {})
+  const close = (failure?: string): Promise<void> => {
+    if (!closing) {
+      clearTimeout(handshake)
+      closing = (async () => {
+        // Either stream may already be in the errored state, including on physical unplug.
+        await Promise.allSettled([reader.cancel(), writer.abort()])
+        await reading
+        writer.releaseLock()
+        try {
+          await port.close()
+        } catch (error) {
+          if (!failure) {
+            throw error
+          }
+        }
+      })()
+      if (failure) {
+        onLost(failure)
+      }
+    }
+    return closing
   }
   const read = async () => {
-    let failure = '语音板已断开，请重新连接。'
     try {
-      while (!closed) {
+      while (!closing) {
         const { value, done } = await reader.read()
+        if (closing) {
+          break
+        }
         if (done) {
           decoder.finish()
+          void close('语音板已断开，请重新连接。')
           break
         }
         decoder.push(value)
       }
     } catch (error) {
-      failure =
-        error instanceof Error && /[\u4e00-\u9fff]/.test(error.message)
-          ? error.message
-          : '语音板连接已中断，请重新连接。'
+      if (!closing) {
+        void close(
+          error instanceof Error && /[\u4e00-\u9fff]/.test(error.message)
+            ? error.message
+            : '语音板连接已中断，请重新连接。'
+        )
+      }
     } finally {
       reader.releaseLock()
-      clearTimeout(handshake)
-      if (!closed) {
-        closed = true
-        onLost(failure)
-        await release()
-      }
     }
   }
   const handshake = setTimeout(() => {
-    onLost('语音板未响应，请烧录配套固件后重新连接。')
-    void connection.close()
+    void close('语音板未响应，请烧录配套固件后重新连接。')
   }, 8000)
   const reading = read()
+  const write = (value: object) => writer.write(new TextEncoder().encode(JSON.stringify(value) + '\n'))
   const connection: BoardConnection = {
-    send(value) {
-      if (closed) {
-        return Promise.reject(new Error('语音板已断开。'))
+    async send(value) {
+      if (closing) {
+        throw new Error('语音板已断开。')
       }
-      writes = writes.then(() =>
-        writer.write(new TextEncoder().encode(JSON.stringify(value) + '\n'))
-      )
-      return writes
-    },
-    async close() {
-      if (closed) {
-        return
+      writes = writes.then(() => write(value))
+      try {
+        await writes
+      } catch (error) {
+        await close('语音板状态发送失败，请重新连接。')
+        throw error
       }
-      closed = true
-      clearTimeout(handshake)
-      await reader.cancel().catch(() => {})
-      await reading
-      await release()
     },
+    close: () => close(),
   }
   try {
-    await connection.send({ type: 'hello', protocol: VOICE_PROTOCOL })
+    await write({ type: 'hello', protocol: VOICE_PROTOCOL })
+    if (closing) {
+      throw new Error('语音板已断开。')
+    }
   } catch (error) {
     await connection.close()
     throw error

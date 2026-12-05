@@ -9,7 +9,7 @@ import { getSessionCanvas } from '../experiment/sessionCanvas.js'
 import { translate } from '../../i18n/index.js'
 import type { Piece, Workspace } from '../experiment/editorGraph.js'
 import { voiceCandidates } from './command.js'
-import { connectVoiceBoard, voiceBoardSupported, type BoardConnection } from './serial.js'
+import { connectVoiceBoard, disconnectVoiceBoard, voiceBoardSupported, type BoardConnection } from './serial.js'
 import type { BoardEvent } from './protocol.js'
 import styles from './VoiceBoard.module.css'
 
@@ -58,11 +58,14 @@ export function VoiceBoard({ onOpenChat }: { onOpenChat: () => void }) {
 
   const report = (state: string, text: string, id = operation.current?.id ?? '') => {
     setMessage(text)
-    void connection.current
-      ?.send({ type: 'status', id, state, message: text.slice(0, 160) })
-      .catch(() => {
-        // The read loop reports disconnects; do not turn a failed status write into an unhandled rejection.
+    const port = connection.current
+    if (port) {
+      void port.send({ type: 'status', id, state, message: text.slice(0, 160) }).catch(() => {
+        if (connection.current === port) {
+          lose('语音板状态发送失败，请重新连接。')
+        }
       })
+    }
   }
   const cancel = (text = '本次操作已取消，原电路已保留。') => {
     const pending = operation.current
@@ -245,16 +248,19 @@ export function VoiceBoard({ onOpenChat }: { onOpenChat: () => void }) {
     try {
       const port = await connectVoiceBoard(
         (event) => {
-          void receiveRef.current(event)
+          if (mounted.current && generation.current === attempt) {
+            void receiveRef.current(event)
+          }
         },
         (text) => {
           if (mounted.current && generation.current === attempt) {
+            generation.current++
             lose(text)
           }
         }
       )
       if (!mounted.current || generation.current !== attempt) {
-        await port.close()
+        await disconnectVoiceBoard(port)
         return
       }
       connection.current = port
@@ -270,10 +276,16 @@ export function VoiceBoard({ onOpenChat }: { onOpenChat: () => void }) {
     }
   }
   const disconnect = async () => {
-    generation.current++
+    const attempt = ++generation.current
     const port = connection.current
     lose('语音板已断开。')
-    await port?.close()
+    if (port) {
+      await disconnectVoiceBoard(port, text => {
+        if (mounted.current && generation.current === attempt) {
+          setMessage(text)
+        }
+      })
+    }
   }
   useEffect(() => {
     mounted.current = true
@@ -307,7 +319,11 @@ export function VoiceBoard({ onOpenChat }: { onOpenChat: () => void }) {
         clearTimeout(op.timer)
         op.controller.abort()
       }
-      void connection.current?.close()
+      const port = connection.current
+      connection.current = undefined
+      if (port) {
+        void disconnectVoiceBoard(port)
+      }
     }
   }, [])
 

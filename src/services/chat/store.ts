@@ -702,6 +702,21 @@ function drawingFor(id: string) {
   return session && getSessionCanvas(session, translate).drawing
 }
 
+function createCanvasSession(title: string) {
+  const id = createSession(Date.now(), title)
+  useDrafts.setState((state) => {
+    const previous = state.drafts.get(null)
+    if (!previous) {
+      return state
+    }
+    const drafts = new Map(state.drafts)
+    drafts.set(id, previous)
+    drafts.delete(null)
+    return { drafts }
+  })
+  return id
+}
+
 export function saveCanvasEdit(
   sessionId: string | null,
   workspace: Workspace,
@@ -711,18 +726,7 @@ export function saveCanvasEdit(
     throw new Error('画布正在切换，请重新操作')
   }
   const drawingGraph = workspace.graphs[workspace.active]
-  const id = sessionId ?? createSession(Date.now(), drawingGraph.inquiry?.steps ? drawingGraph.title : '自由搭建')
-  if (sessionId === null) {
-    useDrafts.setState((state) => {
-      const drafts = new Map(state.drafts),
-        previous = drafts.get(null)
-      if (previous) {
-        drafts.set(id, previous)
-        drafts.delete(null)
-      }
-      return { drafts }
-    })
-  }
+  const id = sessionId ?? createCanvasSession(drawingGraph.inquiry?.steps ? drawingGraph.title : '自由搭建')
   const drawing = drawingFor(id)
   if (drawing?.workspace !== expected) {
     throw new Error('画布已更新，请重新操作')
@@ -814,7 +818,7 @@ export async function sendVoiceCommand(targetSessionId: string | null, text: str
     (targetSessionId !== null && getStreamController(targetSessionId))) {
     throw new Error('画布或服务状态已变化，请重新说一次。')
   }
-  const sessionId = targetSessionId ?? createSession(Date.now(), text.slice(0, 60))
+  const sessionId = targetSessionId ?? createCanvasSession(text.slice(0, 60))
   const before = expected ?? emptyWorkspace()
   if (!expected) {
     updateSession(sessionId, s => ({ ...s, manualWorkspace: before }))
@@ -1597,12 +1601,6 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         if (step && settled.stopReason !== 'refusal' && settled.stopReason !== 'max_tokens' && !requestsDrawingClarification(settled)) {
           throw new Error(step.error)
         }
-        if (usedCircuitTool) {
-          settled = applyToolWorkspace(settled, upload ? undefined : base, workingWorkspace, explanationOnly)
-        }
-        if (!request.voice) {
-          settled = completeCanvasReply(settled, base, Boolean(upload))
-        }
         if (request.voice) {
           throwIfAborted(controller.signal)
           if (get().activeId !== sessionId) {
@@ -1614,12 +1612,15 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           if (requestsDrawingClarification(settled)) {
             return { ...settled, workspace: undefined }
           }
-          if (!usedCircuitTool || !settled.workspace || !base) {
+          if (!usedCircuitTool || !base) {
             throw new Error('没有执行改图，请查看 AI 的说明后把指令说得更明确。')
           }
-          settled = { ...settled, workspace: finishVoiceWorkspace(base, settled.workspace) }
+          return { ...settled, workspace: finishVoiceWorkspace(base, workingWorkspace) }
         }
-        return settled
+        if (usedCircuitTool) {
+          settled = applyToolWorkspace(settled, upload ? undefined : base, workingWorkspace, explanationOnly)
+        }
+        return completeCanvasReply(settled, base, Boolean(upload))
       }
       try {
         if (attempt === 0 && singlePhoto && upload && typeof createImageBitmap === 'function') {
