@@ -152,6 +152,9 @@
   stroke: var(--blocked-color);
   stroke-dasharray: 6 5;
 }
+[data-drawing='physical'] .wire[data-flow='voltmeter'] .line {
+  stroke-dasharray: none;
+}
 .flowStream {
   fill: none;
   stroke: var(--live-pulse);
