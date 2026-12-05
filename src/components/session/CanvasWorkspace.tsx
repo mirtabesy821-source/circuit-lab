@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
 import { CircuitCanvas } from '../../features/experiment/CircuitCanvas.js'
+import { VoiceConversation } from '../../features/voiceConversation/VoiceConversation.js'
 import type { getSessionCanvas } from '../../features/experiment/sessionCanvas.js'
 import { regenerateReply } from '../../services/chat/store.js'
 import { useSettings } from '../../services/settings.js'
@@ -20,6 +21,7 @@ export const CanvasWorkspace = ({
   siderCollapsed,
   modes,
   tools,
+  voiceDisabled,
   onOpenRealLab,
   chatOpenSignal,
 }: {
@@ -30,6 +32,7 @@ export const CanvasWorkspace = ({
   siderCollapsed: boolean
   modes: ReactNode
   tools: ReactNode
+  voiceDisabled: boolean
   onOpenRealLab?: () => void
   chatOpenSignal?: number
 }) => {
@@ -37,6 +40,7 @@ export const CanvasWorkspace = ({
   const inquiry = useSettings(state => state.inquiryMode)
   const isMobile = useIsMobile()
   const frame = useRef<HTMLDivElement>(null)
+  const [voiceHost, setVoiceHost] = useState<HTMLDivElement | null>(null)
   const [annotationFooter, setAnnotationFooter] = useState<HTMLElement | null>(null)
   const [compact, setCompact] = useState(isMobile)
   useLayoutEffect(() => {
@@ -108,6 +112,7 @@ export const CanvasWorkspace = ({
         <div id={toolsId} data-canvas-tools="">
           {modes}
           {tools}
+          <VoiceConversation disabled={voiceDisabled} host={voiceHost} workspace={canvas?.drawing?.workspace} />
           <button
             type="button"
             className={styles.chatToggle}
@@ -156,6 +161,7 @@ export const CanvasWorkspace = ({
           </div>
         )}
       </section>
+      <div className={styles.voiceLayer} ref={setVoiceHost} />
       <aside
         id={chatId}
         ref={chatRef}

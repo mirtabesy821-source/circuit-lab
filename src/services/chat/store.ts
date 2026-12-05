@@ -19,6 +19,7 @@ import {
   requestsDrawingClarification,
 } from '../../features/experiment/sessionCanvas.js'
 import { portsFor, teachingNames } from '../../features/experiment/teachingParts.js'
+import { voiceCanvasAction, type VoiceCanvasAction } from '../../features/experiment/voiceCanvasAction.js'
 import {
   emptyGraph,
   emptyWorkspace,
@@ -846,7 +847,7 @@ function spokenMarkdown(node: Nodes): string {
   return node.children.map(spokenMarkdown).filter(Boolean).join(separator)
 }
 
-export async function sendConversationTurn(targetSessionId: string | null, text: string, signal: AbortSignal): Promise<{ sessionId: string; text: string }> {
+export async function sendConversationTurn(targetSessionId: string | null, text: string, signal: AbortSignal): Promise<{ sessionId: string; text: string; action?: VoiceCanvasAction }> {
   throwIfAborted(signal)
   const question = text.trim()
   if (!question) {
@@ -860,6 +861,7 @@ export async function sendConversationTurn(targetSessionId: string | null, text:
     throw new Error('请先在设置中配置可用的模型服务。')
   }
   const sessionId = targetSessionId ?? createCanvasSession(question.slice(0, 60))
+  const before = drawingFor(sessionId)?.workspace
   const reply = await streamSpokenTurn(sessionId, question, signal, false)
   throwIfAborted(signal)
   if (get().activeId !== sessionId || reply.status === 'stopped') {
@@ -868,14 +870,18 @@ export async function sendConversationTurn(targetSessionId: string | null, text:
   if (reply.status !== 'done') {
     throw new Error(describeReply(reply)?.text || '本轮语音回复未完成，请重试。')
   }
-  const answer = spokenMarkdown(fromMarkdown(conversationText(reply))).trim()
-  if (answer) {
-    return { sessionId, text: answer }
+  const answer = spokenMarkdown(fromMarkdown(conversationText(reply))).trim() ||
+    (reply.workspace ? '电路已更新，请查看画布。' : '')
+  if (!answer) {
+    throw new Error('本轮没有可播报的回答，请重新提问。')
   }
-  if (reply.workspace) {
-    return { sessionId, text: '电路已更新，请查看画布。' }
-  }
-  throw new Error('本轮没有可播报的回答，请重新提问。')
+  const drawing = drawingFor(sessionId)
+  // A manual edit can replace the workspace on the same reply as the stream completes.
+  const saved = getSession(sessionId)?.messages.find(message => message.id === reply.id)
+  const action = drawing?.replyId === reply.id && saved?.role === 'assistant' && saved.workspace === reply.workspace
+    ? voiceCanvasAction(before, drawing.workspace)
+    : undefined
+  return { sessionId, text: answer, ...(action && { action }) }
 }
 
 /** USB 语音独立发送；保留已有草稿、附件与说话前的画布快照。 */
@@ -1661,6 +1667,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           throwIfAborted(controller.signal)
           if (settled.stopReason === 'refusal') {return settled}
           if (settled.stopReason !== 'end_turn') {throw new Error('本轮语音回复不完整，请重试。')}
+          if (requestsDrawingClarification(settled)) {return { ...settled, workspace: undefined }}
         }
         const step = pendingStep()
         if (step && settled.stopReason !== 'refusal' && settled.stopReason !== 'max_tokens' && !requestsDrawingClarification(settled)) {
@@ -1762,7 +1769,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           inquiryMode ? buildInquirySystemAddendum(workingWorkspace.graphs[workingWorkspace.active] ?? graph) : '',
           uploadedLayoutAddendum,
           request.voice ? voiceCommandRule : '',
-          conversationTurn ? '网页语音对话请先用 1–3 句自然口语直接回答当前问题，用户要求详细说明时再展开。需要改图时照常使用现有电路工具。' : '',
+          conversationTurn ? '网页语音对话请先用 1–3 句自然口语直接回答当前问题，用户要求详细说明时再展开。改图使用现有电路工具和当前图的真实元件编号；指代有多个可能目标时先追问，不执行修改。' : '',
         ]
           .filter(Boolean)
           .join('\n')

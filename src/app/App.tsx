@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { PartPalette } from '../features/experiment/PartPalette.js'
 import { VoiceBoard } from '../features/voiceBoard/VoiceBoard.js'
-import { VoiceConversation } from '../features/voiceConversation/VoiceConversation.js'
 import { RealLabModal } from '../features/experiment/RealLabModal.js'
 import { getSessionCanvas } from '../features/experiment/sessionCanvas.js'
 import { useTranslate } from '../i18n/index.js'
@@ -160,7 +159,6 @@ export const App = () => {
         </svg>
         <span>{t('realLabCapture')}</span>
       </button>
-      <VoiceConversation disabled={!ready || importingHistory || (activeId !== null && !session)} />
       <OperationGuide />
       <VoiceBoard onOpenChat={() => setChatOpenSignal(n => n + 1)} />
     </div>
@@ -232,6 +230,7 @@ export const App = () => {
                 siderCollapsed={siderCollapsed}
                 modes={workspaceModes}
                 tools={workspaceTools}
+                voiceDisabled={importingHistory}
                 onOpenRealLab={() => setRealLabOpen(true)}
                 chatOpenSignal={chatOpenSignal}
               />

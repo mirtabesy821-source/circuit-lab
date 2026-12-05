@@ -1,15 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Button } from '../../components/base/Button.js'
-import { IconMicOutline16 } from '../../components/base/icons.js'
-import { Modal } from '../../components/base/Modal.js'
-import { openSettings } from '../../components/settings/settingsDialogState.js'
+import { IconCloseOutline16, IconMicOutline16 } from '../../components/base/icons.js'
+import { openSettings, useSettingsDialog } from '../../components/settings/settingsDialogState.js'
 import { translate, useTranslate } from '../../i18n/index.js'
 import { usesHostedTrial } from '../../services/api/hostedTrial.js'
 import { transcribe } from '../../services/api/speech.js'
 import { sendConversationTurn, useChatStore } from '../../services/chat/store.js'
 import { isProviderReady, useSettings } from '../../services/settings.js'
 import { openConversationMic } from '../../services/speech/conversationMic.js'
+import { MicrophoneBusyError } from '../../services/speech/microphone.js'
 import { readReply } from '../../services/speech/readReply.js'
+import type { Workspace } from '../experiment/editorGraph.js'
+import type { VoiceCanvasAction } from '../experiment/voiceCanvasAction.js'
+import { XiaoluCompanion } from '../xiaolu/XiaoluCompanion.js'
+import type { XiaoluPose } from '../xiaolu/XiaoluActor.js'
 import styles from './VoiceConversation.module.css'
 
 type Status =
@@ -27,7 +32,20 @@ type Call = {
   creatingSession: boolean
 }
 
+const poses: Record<Status, XiaoluPose> = {
+  callOpening: 'listening',
+  callListening: 'listening',
+  callHearing: 'listening',
+  callRecognizing: 'thinking',
+  callThinking: 'thinking',
+  callSpeaking: 'speaking',
+  callEmpty: 'listening',
+}
+
 function describeError(error: unknown) {
+  if (error instanceof MicrophoneBusyError) {
+    return translate('voiceMicBusy')
+  }
   if (error instanceof DOMException && error.name === 'NotAllowedError') {
     return translate('voiceInputPermissionDenied')
   }
@@ -37,13 +55,25 @@ function describeError(error: unknown) {
   return error instanceof Error ? error.message : String(error)
 }
 
-export function VoiceConversation({ disabled }: { disabled: boolean }) {
+export function VoiceConversation({
+  disabled,
+  host,
+  workspace,
+}: {
+  disabled: boolean
+  host: HTMLElement | null
+  workspace?: Workspace
+}) {
   const t = useTranslate()
+  const panelId = useId()
+  const panel = useRef<HTMLElement>(null)
+  const trigger = useRef<HTMLButtonElement | null>(null)
   const [opened, setOpened] = useState(false)
   const [status, setStatus] = useState<Status | null>(null)
   const [error, setError] = useState('')
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState('')
+  const [action, setAction] = useState<VoiceCanvasAction>()
   const callRef = useRef<Call | null>(null)
   const settled = useRef<Promise<unknown>>(Promise.resolve())
   const keyReady = useSettings(
@@ -55,17 +85,28 @@ export function VoiceConversation({ disabled }: { disabled: boolean }) {
     callRef.current = null
     call?.turn?.abort()
     call?.lifetime.abort()
+    setAction(undefined)
     setStatus(null)
   }, [])
 
   useEffect(() => {
-    const unsubscribe = useChatStore.subscribe((state) => {
+    const unsubscribe = useChatStore.subscribe((state, previous) => {
       const call = callRef.current
       if (
-        call &&
-        (state.importingHistory || (!call.creatingSession && state.activeId !== call.sessionId))
+        state.importingHistory ||
+        (state.activeId !== previous.activeId && !call?.creatingSession)
       ) {
         stop()
+        setOpened(false)
+        setQuestion('')
+        setAnswer('')
+        setError('')
+      }
+    })
+    const dialog = useSettingsDialog.subscribe((state, previous) => {
+      if (state.open && !previous.open) {
+        stop()
+        setOpened(false)
       }
     })
     const settings = useSettings.subscribe((now, prev) => {
@@ -82,10 +123,25 @@ export function VoiceConversation({ disabled }: { disabled: boolean }) {
     return () => {
       unsubscribe()
       settings()
+      dialog()
       window.removeEventListener('pagehide', stop)
       stop()
     }
   }, [stop])
+
+  useEffect(() => {
+    if (!action) {
+      return
+    }
+    const timer = window.setTimeout(() => setAction(undefined), 1800)
+    return () => window.clearTimeout(timer)
+  }, [action])
+
+  useEffect(() => {
+    if (opened) {
+      panel.current?.focus({ preventScroll: true })
+    }
+  }, [opened])
 
   function fail(call: Call, reason: unknown) {
     if (callRef.current !== call) {
@@ -128,6 +184,7 @@ export function VoiceConversation({ disabled }: { disabled: boolean }) {
       const result = await reply
       signal.throwIfAborted()
       setAnswer(result.text)
+      setAction(result.action)
       setStatus('callSpeaking')
       await readReply(result.text, settings.locale, signal)
       signal.throwIfAborted()
@@ -176,6 +233,7 @@ export function VoiceConversation({ disabled }: { disabled: boolean }) {
               return
             }
             call.turn?.abort()
+            setAction(undefined)
             setStatus('callHearing')
           },
           onUtterance(wav) {
@@ -198,7 +256,13 @@ export function VoiceConversation({ disabled }: { disabled: boolean }) {
   function close() {
     stop()
     setOpened(false)
+    trigger.current?.focus({ preventScroll: true })
   }
+
+  const visibleAction =
+    action && workspace?.active === action.graphIndex && workspace.version === action.version
+      ? action
+      : undefined
 
   return (
     <>
@@ -206,81 +270,126 @@ export function VoiceConversation({ disabled }: { disabled: boolean }) {
         type="button"
         className={styles.entry}
         disabled={disabled}
-        onClick={() => {
+        aria-expanded={opened}
+        aria-controls={panelId}
+        onClick={(event) => {
+          trigger.current = event.currentTarget
           setError('')
           setOpened(true)
+          panel.current?.focus({ preventScroll: true })
         }}
       >
         <IconMicOutline16 />
         <span>{t('voiceConversation')}</span>
       </button>
-      {opened && (
-        <Modal
-          title={t('voiceConversation')}
-          closable
-          onClose={close}
-          className={styles.panel}
-          mainClassName={styles.body}
-        >
-          {status ? (
-            <p role="status" className={styles.status}>
-              {t(status)}
-            </p>
-          ) : (
-            <p>{t('callIntro')}</p>
-          )}
-          {(question || answer) && (
-            <div className={styles.transcript}>
-              {question && (
-                <p className={styles.caption}>
-                  <strong>{t('callYou')}</strong>
-                  {question}
-                </p>
-              )}
-              {answer && (
-                <p className={styles.caption}>
-                  <strong>{t('callAnswer')}</strong>
-                  {answer}
-                </p>
-              )}
-            </div>
-          )}
-          {error && <p role="alert">{error}</p>}
-          {!keyReady && <p>{t('callNeedsKey')}</p>}
-          <div className={styles.actions}>
-            {status ? (
-              <>
-                <Button variant="outlined" onClick={stop}>
-                  {t('callEnd')}
-                </Button>
-                {(status === 'callRecognizing' ||
-                  status === 'callThinking' ||
-                  status === 'callSpeaking') && (
-                  <Button
-                    onClick={() => {
-                      callRef.current?.turn?.abort()
-                      setStatus('callListening')
-                    }}
-                  >
-                    {t('callInterrupt')}
-                  </Button>
-                )}
-              </>
-            ) : keyReady ? (
-              <Button onClick={() => void start()}>{t('callStart')}</Button>
-            ) : (
-              <Button
-                onClick={() => {
-                  close()
-                  openSettings('data')
+      {host &&
+        createPortal(
+          <>
+            <XiaoluCompanion
+              host={host}
+              action={visibleAction}
+              pose={status ? poses[status] : 'idle'}
+              expanded={opened}
+              panelId={panelId}
+              disabled={disabled}
+              onClick={() => {
+                const active = document.activeElement
+                if (active instanceof HTMLButtonElement) {
+                  trigger.current = active
+                }
+                setOpened(true)
+                if (keyReady && !callRef.current) {
+                  void start()
+                } else {
+                  panel.current?.focus({ preventScroll: true })
+                }
+              }}
+            />
+            {opened && (
+              <section
+                className={styles.panel}
+                ref={panel}
+                role="dialog"
+                id={panelId}
+                aria-label={t('voiceConversation')}
+                tabIndex={-1}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.stopPropagation()
+                    close()
+                  }
                 }}
               >
-                {t('settings')}
-              </Button>
+                <header className={styles.header}>
+                  <strong>{t('xiaoluTalk')}</strong>
+                  <button type="button" aria-label={t('close')} title={t('close')} onClick={close}>
+                    <IconCloseOutline16 />
+                  </button>
+                </header>
+                {status ? (
+                  <p role="status" className={styles.status}>
+                    {t(status)}
+                  </p>
+                ) : (
+                  <p>{t('callIntro')}</p>
+                )}
+                {(question || answer) && (
+                  <div className={styles.transcript}>
+                    {question && (
+                      <p className={styles.caption}>
+                        <strong>{t('callYou')}</strong>
+                        {question}
+                      </p>
+                    )}
+                    {answer && (
+                      <p className={styles.caption}>
+                        <strong>{t('xiaoluName')}</strong>
+                        {answer}
+                      </p>
+                    )}
+                  </div>
+                )}
+                {error && <p role="alert">{error}</p>}
+                {!keyReady && <p>{t('callNeedsKey')}</p>}
+                <div className={styles.actions}>
+                  {status ? (
+                    <>
+                      <Button size="s" variant="outlined" onClick={close}>
+                        {t('callEnd')}
+                      </Button>
+                      {(status === 'callRecognizing' ||
+                        status === 'callThinking' ||
+                        status === 'callSpeaking') && (
+                        <Button
+                          size="s"
+                          onClick={() => {
+                            callRef.current?.turn?.abort()
+                            setAction(undefined)
+                            setStatus('callListening')
+                          }}
+                        >
+                          {t('callInterrupt')}
+                        </Button>
+                      )}
+                    </>
+                  ) : keyReady ? (
+                    <Button onClick={() => void start()}>{t('callStart')}</Button>
+                  ) : (
+                    <Button
+                      onClick={() => {
+                        close()
+                        openSettings('data')
+                      }}
+                    >
+                      {t('settings')}
+                    </Button>
+                  )}
+                </div>
+              </section>
             )}
-          </div>
-        </Modal>
-      )}
+          </>,
+          host
+        )}
     </>
   )
 }

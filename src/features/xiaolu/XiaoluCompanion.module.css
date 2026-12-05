@@ -1,0 +1,37 @@
+.button {
+  --xiaolu-actor-height: clamp(64px, 10vh, 88px);
+  position: absolute;
+  inset-inline-start: 12px;
+  inset-block-end: 8px;
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--dsw-alias-label-primary);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.origin { display: block; height: var(--xiaolu-actor-height); aspect-ratio: 7 / 10; }
+.sprite {
+  display: block;
+  pointer-events: none;
+  transform: translate(var(--travel-x, 0), var(--travel-y, 0));
+  transition: transform 280ms ease-in-out;
+}
+.name {
+  padding: 1px 9px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-base);
+  font-size: 12px;
+  line-height: 18px;
+}
+.button:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); }
+.button:has([data-visiting]) { z-index: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .sprite { transition: none; transform: none; }
+}

@@ -1,3 +1,6 @@
+import { throwIfAborted } from '../../utils/abort.js'
+import { reserveMicrophone } from './microphone.js'
+
 /**
  * 录音并编码为 ASR 接受的 WAV（单声道、16-bit PCM、16kHz）。
  *
@@ -20,11 +23,15 @@ export type Recording = {
 }
 
 /** 开始录音；到达时长上限时调用 onLimit，由调用方决定何时 stop */
-export const startRecording = async (onLimit: () => void): Promise<Recording> => {
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
-  })
+export const startRecording = async (
+  onLimit: () => void,
+  signal?: AbortSignal,
+  onInterrupted?: (error: Error) => void
+): Promise<Recording> => {
+  throwIfAborted(signal)
+  const mic = reserveMicrophone()
   let context: AudioContext | undefined
+  let track: MediaStreamTrack | undefined
   let source: MediaStreamAudioSourceNode | undefined
   let processor: ScriptProcessorNode | undefined
   let analyser: AnalyserNode | undefined
@@ -35,6 +42,9 @@ export const startRecording = async (onLimit: () => void): Promise<Recording> =>
       return
     }
     released = true
+    signal?.removeEventListener('abort', release)
+    track?.removeEventListener('ended', onEnded)
+    mic.release()
     if (processor) {
       processor.onaudioprocess = null
     }
@@ -46,13 +56,32 @@ export const startRecording = async (onLimit: () => void): Promise<Recording> =>
         // 继续释放其余资源。
       }
     }
-    for (const track of stream.getTracks()) {
-      track.stop()
-    }
-    void context?.close().catch(() => {})
+    void context?.close().catch((error: unknown) => {
+      // eslint-disable-next-line no-console
+      console.error('[speech] 关闭听写音频上下文失败', error)
+    })
   }
 
+  function interrupt(error: Error) {
+    if (!released) {
+      release()
+      onInterrupted?.(error)
+    }
+  }
+  function onEnded() {
+    interrupt(new Error('麦克风输入已中断。'))
+  }
+  signal?.addEventListener('abort', release, { once: true })
   try {
+    const stream = await mic.open({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+    })
+    throwIfAborted(signal)
+    track = stream.getAudioTracks()[0]
+    if (!track || track.readyState === 'ended') {
+      throw new Error('没有可用的麦克风音轨。')
+    }
+    track.addEventListener('ended', onEnded)
     context = new AudioContext({ sampleRate: SAMPLE_RATE })
     source = context.createMediaStreamSource(stream)
     processor = context.createScriptProcessor(BUFFER_SIZE, 1, 1)
@@ -80,7 +109,7 @@ export const startRecording = async (onLimit: () => void): Promise<Recording> =>
     processor.connect(context.destination)
     // 在 await getUserMedia 之后创建，iOS 上可能处于 suspended
     if (context.state === 'suspended') {
-      void context.resume().catch(() => {})
+      void context.resume().catch(interrupt)
     }
 
     return {
