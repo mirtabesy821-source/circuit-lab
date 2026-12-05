@@ -19,7 +19,7 @@ const { applyEdits, emptyGraph, newPiece, pairKey, templateWorkspace } =
 const { inspectCircuit } = await import('../src/features/experiment/inspectCircuit.ts')
 const { routeCircuit, routingSheet } = await import('../src/features/experiment/wireRoute.ts')
 const { composeTerminals } = await import('../src/features/experiment/terminalCircuit.ts')
-const { describeWireStatus } = await import('../src/features/experiment/wireStatus.ts')
+const { describeWireStatus, wireFlowDisplay } = await import('../src/features/experiment/wireStatus.ts')
 resolver.deregister()
 
 test('drag preview bends a wire around a component moved into its path', () => {
@@ -205,11 +205,12 @@ test('describeWireStatus distinguishes live, blocked, idle, short, bypass and ch
     { op: 'connect', from: 'L2.b', to: 'E.b' },
   ])
 
-  // Open switch: all wires are idle (gray).
+  // The open return has zero current even outside the probe path.
   const openInspect = inspectCircuit(base)
   const idleStatus = describeWireStatus(['S.a', 'L1.a'], base, openInspect)
   assert.equal(idleStatus.category, 'idle')
-  assert.equal(idleStatus.colorName, '深灰色')
+  assert.equal(idleStatus.colorName, '橙色虚线')
+  assert.deepEqual(wireFlowDisplay(['S.a', 'L1.a'], openInspect), { flowKind: 'zero', arrowDirection: 1 })
 
   // Closed switch + removed L1: S.a -> L1.a is blocked (orange dashed).
   const closed = applyEdits(base, [{ op: 'set', id: 'S', closed: true }])
@@ -219,6 +220,11 @@ test('describeWireStatus distinguishes live, blocked, idle, short, bypass and ch
   assert.equal(blockedStatus.category, 'blocked')
   assert.equal(blockedStatus.colorName, '橙色虚线')
   assert.match(blockedStatus.summary, /L1/)
+  assert.equal(blockedStatus.directionText, undefined)
+  const blockedDisplay = wireFlowDisplay(['S.a', 'L1.a'], brokenInspect)
+  assert.equal(blockedDisplay.flowKind, 'zero')
+  assert.ok(blockedDisplay.arrowDirection)
+  assert.equal(blockedDisplay.direction, undefined)
 
   // Closed switch: normal green current with numeric current & direction.
   const closedInspect = inspectCircuit(closed)
@@ -264,6 +270,10 @@ test('zero-current voltmeter branches have dashed leads without a flow direction
     assert.equal(status.colorName, '橙色虚线')
     assert.equal(status.currentText, '0 A')
     assert.equal(status.directionText, undefined)
+    const display = wireFlowDisplay(wire, inspection)
+    assert.equal(display.flowKind, 'zero')
+    assert.ok(display.arrowDirection)
+    assert.equal(display.direction, undefined)
   }
   for (const wire of main) {
     assert.ok(describeWireStatus(wire, graph, inspection).directionText)
