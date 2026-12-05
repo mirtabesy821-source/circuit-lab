@@ -37,7 +37,7 @@ import { positionFaultNote } from './faultNoteLayout.js'
 import { compactCircuitLayout, layoutTextbookCircuit } from './textbookLayout.js'
 import { addToCanvas, paletteType, readDropped } from './PartPalette.js'
 import { generateSchematicVariants } from './schematicVariants.js'
-import { describeWireStatus, wireFlowDisplay, zeroCurrentVoltmeterWires } from './wireStatus.js'
+import { describeWireStatus } from './wireStatus.js'
 import { formatPinShort, pinBadge, resolveWireEndpointLabels } from './pinLabels.js'
 import { buildDefaultInquiryPrompt, buildHintDraftText } from './inquiryMode.js'
 import { InquiryPanel } from './InquiryPanel.js'
@@ -70,11 +70,6 @@ type Selection =
   | { type: 'part'; id: string }
   | { type: 'wire'; from: string; to: string; drawing: Drawing; hit: WireHit }
 type WireHit = NonNullable<ReturnType<typeof nearestWirePoint>>
-function inspectDrawing(graph: CircuitGraph) {
-  const inspection = inspectCircuit(graph)
-  return { ...inspection, meterWires: zeroCurrentVoltmeterWires(graph, inspection) }
-}
-
 function dragPart(graph: CircuitGraph, moved: Piece, previous: ReturnType<typeof routeCircuit>, preview = false) {
   const { width, height } = routingSheet([...graph.parts, moved])
   return layoutWireDrag(graph.parts, graph.wires, moved, height, width, { previous, preview })
@@ -197,7 +192,7 @@ function Circuit({
       resolveWireEndpointLabels(wire[0], wire[1], graph.parts, lookupWires, displayAliases).join(' ↔ ')
     ),
   ]
-  const inspection = useMemo(() => inspectDrawing(graph), [graph])
+  const inspection = useMemo(() => inspectCircuit(graph), [graph])
   const effectiveInquiry = useMemo(() => {
     if (graph.inquiry || !inquiryMode) {return graph.inquiry}
     const prediction = buildDefaultInquiryPrompt(graph, inspection, schoolStage)
@@ -262,7 +257,7 @@ function Circuit({
   const isVariantActive = variantIndex > 0 && activeVariant.id !== 'standard'
   const schematicGraph = isVariantActive ? activeVariant.graph : graph
   const schematicInspection = useMemo(
-    () => (isVariantActive ? inspectDrawing(schematicGraph) : inspection),
+    () => (isVariantActive ? inspectCircuit(schematicGraph) : inspection),
     [isVariantActive, schematicGraph, inspection]
   )
   const observedMeter = blindTest || overview || guidedStep ? undefined : meterId
@@ -788,7 +783,7 @@ function Circuit({
       return undefined
     }
     return {
-      status: describeWireStatus(matched, wireGraph, wireInspection, wireInspection.meterWires),
+      status: describeWireStatus(matched, wireGraph, wireInspection),
       deletable: graph.wires.some(([a, b]) => pairKey(a, b) === targetKey),
     }
   }, [selected, isVariantActive, schematicGraph, graph, schematicInspection, inspection])
@@ -1327,14 +1322,14 @@ function Circuit({
                       strokeLinecap="round"
                     />
                     <path
-                      d="M16 2 L22 5 L16 8"
+                      d="M19 2.5 L24 7.5 M24 2.5 L19 7.5"
                       fill="none"
                       stroke="var(--blocked-color)"
                       strokeWidth="1.6"
                       strokeLinecap="round"
                     />
                   </svg>
-                  零电流（0 A）
+                  断路受阻
                 </span>
                 <span className={styles.legendItem}>
                   <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
@@ -1348,7 +1343,7 @@ function Circuit({
                       strokeLinecap="round"
                     />
                   </svg>
-                  仅示意接线
+                  未通电
                 </span>
                 {graph.changes && (
                   <span className={styles.legendItem}>
@@ -1385,7 +1380,7 @@ function Circuit({
                 )}
               </div>
               <span className={styles.legendHint}>
-                {blindTest ? '盲测中：已隐藏电流流向与诊断提示' : '橙色静止箭头标示接线路径，点击导线可查看电流。'}
+                {blindTest ? '盲测中：已隐藏电流流向与诊断提示' : '点击任意导线可查看当前状态'}
               </span>
               <button
                 type="button"
@@ -1557,13 +1552,16 @@ function Circuit({
               const activeLabels = activeRouted.labels
               const activeMeasurement = activeRouted.measurement
               const activeLive = activeInspection.live
+              const activeDirections = activeInspection.directions
+              const activeShortDirections = activeInspection.shortDirections
+              const activeBypassWires = activeInspection.bypassWires
+              const activeBlockedDirections = activeInspection.blockedDirections
               const activeBlockedPins = activeInspection.blockedPins
               return (
               <g
                 key={drawing}
                 role="group"
                 aria-label={viewNames[drawing]}
-                data-drawing={drawing}
                 data-measurement={drawing === 'schematic' && activeMeasurement}
                 transform={`translate(${x} ${y})`}
               >
@@ -1599,9 +1597,19 @@ function Circuit({
                       setStartPin(undefined)
                     }
                   }
-                  const { flowKind, direction, arrowDirection } = blindTest
-                    ? {}
-                    : wireFlowDisplay(activeGraph.wires[i], activeInspection)
+                  const liveDir = blindTest ? undefined : activeDirections.get(key)
+                  const shortDir = blindTest ? undefined : activeShortDirections.get(key)
+                  const blockedDir = blindTest ? undefined : activeBlockedDirections.get(key)
+                  const direction = liveDir ?? shortDir ?? blockedDir
+                  const flowKind = blindTest
+                    ? undefined
+                    : shortDir || (liveDir && activeBypassWires.has(key))
+                      ? 'short'
+                      : liveDir
+                        ? 'live'
+                        : blockedDir
+                          ? 'blocked'
+                          : undefined
                   const currentLabel = activeGraph.currentLabels?.[key]
                   const currentMark = !physical && arrow && currentLabel
                     ? currentLabelPoint(arrow, activeSheet.width, activeSheet.height)
@@ -1618,7 +1626,12 @@ function Circuit({
                     activeGraph.wires,
                     displayAliases
                   )
-                  const flowText = flowKind === 'short' ? '，短路电流从 ' : '，电流从 '
+                  const flowText =
+                    flowKind === 'short'
+                      ? '，短路电流从 '
+                      : flowKind === 'blocked'
+                        ? '，探路电流到达断点方向从 '
+                        : '，电流从 '
                   const auxWire = isAuxiliaryWire([a, b], activeParts, activeGraph.auxiliaryWires)
                   return (
                     <g
@@ -1632,7 +1645,6 @@ function Circuit({
                         ' 到 ' +
                         toLabel +
                         (currentLabel ? '，标记电流 ' + currentLabel : '') +
-                        (flowKind === 'zero' ? '，电流为 0 A' : '') +
                         (direction
                           ? flowText +
                             (direction === 1 ? fromLabel + ' 流向 ' + toLabel : toLabel + ' 流向 ' + fromLabel)
@@ -1691,11 +1703,11 @@ function Circuit({
                           })()}
                         />
                       )}
-                      {arrow && arrowDirection && (
+                      {arrow && direction && (
                         <path
                           className={ui.flowArrow}
                           d="M-4 -3.5 L3 0 L-4 3.5"
-                          transform={`translate(${arrow.x} ${arrow.y}) rotate(${arrow.angle + (arrowDirection < 0 ? 180 : 0)})`}
+                          transform={`translate(${arrow.x} ${arrow.y}) rotate(${arrow.angle + (direction < 0 ? 180 : 0)})`}
                         />
                       )}
                       {currentMark && currentLabel && (
