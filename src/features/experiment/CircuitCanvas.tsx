@@ -850,6 +850,7 @@ function Circuit({
       className={styles.circuit}
       aria-label={graph.title}
       data-empty={initialDrawing}
+      data-graph-index={index}
       data-multi={workspace.graphs.length > 1 || undefined}
       data-editing={workspace.active === index}
       onKeyDown={(e) => {

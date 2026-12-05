@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { TranslationMessage } from '../../i18n/index.js'
 import { transcribe } from '../../services/api/speech.js'
+import { MicrophoneBusyError } from '../../services/speech/microphone.js'
 import { startRecording, type Recording } from '../../services/speech/recorder.js'
 import { useSettings } from '../../services/settings.js'
 import { showToast } from '../base/toastState.js'
@@ -14,6 +15,9 @@ export type VoiceInputStatus = 'idle' | 'recording' | 'transcribing'
 const AVAILABLE = typeof window === 'undefined' || window.isSecureContext
 
 const describeRecordingError = (error: unknown): TranslationMessage => {
+  if (error instanceof MicrophoneBusyError) {
+    return { key: 'voiceMicBusy' }
+  }
   if (error instanceof DOMException) {
     if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
       return { key: 'voiceInputPermissionDenied' }
@@ -109,12 +113,19 @@ export const useVoiceInput = (onText: (text: string) => void) => {
       return
     }
     const operation = ++operationRef.current
+    const capture = new AbortController()
+    controllerRef.current = capture
     setStatus('recording')
     try {
       const recording = await startRecording(() => {
         if (operationRef.current === operation) {
           showToast({ key: 'voiceInputLimitReached' })
           void finish()
+        }
+      }, capture.signal, error => {
+        if (operationRef.current === operation) {
+          cancel()
+          showToast(describeRecordingError(error))
         }
       })
       if (operationRef.current !== operation) {
@@ -124,6 +135,7 @@ export const useVoiceInput = (onText: (text: string) => void) => {
       recordingRef.current = recording
     } catch (error) {
       if (operationRef.current === operation) {
+        controllerRef.current = null
         setStatus('idle')
         showToast(describeRecordingError(error))
       }

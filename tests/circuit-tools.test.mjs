@@ -28,6 +28,7 @@ const resolver = registerHooks({
 const { readMessageEvent } = await import('../src/services/api/parseEvent.ts')
 const { useSettings } = await import('../src/services/settings.ts')
 const { applyEdits, emptyWorkspace, isAuxiliaryWire } = await import('../src/features/experiment/editorGraph.ts')
+const { voiceCanvasAction } = await import('../src/features/experiment/voiceCanvasAction.ts')
 const { inspectCircuit, wireNodeGroups } = await import('../src/features/experiment/inspectCircuit.ts')
 const { routeCircuit } = await import('../src/features/experiment/wireRoute.ts')
 const { composeCircuit, executeCircuitTool, getCircuitClientTools } =
@@ -139,8 +140,56 @@ test('web conversation uses regular drawing tools and speaks the final answer, i
   const turn = await sendConversationTurn(null, '画出两灯串联', signal)
   assert.equal(turn.text, '画好了。')
   const session = useChatStore.getState().sessionCache[turn.sessionId]
-  assert.equal(getSessionCanvas(session, key => key).drawing.workspace.graphs[0].parts.filter(p => p.kind === 'lamp').length, 2)
-  assert.equal((await sendConversationTurn(turn.sessionId, '改一下这个灯泡', signal)).text, '你指的是哪盏灯？')
+  const { workspace } = getSessionCanvas(session, key => key).drawing
+  assert.equal(workspace.graphs[0].parts.filter(p => p.kind === 'lamp').length, 2)
+  assert.equal(turn.action.kind, 'add')
+  assert.equal(turn.action.graphIndex, workspace.active)
+  assert.ok(workspace.graphs[workspace.active].parts.some(p => p.id === turn.action.partId))
+  const followUp = await sendConversationTurn(turn.sessionId, '改一下这个灯泡', signal)
+  assert.equal(followUp.text, '你指的是哪盏灯？')
+  assert.equal(followUp.action, undefined)
+})
+
+test('web voice reports the committed switch once and keeps the pending draft and attachment during interruption', async t => {
+  let round = 0
+  const started = Promise.withResolvers()
+  mockChatService(t, (body, signal) => {
+    assert.doesNotMatch(JSON.stringify(body.messages), /还没发出的笔记|待发题图|pending-image/)
+    round++
+    if (round === 1) {
+      return chatResponse([{ type: 'tool_use', id: 'switch', name: 'edit_circuit', input: {
+        edits: [{ op: 'set', id: 'S1', closed: true }],
+      } }], 'tool_use')
+    }
+    if (round === 2) return chatResponse([{ type: 'text', text: 'S1 合上了。' }])
+    started.resolve()
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+  })
+  const graph = applyEdits(emptyWorkspace().graphs[0], [
+    { op: 'add', kind: 'switch', id: 'S1', x: 100, y: 100 },
+    { op: 'add', kind: 'switch', id: 'S2', x: 200, y: 100 },
+  ])
+  saveCanvasEdit(null, { active: 1, version: 7, graphs: [graph, graph] })
+  const id = useChatStore.getState().activeId
+  const draft = { text: '还没发出的笔记', attachments: [{ id: 'pending-image', file: new File(['img'], '待发题图.png'), isImage: true }] }
+  useDrafts.setState({ drafts: new Map([[id, draft]]) })
+  const answer = await sendConversationTurn(id, '合上 S1', new AbortController().signal)
+  const canvas = () => getSessionCanvas(useChatStore.getState().sessionCache[id], key => key).drawing.workspace
+  const after = canvas()
+  assert.deepEqual(answer.action, { graphIndex: 1, version: after.version, kind: 'set', partId: 'S1' })
+  assert.equal(after.version, 8)
+  assert.equal(after.graphs[1].parts.find(p => p.id === 'S1').closed, true)
+  assert.equal(after.graphs[0].parts.find(p => p.id === 'S1').closed, false)
+  assert.equal(useDrafts.getState().drafts.get(id), draft)
+  const interrupt = new AbortController()
+  const pending = sendConversationTurn(id, '为什么？', interrupt.signal)
+  await started.promise
+  interrupt.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(canvas(), after)
+  const questions = useChatStore.getState().sessionCache[id].messages.filter(m => m.role === 'user')
+  assert.deepEqual(questions.map(m => [m.content, m.files]), [['合上 S1', []], ['为什么？', []]])
+  assert.equal(useDrafts.getState().drafts.get(id), draft)
 })
 
 test('custom web conversation keeps the spoken-answer instruction after its tool call', async t => {
@@ -160,6 +209,73 @@ test('custom web conversation keeps the spoken-answer instruction after its tool
   const answer = await sendConversationTurn(null, '把两盏灯并联', new AbortController().signal)
   assert.equal(answer.text, '两盏灯已经并联。')
   assert.equal(round, 2)
+})
+
+test('a final clarification discards staged voice edits without triggering a character action', async t => {
+  let first = true
+  mockChatService(t, body => {
+    assert.match(body.system, /多个可能目标时先追问/)
+    if (first) {
+      first = false
+      return chatResponse([{ type: 'tool_use', id: 'guess', name: 'edit_circuit', input: {
+        edits: [{ op: 'set', id: 'S1', closed: true }],
+      } }], 'tool_use')
+    }
+    return chatResponse([{ type: 'text', text: '```circuit\n{"action":"clarify","question":"你指 S1 还是 S2？"}\n```' }])
+  })
+  const graph = applyEdits(emptyWorkspace().graphs[0], [
+    { op: 'add', kind: 'switch', id: 'S1', x: 100, y: 100 },
+    { op: 'add', kind: 'switch', id: 'S2', x: 200, y: 100 },
+  ])
+  const before = { active: 0, version: 4, graphs: [graph] }
+  saveCanvasEdit(null, before)
+  const id = useChatStore.getState().activeId
+  const answer = await sendConversationTurn(id, '合上开关', new AbortController().signal)
+  assert.deepEqual(answer, { sessionId: id, text: '你指 S1 还是 S2？' })
+  assert.equal(getSessionCanvas(useChatStore.getState().sessionCache[id], key => key).drawing.workspace, before)
+})
+
+test('character wire and removal feedback uses live endpoints and ignores stale highlights', () => {
+  const graph = applyEdits(emptyWorkspace().graphs[0], [
+    { op: 'add', kind: 'lamp', id: 'L1', x: 100, y: 100 },
+    { op: 'add', kind: 'switch', id: 'S1', x: 200, y: 100 },
+  ])
+  const before = { active: 0, version: 4, graphs: [graph] }
+  const wired = applyEdits(graph, [{ op: 'connect', from: 'L1.b', to: 'S1.a' }])
+  const after = { active: 0, version: 5, graphs: [wired] }
+  assert.deepEqual(voiceCanvasAction(before, after), { kind: 'wire', graphIndex: 0, version: 5, partId: 'L1' })
+  assert.equal(voiceCanvasAction(after, { ...after, version: 6, graphs: [{ ...wired, wires: [['S1.a', 'L1.b']] }] }), undefined)
+  const removed = applyEdits(wired, [{ op: 'remove', id: 'L1' }])
+  assert.deepEqual(voiceCanvasAction(after, { ...after, version: 6, graphs: [removed] }), { kind: 'remove', graphIndex: 0, version: 6 })
+  assert.equal(voiceCanvasAction({ active: 0, version: 7, graphs: [wired, graph] },
+    { active: 1, version: 8, graphs: [removed, graph] }), undefined)
+})
+
+test('a manual edit arriving at voice completion cannot become the reported mascot target', async t => {
+  let first = true
+  mockChatService(t, () => {
+    if (first) {
+      first = false
+      return chatResponse([{ type: 'tool_use', id: 'add', name: 'edit_circuit', input: {
+        edits: [{ op: 'add', kind: 'switch', id: 'S1', x: 100, y: 100 }],
+      } }], 'tool_use')
+    }
+    return chatResponse([{ type: 'text', text: '开关已添加。' }])
+  })
+  const unsubscribe = useChatStore.subscribe((state, previous) => {
+    const id = state.activeId
+    if (!id || !previous.streaming[id] || state.streaming[id]) return
+    const { workspace } = getSessionCanvas(state.sessionCache[id], key => key).drawing
+    const graph = applyEdits(workspace.graphs[0], [
+      { op: 'remove', id: 'S1' }, { op: 'add', kind: 'lamp', id: 'L2', x: 200, y: 100 },
+    ])
+    saveCanvasEdit(id, { ...workspace, version: workspace.version + 1, graphs: [graph] }, workspace)
+  })
+  t.after(unsubscribe)
+  const answer = await sendConversationTurn(null, '添加 S1', new AbortController().signal)
+  assert.equal(answer.action, undefined)
+  const { drawing } = getSessionCanvas(useChatStore.getState().sessionCache[answer.sessionId], key => key)
+  assert.deepEqual(drawing.workspace.graphs[0].parts.map(p => p.id), ['L2'])
 })
 
 test('web conversation gives a natural description for a circuit-only answer', async t => {

@@ -10,6 +10,13 @@
   grid-template-columns: minmax(0, 1fr) clamp(290px, 29%, 395px);
 }
 .canvasBar { grid-column: 1 / -1; }
+.voiceLayer {
+  position: absolute;
+  grid-area: 2 / 1;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
 .canvasBar > [data-canvas-tools] { display: contents; }
 .container[data-tools-collapsed='true'] [data-canvas-tools] { display: none; }
 .annotationFooter {

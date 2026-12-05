@@ -1,4 +1,5 @@
 import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
+import { reserveMicrophone } from './microphone.js'
 import { encodeWav, SAMPLE_RATE } from './recorder.js'
 
 type MicEvents = {
@@ -72,8 +73,14 @@ export async function openConversationMic(events: MicEvents, signal: AbortSignal
   if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext === 'undefined') {
     throw new Error('当前页面无法使用麦克风，请通过 HTTPS 或 localhost 打开语音对话。')
   }
-  const context = new AudioContext({ sampleRate: SAMPLE_RATE })
-  let stream: MediaStream | undefined
+  const mic = reserveMicrophone()
+  let context: AudioContext
+  try {
+    context = new AudioContext({ sampleRate: SAMPLE_RATE })
+  } catch (error) {
+    mic.release()
+    throw error
+  }
   let source: MediaStreamAudioSourceNode | undefined
   let processor: ScriptProcessorNode | undefined
   let track: MediaStreamTrack | undefined
@@ -90,9 +97,7 @@ export async function openConversationMic(events: MicEvents, signal: AbortSignal
     signal.removeEventListener('abort', onAbort)
     context.removeEventListener('statechange', onStateChange)
     track?.removeEventListener('ended', onEnded)
-    for (const item of stream?.getTracks() ?? []) {
-      item.stop()
-    }
+    mic.release()
     if (processor) {
       processor.onaudioprocess = null
       processor.disconnect()
@@ -133,16 +138,12 @@ export async function openConversationMic(events: MicEvents, signal: AbortSignal
   try {
     // Resume during the user's click; the permission dialog may outlive that activation.
     const resume = context.state === 'running' ? Promise.resolve() : context.resume()
-    const permission = navigator.mediaDevices.getUserMedia({
+    const permission = mic.open({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     }).then(granted => {
       if (closed) {
-        for (const item of granted.getTracks()) {
-          item.stop()
-        }
         return
       }
-      stream = granted
       track = granted.getAudioTracks()[0]
       if (!track || track.readyState === 'ended') {
         throw new Error('没有可用的麦克风音轨。')

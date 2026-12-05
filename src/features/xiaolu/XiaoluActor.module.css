@@ -1,0 +1,53 @@
+/* Six frames from the original pose atlas in 59df5fb: idle, listen, think, ask, point, operate. */
+.actor {
+  display: block;
+  flex: none;
+  height: var(--xiaolu-actor-height, 88px);
+  aspect-ratio: 7 / 10;
+  pointer-events: none;
+  background: url('./xiaolu-poses.webp') no-repeat 0% 0 / 600% 100%;
+  transform-origin: 50% 94%;
+}
+
+.actor[data-pose='idle'] {
+  animation: breathe 3.6s ease-in-out infinite;
+}
+
+.actor[data-pose='listening'] {
+  background-position-x: 20%;
+  transform: rotate(-2deg);
+}
+
+.actor[data-pose='thinking'] {
+  background-position-x: 40%;
+}
+
+.actor[data-pose='speaking'] {
+  background-position-x: 60%;
+  animation: nod 1.1s ease-in-out infinite;
+}
+
+.actor[data-pose='working'] {
+  background-position-x: 100%;
+  animation: operate 600ms step-end;
+}
+
+@keyframes breathe {
+  50% { transform: scaleY(1.014); }
+}
+
+@keyframes nod {
+  50% { transform: rotate(1deg) translateY(1px); }
+}
+
+@keyframes operate {
+  0% { background-position-x: 80%; }
+  50%, 100% { background-position-x: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .actor[data-pose] {
+    animation: none;
+    transform: none;
+  }
+}
