@@ -35,7 +35,7 @@ const { composeCircuit, executeCircuitTool, getCircuitClientTools } =
 const { generateSchematicVariants } =
   await import('../src/features/experiment/schematicVariants.ts')
 const { UploadedCircuits } = await import('../src/features/experiment/uploadedCircuits.ts')
-const { sendInquiryMessage, sendMessage, useChatStore } = await import('../src/services/chat/store.ts')
+const { saveCanvasEdit, sendInquiryMessage, sendMessage, sendVoiceCommand, useChatStore } = await import('../src/services/chat/store.ts')
 const { setDraftText, useDrafts } = await import('../src/services/chat/drafts.ts')
 const { useUploads } = await import('../src/services/attachments.ts')
 const { applyToolWorkspace, completeCanvasReply, conversationText, getSessionCanvas } =
@@ -52,6 +52,96 @@ const dividerSpec = {
   ],
   nets: [['E.a', 'Rp.fixedA'], ['E.b', 'Rp.fixedB', 'RL.b'], ['Rp.wiper', 'RL.a']],
 }
+
+function mockVoiceEdit(t, toolInputs) {
+  const chat = useChatStore.getState()
+  const drafts = useDrafts.getState()
+  const settings = useSettings.getState()
+  globalThis.document = { visibilityState: 'hidden' }
+  globalThis.cancelAnimationFrame = () => {}
+  t.after(() => {
+    delete globalThis.document
+    delete globalThis.cancelAnimationFrame
+    useSettings.setState(settings)
+    useDrafts.setState(drafts)
+    useChatStore.setState(chat)
+  })
+  useSettings.setState({ provider: 'deepseek', apiKey: 'test-key', inquiryMode: false })
+  useChatStore.setState({ ready: true, activeId: null })
+  let round = 0
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/circuit-teaching-skill')) {
+      return Response.json({ id: 'middle-school-circuits', protocol: 1, instructions: '按要求改图。' })
+    }
+    assert.ok(url.endsWith('/messages'), url)
+    const input = toolInputs[round++]
+    const block = input
+      ? { type: 'tool_use', id: 'edit-' + round, name: 'edit_circuit', input }
+      : { type: 'text', text: '已完成改图。' }
+    const events = [
+      { type: 'content_block_start', index: 0, content_block: block },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: input ? 'tool_use' : 'end_turn' } },
+      { type: 'message_stop' },
+    ]
+    return new Response(events.map(e => 'event: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n').join(''),
+      { headers: { 'Content-Type': 'text/event-stream' } })
+  })
+}
+
+test('USB voice preserves the draft and its attachments when creating the first canvas session', async t => {
+  mockVoiceEdit(t, [{ edits: [{ op: 'add', kind: 'lamp', id: 'L1', x: 100, y: 100 }] }])
+  const attachment = { id: 'pending-file', file: new File(['草图'], '草图.txt'), isImage: false }
+  const draft = { text: '稍后发送的文字', attachments: [attachment] }
+  useDrafts.setState({ drafts: new Map([[null, draft]]) })
+  const { sessionId } = await sendVoiceCommand(null, '添加灯泡', undefined, new AbortController().signal)
+  assert.equal(useDrafts.getState().drafts.get(sessionId), draft)
+  assert.equal(useDrafts.getState().drafts.has(null), false)
+  const [question] = useChatStore.getState().sessionCache[sessionId].messages
+  assert.equal(question.content, '【语音改图】添加灯泡')
+  assert.deepEqual(question.files, [])
+})
+
+function twoVoiceGraphs() {
+  const workspace = emptyWorkspace()
+  const lamp = applyEdits(workspace.graphs[0], [{ op: 'add', kind: 'lamp', id: 'L1', x: 100, y: 100 }])
+  const other = applyEdits(lamp, [{ op: 'set', id: 'L1', closed: false }])
+  return { ...workspace, graphs: [lamp, other] }
+}
+
+test('USB voice edits only the active graph and can undo without changing sibling highlights', async t => {
+  mockVoiceEdit(t, [{ edits: [{ op: 'set', id: 'L1', closed: false }] }])
+  const workspace = twoVoiceGraphs()
+  assert.deepEqual(workspace.graphs[1].changes.parts, ['L1'])
+  setDraftText(null, '保留手工建图的草稿')
+  saveCanvasEdit(null, workspace)
+  const id = useChatStore.getState().activeId
+  assert.equal(useDrafts.getState().drafts.get(id).text, '保留手工建图的草稿')
+  const { before, after } = await sendVoiceCommand(id, '取下 L1', workspace, new AbortController().signal)
+  assert.equal(before, workspace)
+  assert.equal(after.graphs[0].parts[0].closed, false)
+  assert.deepEqual(after.graphs[0].changes.parts, ['L1'])
+  assert.equal(after.graphs[1], before.graphs[1])
+  saveCanvasEdit(id, { ...before, version: after.version + 1 }, after)
+  const restored = getSessionCanvas(useChatStore.getState().sessionCache[id], key => key).drawing.workspace
+  assert.deepEqual(restored.graphs, before.graphs)
+  assert.equal(useDrafts.getState().drafts.get(id).text, '保留手工建图的草稿')
+})
+
+test('USB voice rejects a transaction that also edits a different graph', async t => {
+  mockVoiceEdit(t, [
+    { graphIndex: 1, edits: [{ op: 'set', id: 'L1', closed: true }] },
+    { graphIndex: 0, edits: [{ op: 'set', id: 'L1', closed: false }] },
+  ])
+  const workspace = twoVoiceGraphs()
+  saveCanvasEdit(null, workspace)
+  const id = useChatStore.getState().activeId
+  await assert.rejects(sendVoiceCommand(id, '取下本图的 L1', workspace, new AbortController().signal))
+  const session = useChatStore.getState().sessionCache[id]
+  assert.match(session.messages.at(-1).error.message, /只能修改当前电路/)
+  const current = getSessionCanvas(session, key => key).drawing.workspace
+  assert.equal(current, workspace)
+})
 
 test('terminal groups draw the loaded three-terminal divider through the chat tool', () => {
   const drawn = executeCircuitTool('compose_circuit', dividerSpec, emptyWorkspace())

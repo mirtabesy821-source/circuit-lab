@@ -1,0 +1,102 @@
+.entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.entry > :first-child {
+  color: #087a66;
+}
+.panel {
+  width: min(480px, calc(100vw - 24px));
+}
+.intro {
+  margin-top: 0;
+  line-height: 1.7;
+  font-size: 16px;
+}
+.status {
+  padding: 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 9%, var(--dsw-alias-bg-base));
+  line-height: 1.7;
+  font-size: 16px;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 16px 0;
+}
+.panel button {
+  cursor: pointer;
+}
+.actions button,
+.choices button,
+.undo button,
+.explanation {
+  padding: 9px 12px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 8px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
+  font: inherit;
+  font-size: 14px;
+}
+.panel button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.panel button:focus-visible,
+.entry:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 3px;
+}
+.transcript {
+  margin: 18px 0;
+  line-height: 1.7;
+}
+.transcript p {
+  margin: 6px 0;
+  white-space: pre-wrap;
+}
+.choices {
+  border: 0;
+  padding: 0;
+  margin: 16px 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.choices legend {
+  margin-bottom: 10px;
+}
+.undo {
+  margin: 16px 0;
+}
+.note,
+.undo p {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 14px;
+  line-height: 1.7;
+}
+@media (max-width: 600px) {
+  .entry {
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    justify-content: center;
+  }
+  .entry > :last-child {
+    display: none;
+  }
+}

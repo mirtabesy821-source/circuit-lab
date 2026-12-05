@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { finishVoiceWorkspace, voiceCommandRule } from '../../features/voiceBoard/command.js'
 import { executeCircuitTool, getCircuitClientTools } from '../../features/experiment/circuitTools.js'
 import { drawingNets, UploadedCircuits } from '../../features/experiment/uploadedCircuits.js'
 import { buildInquirySystemAddendum } from '../../features/experiment/inquiryMode.js'
@@ -701,6 +702,21 @@ function drawingFor(id: string) {
   return session && getSessionCanvas(session, translate).drawing
 }
 
+function createCanvasSession(title: string) {
+  const id = createSession(Date.now(), title)
+  useDrafts.setState((state) => {
+    const previous = state.drafts.get(null)
+    if (!previous) {
+      return state
+    }
+    const drafts = new Map(state.drafts)
+    drafts.set(id, previous)
+    drafts.delete(null)
+    return { drafts }
+  })
+  return id
+}
+
 export function saveCanvasEdit(
   sessionId: string | null,
   workspace: Workspace,
@@ -710,18 +726,7 @@ export function saveCanvasEdit(
     throw new Error('画布正在切换，请重新操作')
   }
   const drawingGraph = workspace.graphs[workspace.active]
-  const id = sessionId ?? createSession(Date.now(), drawingGraph.inquiry?.steps ? drawingGraph.title : '自由搭建')
-  if (sessionId === null) {
-    useDrafts.setState((state) => {
-      const drafts = new Map(state.drafts),
-        previous = drafts.get(null)
-      if (previous) {
-        drafts.set(id, previous)
-        drafts.delete(null)
-      }
-      return { drafts }
-    })
-  }
+  const id = sessionId ?? createCanvasSession(drawingGraph.inquiry?.steps ? drawingGraph.title : '自由搭建')
   const drawing = drawingFor(id)
   if (drawing?.workspace !== expected) {
     throw new Error('画布已更新，请重新操作')
@@ -804,6 +809,40 @@ export const sendMessage = (targetSessionId: string | null) => {
   clearSentDraft(targetSessionId)
   void streamReply(sessionId, reply, { history, question })
   return true
+}
+
+/** USB 语音独立发送；保留已有草稿、附件与说话前的画布快照。 */
+export async function sendVoiceCommand(targetSessionId: string | null, text: string, expected: Workspace | undefined, signal: AbortSignal) {
+  if (signal.aborted || !get().ready || get().importingHistory || get().activeId !== targetSessionId ||
+    !isProviderReady() || useSettings.getState().provider !== 'deepseek' || drawingFor(targetSessionId ?? '')?.workspace !== expected ||
+    (targetSessionId !== null && getStreamController(targetSessionId))) {
+    throw new Error('画布或服务状态已变化，请重新说一次。')
+  }
+  const sessionId = targetSessionId ?? createCanvasSession(text.slice(0, 60))
+  const before = expected ?? emptyWorkspace()
+  if (!expected) {
+    updateSession(sessionId, s => ({ ...s, manualWorkspace: before }))
+  }
+  const current = getSession(sessionId)
+  if (!current) {
+    throw new Error('当前会话不可用。')
+  }
+  const history = getVisibleMessages(current)
+  const question: UserMessage = { id: createId(), role: 'user', content: '【语音改图】' + text, files: [], createdAt: Date.now() }
+  const reply = createReply()
+  updateSession(sessionId, s => appendBranch(s, history.at(-1)?.id ?? null, [question, reply]))
+  persist(sessionId)
+  // Dedicated entry: never consume, replace, or send the student's existing draft or attachments.
+  await streamReply(sessionId, reply, { history, question, voice: true, signal })
+  const completed = getSession(sessionId)?.messages.find(m => m.id === reply.id && m.role === 'assistant')
+  if (!completed || completed.role !== 'assistant' || completed.status !== 'done') {
+    throw new Error('本次语音改图未完成，原电路已保留。')
+  }
+  const after = drawingFor(sessionId)?.workspace
+  if (!after || after === before || JSON.stringify(after.graphs) === JSON.stringify(before.graphs)) {
+    throw new Error('没有执行改图，请查看 AI 的说明后把指令说得更明确。')
+  }
+  return { sessionId, before, after }
 }
 
 /** 探究面板快捷发送：已有 API Key 时直接发出，无 Key 时填入草稿供查看。 */
@@ -1123,7 +1162,7 @@ export const retryUpload = (sessionId: string, messageId: string) => {
   void streamReply(sessionId, reply, { history: path.slice(0, index - 1), question })
 }
 
-type Request = { history: Message[]; question: UserMessage; prefix?: AssistantMessage }
+type Request = { history: Message[]; question: UserMessage; prefix?: AssistantMessage; voice?: boolean; signal?: AbortSignal }
 
 /**
  * 将 serverId 写回所有引用同一附件的消息。传入 null 会清除超限旧图的 ID，触发补传。
@@ -1433,6 +1472,8 @@ const keepRoundThinking = (blocks: ReplyBlock[], start: number): ReplyBlock[] =>
  * 服务端判定 file_id 失效时重新补传后重发，退避重试且次数有上限，超过则按原始报错收尾。
  */
 const streamReply = async (sessionId: string, initial: AssistantMessage, request: Request) => {
+  // Keep transaction restrictions when a saved voice question is retried or regenerated.
+  request = { ...request, voice: request.voice || request.question.content.startsWith('【语音改图】') }
   // Pin the destination and credentials for every tool/attachment round of this reply.
   const { inquiryMode, schoolStage, provider, customProvider, apiKey } = useSettings.getState()
   const custom = provider === 'custom'
@@ -1442,6 +1483,11 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const base = drawingFor(sessionId)?.workspace
   const graph = base?.graphs[base.active] ?? emptyGraph()
   const controller = new AbortController()
+  const abortVoice = () => controller.abort()
+  request.signal?.addEventListener('abort', abortVoice, { once: true })
+  if (request.signal?.aborted) {
+    controller.abort()
+  }
   function streamRound(body: CreateMessageRequest) {
     if (!custom) {
       return streamMessage(apiKey ?? '', body, controller.signal)
@@ -1555,6 +1601,22 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         if (step && settled.stopReason !== 'refusal' && settled.stopReason !== 'max_tokens' && !requestsDrawingClarification(settled)) {
           throw new Error(step.error)
         }
+        if (request.voice) {
+          throwIfAborted(controller.signal)
+          if (get().activeId !== sessionId) {
+            throw new Error('会话已切换，本次语音改图已取消。')
+          }
+          if (settled.stopReason !== 'end_turn') {
+            throw new Error('本句指令未完整完成，原电路已保留。')
+          }
+          if (requestsDrawingClarification(settled)) {
+            return { ...settled, workspace: undefined }
+          }
+          if (!usedCircuitTool || !base) {
+            throw new Error('没有执行改图，请查看 AI 的说明后把指令说得更明确。')
+          }
+          return { ...settled, workspace: finishVoiceWorkspace(base, workingWorkspace) }
+        }
         if (usedCircuitTool) {
           settled = applyToolWorkspace(settled, upload ? undefined : base, workingWorkspace, explanationOnly)
         }
@@ -1634,6 +1696,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             : '',
           inquiryMode ? buildInquirySystemAddendum(workingWorkspace.graphs[workingWorkspace.active] ?? graph) : '',
           uploadedLayoutAddendum,
+          request.voice ? voiceCommandRule : '',
         ]
           .filter(Boolean)
           .join('\n')
@@ -1674,7 +1737,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           const allowClientTools = round < MAX_TOOL_ROUNDS && !prepared.prefix
           const checkedSingle = Boolean(publishedWorkspace && upload?.photoCheck && !inquiryMode && !upload.needsAnswer && publishedWorkspace.graphs.length === 1)
           const clientTools = !allowClientTools || answerTextOnly ? [] : getCircuitClientTools(toolOptions).filter(tool =>
-            !checkedSingle || tool.name === 'verify_circuit' || tool.name === 'explain_fault')
+            (!request.voice || tool.name === 'edit_circuit' || tool.name === 'verify_circuit') &&
+            (!checkedSingle || tool.name === 'verify_circuit' || tool.name === 'explain_fault'))
           const readingMessages = upload && (upload.awaitingRead || upload.awaitingDrawing) ? photoMessages : undefined
           if (readingMessages && reply.prefix) {
             reply = { ...reply, prefix: false }
@@ -1930,6 +1994,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               parseError = '请使用本轮提供的工具，先核对读图或验图结果，再进行下一步。'
             }
             if (parseError) {
+              if (request.voice) {
+                throw new Error('语音改图指令格式无效，原电路已保留。')
+              }
               toolResults.push({
                 type: 'tool_result',
                 tool_use_id: call.id,
@@ -1938,7 +2005,13 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               })
               continue
             }
+            if (request.voice && !clientTools.some(tool => tool.name === call.name)) {
+              throw new Error('语音改图返回了未允许的操作，原电路已保留。')
+            }
             const outcome = executeCircuitTool(call.name, parsedInput, workingWorkspace, toolOptions)
+            if (request.voice && outcome.isError) {
+              throw new Error('语音改图未通过校验，原电路已保留。')
+            }
             if (outcome.finalText !== undefined) {
               optionAnswer = outcome.finalText
               reply = { ...reply, stopReason: 'end_turn', blocks: [...keepRoundThinking(reply.blocks, roundStart), { type: 'text', text: optionAnswer }] }
@@ -2097,6 +2170,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       }
     }
   } finally {
+    request.signal?.removeEventListener('abort', abortVoice)
     titleRequests.delete(controller)
     streamFlushes.delete(sessionId)
     if (reply.photoTiming) {

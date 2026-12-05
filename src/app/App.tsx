@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { PartPalette } from '../features/experiment/PartPalette.js'
+import { VoiceBoard } from '../features/voiceBoard/VoiceBoard.js'
 import { RealLabModal } from '../features/experiment/RealLabModal.js'
 import { getSessionCanvas } from '../features/experiment/sessionCanvas.js'
 import { useTranslate } from '../i18n/index.js'
@@ -159,6 +160,7 @@ export const App = () => {
         <span>{t('realLabCapture')}</span>
       </button>
       <OperationGuide />
+      <VoiceBoard onOpenChat={() => setChatOpenSignal(n => n + 1)} />
     </div>
   )
 
