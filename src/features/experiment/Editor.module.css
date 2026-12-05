@@ -147,6 +147,10 @@
 .wire[data-flow='short'] .line {
   stroke: var(--short-color);
 }
+.wire[data-flow='blocked'] .line {
+  stroke: var(--blocked-color);
+  stroke-dasharray: 6 5;
+}
 .flowStream {
   fill: none;
   stroke: var(--live-pulse);
@@ -164,6 +168,11 @@
   stroke: var(--short-pulse);
   stroke-width: 2.6;
   animation-duration: 0.42s;
+}
+.wire[data-flow='blocked'] .flowStream {
+  stroke: var(--blocked-pulse);
+  stroke-dasharray: 3 13;
+  animation-duration: 1.3s;
 }
 [data-measurement='true'] .flowStream {
   stroke-width: 1.7;
@@ -205,6 +214,9 @@
 .wire[data-flow='short'] .flowArrow {
   stroke: var(--short-color);
 }
+.wire[data-flow='blocked'] .flowArrow {
+  stroke: var(--blocked-color);
+}
 .blockStop {
   pointer-events: none;
 }
@@ -235,13 +247,6 @@
 }
 .wire[data-auxiliary='true'] .flowArrow {
   stroke: var(--aux-color);
-}
-.wire[data-flow='zero'] .line {
-  stroke: var(--blocked-color);
-  stroke-dasharray: 6 5;
-}
-.wire[data-flow='zero'] .flowArrow {
-  stroke: var(--blocked-color);
 }
 .auxRing {
   fill: color-mix(in srgb, var(--aux-color) 6%, transparent);
@@ -738,9 +743,7 @@ body[data-ds-dark-theme] .pinLabel[data-polarity='pos'] {
   color: var(--short-color);
   background: color-mix(in srgb, var(--short-color) 14%, transparent);
 }
-.wireCardBadge[data-category='idle'],
-.wireCardBadge[data-category='blocked'],
-.wireCardBadge[data-category='voltmeter'] {
+.wireCardBadge[data-category='blocked'] {
   color: var(--blocked-color);
   background: color-mix(in srgb, var(--blocked-color) 15%, transparent);
 }
