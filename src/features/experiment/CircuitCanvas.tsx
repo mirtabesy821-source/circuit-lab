@@ -37,7 +37,7 @@ import { positionFaultNote } from './faultNoteLayout.js'
 import { compactCircuitLayout, layoutTextbookCircuit } from './textbookLayout.js'
 import { addToCanvas, paletteType, readDropped } from './PartPalette.js'
 import { generateSchematicVariants } from './schematicVariants.js'
-import { describeWireStatus } from './wireStatus.js'
+import { describeWireStatus, zeroCurrentVoltmeterWires } from './wireStatus.js'
 import { formatPinShort, pinBadge, resolveWireEndpointLabels } from './pinLabels.js'
 import { buildDefaultInquiryPrompt, buildHintDraftText } from './inquiryMode.js'
 import { InquiryPanel } from './InquiryPanel.js'
@@ -70,6 +70,11 @@ type Selection =
   | { type: 'part'; id: string }
   | { type: 'wire'; from: string; to: string; drawing: Drawing; hit: WireHit }
 type WireHit = NonNullable<ReturnType<typeof nearestWirePoint>>
+function inspectDrawing(graph: CircuitGraph) {
+  const inspection = inspectCircuit(graph)
+  return { ...inspection, meterWires: zeroCurrentVoltmeterWires(graph, inspection) }
+}
+
 function dragPart(graph: CircuitGraph, moved: Piece, previous: ReturnType<typeof routeCircuit>, preview = false) {
   const { width, height } = routingSheet([...graph.parts, moved])
   return layoutWireDrag(graph.parts, graph.wires, moved, height, width, { previous, preview })
@@ -192,7 +197,7 @@ function Circuit({
       resolveWireEndpointLabels(wire[0], wire[1], graph.parts, lookupWires, displayAliases).join(' ↔ ')
     ),
   ]
-  const inspection = useMemo(() => inspectCircuit(graph), [graph])
+  const inspection = useMemo(() => inspectDrawing(graph), [graph])
   const effectiveInquiry = useMemo(() => {
     if (graph.inquiry || !inquiryMode) {return graph.inquiry}
     const prediction = buildDefaultInquiryPrompt(graph, inspection, schoolStage)
@@ -257,7 +262,7 @@ function Circuit({
   const isVariantActive = variantIndex > 0 && activeVariant.id !== 'standard'
   const schematicGraph = isVariantActive ? activeVariant.graph : graph
   const schematicInspection = useMemo(
-    () => (isVariantActive ? inspectCircuit(schematicGraph) : inspection),
+    () => (isVariantActive ? inspectDrawing(schematicGraph) : inspection),
     [isVariantActive, schematicGraph, inspection]
   )
   const observedMeter = blindTest || overview || guidedStep ? undefined : meterId
@@ -783,7 +788,7 @@ function Circuit({
       return undefined
     }
     return {
-      status: describeWireStatus(matched, wireGraph, wireInspection),
+      status: describeWireStatus(matched, wireGraph, wireInspection, wireInspection.meterWires),
       deletable: graph.wires.some(([a, b]) => pairKey(a, b) === targetKey),
     }
   }, [selected, isVariantActive, schematicGraph, graph, schematicInspection, inspection])
@@ -1599,7 +1604,8 @@ function Circuit({
                   }
                   const liveDir = blindTest ? undefined : activeDirections.get(key)
                   const shortDir = blindTest ? undefined : activeShortDirections.get(key)
-                  const blockedDir = blindTest ? undefined : activeBlockedDirections.get(key)
+                  const meterWire = !blindTest && activeInspection.meterWires.has(key)
+                  const blockedDir = blindTest || meterWire ? undefined : activeBlockedDirections.get(key)
                   const direction = liveDir ?? shortDir ?? blockedDir
                   const flowKind = blindTest
                     ? undefined
@@ -1607,9 +1613,11 @@ function Circuit({
                       ? 'short'
                       : liveDir
                         ? 'live'
-                        : blockedDir
-                          ? 'blocked'
-                          : undefined
+                        : meterWire
+                          ? 'voltmeter'
+                          : blockedDir
+                            ? 'blocked'
+                            : undefined
                   const currentLabel = activeGraph.currentLabels?.[key]
                   const currentMark = !physical && arrow && currentLabel
                     ? currentLabelPoint(arrow, activeSheet.width, activeSheet.height)

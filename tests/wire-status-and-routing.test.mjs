@@ -245,6 +245,52 @@ test('describeWireStatus distinguishes live, blocked, idle, short, bypass and ch
   assert.equal(shortStatus.colorName, '红色')
 })
 
+test('zero-current voltmeter branches have dashed leads without a flow direction', () => {
+  const main = [['E.a', 'L2.a'], ['L2.b', 'L1.a'], ['L1.b', 'L3.a'], ['L3.b', 'E.b']]
+  const leads = [['L2.b', 'J.a'], ['J.a', 'V1.a'], ['V1.b', 'E.b'], ['E.a', 'V2.a'], ['V2.b', 'L3.a']]
+  const graph = {
+    ...emptyGraph(),
+    parts: ['E', 'L1', 'L2', 'L3', 'V1', 'V2', 'J'].map((id, i) =>
+      newPiece(({ E: 'cell', V: 'voltmeter', J: 'junction' })[id[0]] ?? 'lamp', id, { x: 80 * i, y: 100 })),
+    wires: [...main, ...leads],
+  }
+  const inspection = inspectCircuit(graph)
+  for (const id of ['V1', 'V2']) {
+    assert.equal(inspection.metrics.get(id).meterDisplay, '2 V')
+  }
+  for (const wire of leads) {
+    const status = describeWireStatus(wire, graph, inspection)
+    assert.equal(status.category, 'voltmeter', wire.join(' — '))
+    assert.equal(status.colorName, '橙色虚线')
+    assert.equal(status.currentText, '0 A')
+    assert.equal(status.directionText, undefined)
+  }
+  for (const wire of main) {
+    assert.ok(describeWireStatus(wire, graph, inspection).directionText)
+  }
+  const loaded = { ...graph, parts: graph.parts.map(p =>
+    p.id === 'V2' ? { ...p, params: { internalResistance: 1000 } } : p) }
+  const loadedInspection = inspectCircuit(loaded)
+  for (const wire of leads.slice(-2)) {
+    const status = describeWireStatus(wire, loaded, loadedInspection)
+    assert.equal(status.category, 'live')
+    assert.ok(status.directionText)
+  }
+})
+
+test('a shared voltmeter lead stays still up to the main circuit tap', () => {
+  const graph = {
+    ...emptyGraph(),
+    parts: ['E', 'L', 'J', 'V1', 'V2'].map((id, i) => newPiece(
+      ({ E: 'cell', J: 'junction', L: 'lamp', V: 'voltmeter' })[id[0]], id, { x: 100 * i, y: 100 })),
+    wires: [['E.a', 'L.a'], ['L.b', 'E.b'], ['E.a', 'J.a'], ['J.a', 'V1.a'],
+      ['J.a', 'V2.a'], ['V1.b', 'E.b'], ['V2.b', 'E.b']],
+  }
+  const inspection = inspectCircuit(graph)
+  assert.equal(describeWireStatus(['E.a', 'J.a'], graph, inspection).category, 'voltmeter')
+  assert.equal(describeWireStatus(['E.a', 'L.a'], graph, inspection).category, 'live')
+})
+
 test('describeWireStatus maps junction rail wires to schematic terminal labels without exposing Jright/Jleft IDs', () => {
   const parallel = applyEdits(
     templateWorkspace({
