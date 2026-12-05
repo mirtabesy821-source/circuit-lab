@@ -35,7 +35,7 @@ const { composeCircuit, executeCircuitTool, getCircuitClientTools } =
 const { generateSchematicVariants } =
   await import('../src/features/experiment/schematicVariants.ts')
 const { UploadedCircuits } = await import('../src/features/experiment/uploadedCircuits.ts')
-const { saveCanvasEdit, sendInquiryMessage, sendMessage, sendVoiceCommand, useChatStore } = await import('../src/services/chat/store.ts')
+const { newChat, saveCanvasEdit, sendConversationTurn, sendInquiryMessage, sendMessage, sendVoiceCommand, useChatStore } = await import('../src/services/chat/store.ts')
 const { setDraftText, useDrafts } = await import('../src/services/chat/drafts.ts')
 const { useUploads } = await import('../src/services/attachments.ts')
 const { applyToolWorkspace, completeCanvasReply, conversationText, getSessionCanvas } =
@@ -53,7 +53,7 @@ const dividerSpec = {
   nets: [['E.a', 'Rp.fixedA'], ['E.b', 'Rp.fixedB', 'RL.b'], ['Rp.wiper', 'RL.a']],
 }
 
-function mockVoiceEdit(t, toolInputs) {
+function mockChatService(t, respond) {
   const chat = useChatStore.getState()
   const drafts = useDrafts.getState()
   const settings = useSettings.getState()
@@ -68,26 +68,151 @@ function mockVoiceEdit(t, toolInputs) {
   })
   useSettings.setState({ provider: 'deepseek', apiKey: 'test-key', inquiryMode: false })
   useChatStore.setState({ ready: true, activeId: null })
-  let round = 0
-  t.mock.method(globalThis, 'fetch', async url => {
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url.endsWith('/circuit-teaching-skill')) {
       return Response.json({ id: 'middle-school-circuits', protocol: 1, instructions: '按要求改图。' })
     }
-    assert.ok(url.endsWith('/messages'), url)
+    assert.ok(url.endsWith('/messages') || url.endsWith('/chat/completions'), url)
+    return respond(JSON.parse(init.body), init.signal)
+  })
+}
+
+function chatResponse(blocks, stopReason = 'end_turn', complete = true) {
+  const events = blocks.flatMap((content_block, index) => [
+    { type: 'content_block_start', index, content_block },
+    { type: 'content_block_stop', index },
+  ])
+  events.push({ type: 'message_delta', delta: { stop_reason: stopReason } })
+  if (complete) events.push({ type: 'message_stop' })
+  return new Response(events.map(e => 'event: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n').join(''),
+    { headers: { 'Content-Type': 'text/event-stream' } })
+}
+
+function mockVoiceEdit(t, toolInputs) {
+  let round = 0
+  mockChatService(t, body => {
+    assert.doesNotMatch(body.system, /网页语音对话/)
     const input = toolInputs[round++]
     const block = input
       ? { type: 'tool_use', id: 'edit-' + round, name: 'edit_circuit', input }
       : { type: 'text', text: '已完成改图。' }
-    const events = [
-      { type: 'content_block_start', index: 0, content_block: block },
-      { type: 'content_block_stop', index: 0 },
-      { type: 'message_delta', delta: { stop_reason: input ? 'tool_use' : 'end_turn' } },
-      { type: 'message_stop' },
-    ]
-    return new Response(events.map(e => 'event: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n').join(''),
-      { headers: { 'Content-Type': 'text/event-stream' } })
+    return chatResponse([block], input ? 'tool_use' : 'end_turn')
   })
 }
+
+test('web conversation answers and follows up in the same session without touching the draft', async t => {
+  const requests = []
+  mockChatService(t, body => {
+    requests.push(body.messages)
+    return chatResponse([
+      { type: 'thinking', thinking: '内部思考', signature: 'test' },
+      { type: 'text', text: requests.length === 1 ? '**电流**相等。' : '因为只有一条通路。' },
+    ])
+  })
+  const draft = { text: '留待键盘发送', attachments: [{ id: 'draft-file', file: new File(['x'], '草稿.txt'), isImage: false }] }
+  useDrafts.setState({ drafts: new Map([[null, draft]]) })
+  const signal = new AbortController().signal
+  const first = await sendConversationTurn(null, '串联各处电流如何？', signal)
+  assert.equal(first.text, '电流相等。')
+  const second = await sendConversationTurn(first.sessionId, '为什么？', signal)
+  assert.deepEqual(second, { sessionId: first.sessionId, text: '因为只有一条通路。' })
+  const turns = JSON.stringify(requests[1])
+  assert.match(turns, /串联各处电流如何/)
+  assert.match(turns, /为什么/)
+  assert.doesNotMatch(turns, /留待键盘发送|草稿.txt|draft-file/)
+  assert.equal(useDrafts.getState().drafts.get(first.sessionId), draft)
+})
+
+test('web conversation uses regular drawing tools and speaks the final answer, including command-only clarification', async t => {
+  let round = 0
+  mockChatService(t, body => {
+    assert.match(body.system, /网页语音对话.*1[–—至到-]3 句.*详细.*工具/)
+    round++
+    if (round === 1) {
+      assert.ok(body.tools.some(tool => tool.name === 'open_experiment'))
+      return chatResponse([{ type: 'tool_use', id: 'open-1', name: 'open_experiment', input: { circuit: 'two_lamps_series' } }], 'tool_use')
+    }
+    if (round === 2) return chatResponse([{ type: 'text', text: '画好了。\n\n```json\n{"internal":42}\n```' }])
+    return chatResponse([{ type: 'text', text: '```circuit\n{"action":"clarify","question":"你指的是哪盏灯？"}\n```' }])
+  })
+  const signal = new AbortController().signal
+  const turn = await sendConversationTurn(null, '画出两灯串联', signal)
+  assert.equal(turn.text, '画好了。')
+  const session = useChatStore.getState().sessionCache[turn.sessionId]
+  assert.equal(getSessionCanvas(session, key => key).drawing.workspace.graphs[0].parts.filter(p => p.kind === 'lamp').length, 2)
+  assert.equal((await sendConversationTurn(turn.sessionId, '改一下这个灯泡', signal)).text, '你指的是哪盏灯？')
+})
+
+test('custom web conversation keeps the spoken-answer instruction after its tool call', async t => {
+  let round = 0
+  mockChatService(t, body => {
+    assert.match(body.messages[0].content, /网页语音对话.*1[–—至到-]3 句.*详细.*工具/)
+    if (++round === 1) {
+      const call = { id: 'custom-draw', type: 'function', function: {
+        name: 'open_experiment', arguments: JSON.stringify({ circuit: 'two_lamps_parallel' }),
+      } }
+      return Response.json({ choices: [{ message: { role: 'assistant', content: null, tool_calls: [call] }, finish_reason: 'tool_calls' }] })
+    }
+    assert.ok(body.messages.some(message => message.role === 'tool' && message.tool_call_id === 'custom-draw'))
+    return Response.json({ choices: [{ message: { role: 'assistant', content: '两盏灯已经并联。' }, finish_reason: 'stop' }] })
+  })
+  useSettings.setState({ provider: 'custom', customProvider: { baseUrl: 'https://gateway.example/v1', model: 'school-model', apiKey: 'test' } })
+  const answer = await sendConversationTurn(null, '把两盏灯并联', new AbortController().signal)
+  assert.equal(answer.text, '两盏灯已经并联。')
+  assert.equal(round, 2)
+})
+
+test('web conversation gives a natural description for a circuit-only answer', async t => {
+  mockChatService(t, () => chatResponse([{ type: 'text', text: '```circuit\n{"action":"open_experiment","circuit":"two_lamps_series","switchPosition":"main"}\n```' }]))
+  const turn = await sendConversationTurn(null, '打开串联电路', new AbortController().signal)
+  assert.match(turn.text, /L1|灯|串联/)
+  assert.doesNotMatch(turn.text, /[{}`]|open_experiment/)
+})
+
+for (const stop of ['cancel', 'change session']) {
+  test('web conversation stops without applying a pending tool on ' + stop, async t => {
+    let started
+    const waiting = new Promise(resolve => { started = resolve })
+    let count = 0
+    mockChatService(t, (_, signal) => {
+      if (++count === 1) {
+        return chatResponse([{ type: 'tool_use', id: 'open', name: 'open_experiment', input: { circuit: 'two_lamps_series' } }], 'tool_use')
+      }
+      started()
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    })
+    const controller = new AbortController()
+    const pending = sendConversationTurn(null, '打开串联电路', controller.signal)
+    const id = useChatStore.getState().activeId
+    await waiting
+    await assert.rejects(sendConversationTurn(id, '同时插入的问题', new AbortController().signal), /生成回复/)
+    if (stop === 'cancel') controller.abort()
+    else newChat()
+    await assert.rejects(pending, { name: 'AbortError' })
+    const session = useChatStore.getState().sessionCache[id]
+    assert.equal(session.messages.length, 2)
+    assert.equal(session.messages.at(-1).status, 'stopped')
+    assert.equal(getSessionCanvas(session, key => key).drawing, undefined)
+  })
+}
+
+test('web conversation never speaks or applies an interrupted command', async t => {
+  mockChatService(t, () => chatResponse([{ type: 'text', text: '```circuit\n{"action":"open_experiment","circuit":"two_lamps_series","switchPosition":"main"}\n```' }], 'end_turn', false))
+  await assert.rejects(sendConversationTurn(null, '打开串联电路', new AbortController().signal))
+  const { activeId, sessionCache } = useChatStore.getState()
+  assert.equal(sessionCache[activeId].messages.at(-1).status, 'error')
+  assert.equal(getSessionCanvas(sessionCache[activeId], key => key).drawing, undefined)
+})
+
+test('web conversation rejects an incomplete tool round without publishing its workspace', async t => {
+  let round = 0
+  mockChatService(t, () => ++round === 1
+    ? chatResponse([{ type: 'tool_use', id: 'open', name: 'open_experiment', input: { circuit: 'two_lamps_series' } }], 'tool_use')
+    : chatResponse([{ type: 'text', text: '答案尚未结束' }], 'max_tokens'))
+  await assert.rejects(sendConversationTurn(null, '画两盏灯', new AbortController().signal), /不完整/)
+  const { activeId, sessionCache } = useChatStore.getState()
+  assert.equal(getSessionCanvas(sessionCache[activeId], key => key).drawing, undefined)
+})
 
 test('USB voice preserves the draft and its attachments when creating the first canvas session', async t => {
   mockVoiceEdit(t, [{ edits: [{ op: 'add', kind: 'lamp', id: 'L1', x: 100, y: 100 }] }])
@@ -258,6 +383,7 @@ test('switching services during a drawing keeps all tool rounds on their origina
     assert.equal(headers.get('authorization'), 'Bearer custom-test')
     assert.equal(headers.has('x-api-key'), false)
     assert.equal(body.model, profile.model)
+    assert.doesNotMatch(body.messages[0].content, /网页语音对话/)
   }
   assert.ok(requests[1].body.messages.some(m => m.role === 'tool' && m.tool_call_id === 'draw-1'))
 
@@ -269,6 +395,7 @@ test('switching services during a drawing keeps all tool rounds on their origina
   assert.equal(requests[2].headers.get('x-api-key'), 'deepseek-test')
   assert.equal(requests[2].headers.has('authorization'), false)
   assert.equal(requests[2].body.model, 'deepseek-v4-pro')
+  assert.doesNotMatch(requests[2].body.system, /网页语音对话/)
 })
 
 test('question checks apply independent slider states and distinguish failure from unavailable readings', () => {

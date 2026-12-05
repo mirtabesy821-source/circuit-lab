@@ -1,4 +1,6 @@
 import { create } from 'zustand'
+import { fromMarkdown } from 'mdast-util-from-markdown'
+import type { Nodes } from 'mdast'
 import { finishVoiceWorkspace, voiceCommandRule } from '../../features/voiceBoard/command.js'
 import { executeCircuitTool, getCircuitClientTools } from '../../features/experiment/circuitTools.js'
 import { drawingNets, UploadedCircuits } from '../../features/experiment/uploadedCircuits.js'
@@ -12,6 +14,7 @@ import { loadTeachingSkill } from '../../features/experiment/teachingSkill.js'
 import {
   applyToolWorkspace,
   completeCanvasReply,
+  conversationText,
   getSessionCanvas,
   requestsDrawingClarification,
 } from '../../features/experiment/sessionCanvas.js'
@@ -55,6 +58,7 @@ import {
 import { isProviderReady, useSettings } from '../settings.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
 import * as db from './db.js'
+import { describeReply } from './describe.js'
 import {
   clearAllDrafts,
   clearDraft,
@@ -811,6 +815,69 @@ export const sendMessage = (targetSessionId: string | null) => {
   return true
 }
 
+async function streamSpokenTurn(sessionId: string, content: string, signal: AbortSignal, usbEdit: boolean) {
+  const current = getSession(sessionId)
+  if (!current) {
+    throw new Error('当前会话不可用。')
+  }
+  const history = getVisibleMessages(current)
+  const question: UserMessage = { id: createId(), role: 'user', content, files: [], createdAt: Date.now() }
+  const reply = createReply()
+  updateSession(sessionId, s => ({
+    ...appendBranch(s, history.at(-1)?.id ?? null, [question, reply]),
+    updatedAt: question.createdAt,
+  }))
+  persist(sessionId)
+  return streamReply(sessionId, reply, { history, question, voice: usbEdit, signal })
+}
+
+function spokenMarkdown(node: Nodes): string {
+  if (node.type === 'text' || node.type === 'inlineCode') {
+    // Some model responses append an unfenced command to the same prose paragraph.
+    return node.value.replace(/(?:^|\n)[ \t]*(?:\{|\[\s*(?:\{|\]|"))[\s\S]*$/, '')
+  }
+  if (node.type === 'break') {
+    return '\n'
+  }
+  if (!('children' in node)) {
+    return ''
+  }
+  const separator = ['root', 'blockquote', 'list', 'listItem'].includes(node.type) ? '\n' : ''
+  return node.children.map(spokenMarkdown).filter(Boolean).join(separator)
+}
+
+export async function sendConversationTurn(targetSessionId: string | null, text: string, signal: AbortSignal): Promise<{ sessionId: string; text: string }> {
+  throwIfAborted(signal)
+  const question = text.trim()
+  if (!question) {
+    throw new Error('没有识别到语音内容，请再说一次。')
+  }
+  if (!get().ready || get().importingHistory || get().activeId !== targetSessionId ||
+    (targetSessionId !== null && (deletingSessions.has(targetSessionId) || !getSession(targetSessionId) || getStreamController(targetSessionId)))) {
+    throw new Error('会话正在切换或生成回复，请稍后再说。')
+  }
+  if (!isProviderReady()) {
+    throw new Error('请先在设置中配置可用的模型服务。')
+  }
+  const sessionId = targetSessionId ?? createCanvasSession(question.slice(0, 60))
+  const reply = await streamSpokenTurn(sessionId, question, signal, false)
+  throwIfAborted(signal)
+  if (get().activeId !== sessionId || reply.status === 'stopped') {
+    throw new DOMException('本轮语音对话已取消。', 'AbortError')
+  }
+  if (reply.status !== 'done') {
+    throw new Error(describeReply(reply)?.text || '本轮语音回复未完成，请重试。')
+  }
+  const answer = spokenMarkdown(fromMarkdown(conversationText(reply))).trim()
+  if (answer) {
+    return { sessionId, text: answer }
+  }
+  if (reply.workspace) {
+    return { sessionId, text: '电路已更新，请查看画布。' }
+  }
+  throw new Error('本轮没有可播报的回答，请重新提问。')
+}
+
 /** USB 语音独立发送；保留已有草稿、附件与说话前的画布快照。 */
 export async function sendVoiceCommand(targetSessionId: string | null, text: string, expected: Workspace | undefined, signal: AbortSignal) {
   if (signal.aborted || !get().ready || get().importingHistory || get().activeId !== targetSessionId ||
@@ -823,19 +890,8 @@ export async function sendVoiceCommand(targetSessionId: string | null, text: str
   if (!expected) {
     updateSession(sessionId, s => ({ ...s, manualWorkspace: before }))
   }
-  const current = getSession(sessionId)
-  if (!current) {
-    throw new Error('当前会话不可用。')
-  }
-  const history = getVisibleMessages(current)
-  const question: UserMessage = { id: createId(), role: 'user', content: '【语音改图】' + text, files: [], createdAt: Date.now() }
-  const reply = createReply()
-  updateSession(sessionId, s => appendBranch(s, history.at(-1)?.id ?? null, [question, reply]))
-  persist(sessionId)
-  // Dedicated entry: never consume, replace, or send the student's existing draft or attachments.
-  await streamReply(sessionId, reply, { history, question, voice: true, signal })
-  const completed = getSession(sessionId)?.messages.find(m => m.id === reply.id && m.role === 'assistant')
-  if (!completed || completed.role !== 'assistant' || completed.status !== 'done') {
+  const completed = await streamSpokenTurn(sessionId, '【语音改图】' + text, signal, true)
+  if (completed.status !== 'done') {
     throw new Error('本次语音改图未完成，原电路已保留。')
   }
   const after = drawingFor(sessionId)?.workspace
@@ -1473,7 +1529,7 @@ const keepRoundThinking = (blocks: ReplyBlock[], start: number): ReplyBlock[] =>
  */
 const streamReply = async (sessionId: string, initial: AssistantMessage, request: Request) => {
   // Keep transaction restrictions when a saved voice question is retried or regenerated.
-  request = { ...request, voice: request.voice || request.question.content.startsWith('【语音改图】') }
+  request = { ...request, voice: request.voice ?? request.question.content.startsWith('【语音改图】') }
   // Pin the destination and credentials for every tool/attachment round of this reply.
   const { inquiryMode, schoolStage, provider, customProvider, apiKey } = useSettings.getState()
   const custom = provider === 'custom'
@@ -1483,6 +1539,10 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const base = drawingFor(sessionId)?.workspace
   const graph = base?.graphs[base.active] ?? emptyGraph()
   const controller = new AbortController()
+  const conversationTurn = Boolean(request.signal && !request.voice)
+  const unsubscribe = conversationTurn ? useChatStore.subscribe(state => {
+    if (state.activeId !== sessionId || state.importingHistory) {controller.abort()}
+  }) : undefined
   const abortVoice = () => controller.abort()
   request.signal?.addEventListener('abort', abortVoice, { once: true })
   if (request.signal?.aborted) {
@@ -1597,6 +1657,11 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       }
       const toolOptions = { inquiryMode, realLabMode, upload, studentText: request.question.content.replace(/^【探究作答】/, '') }
       const finishDrawing = (settled: AssistantMessage) => {
+        if (conversationTurn) {
+          throwIfAborted(controller.signal)
+          if (settled.stopReason === 'refusal') {return settled}
+          if (settled.stopReason !== 'end_turn') {throw new Error('本轮语音回复不完整，请重试。')}
+        }
         const step = pendingStep()
         if (step && settled.stopReason !== 'refusal' && settled.stopReason !== 'max_tokens' && !requestsDrawingClarification(settled)) {
           throw new Error(step.error)
@@ -1697,6 +1762,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           inquiryMode ? buildInquirySystemAddendum(workingWorkspace.graphs[workingWorkspace.active] ?? graph) : '',
           uploadedLayoutAddendum,
           request.voice ? voiceCommandRule : '',
+          conversationTurn ? '网页语音对话请先用 1–3 句自然口语直接回答当前问题，用户要求详细说明时再展开。需要改图时照常使用现有电路工具。' : '',
         ]
           .filter(Boolean)
           .join('\n')
@@ -2136,7 +2202,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           }
           continue
         }
-        if (error instanceof ApiError && error.kind === 'interrupted' && reply.stopReason && reply.stopReason !== 'tool_use') {
+        if (!conversationTurn && error instanceof ApiError && error.kind === 'interrupted' && reply.stopReason && reply.stopReason !== 'tool_use') {
           // 已收到 message_delta 的结束原因，只是缺了结尾的 message_stop
           if (!publishedWorkspace && drawingFor(sessionId)?.workspace !== base) {
             reply = settleReply(reply, 'error', Date.now(), {
@@ -2170,6 +2236,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       }
     }
   } finally {
+    unsubscribe?.()
     request.signal?.removeEventListener('abort', abortVoice)
     titleRequests.delete(controller)
     streamFlushes.delete(sessionId)
@@ -2184,4 +2251,5 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     }))
     persist(sessionId)
   }
+  return reply
 }
