@@ -6,6 +6,25 @@ import { formatPinShort, resolveWireEndpointLabels } from './pinLabels.js'
 
 export type WireFlowCategory = 'live' | 'short' | 'bypass' | 'blocked' | 'voltmeter' | 'idle' | 'schematic'
 
+export function wireFlowDisplay(wire: Wire, inspection: ReturnType<typeof inspectCircuit>): {
+  flowKind?: 'live' | 'short' | 'zero'
+  direction?: 1 | -1
+  arrowDirection?: 1 | -1
+} {
+  const key = pairKey(...wire)
+  const short = inspection.shortDirections.get(key)
+  const direction = short ?? inspection.directions.get(key)
+  if (direction) {
+    const flowKind = short || inspection.bypassWires.has(key) ? 'short' : 'live'
+    return { flowKind, direction, arrowDirection: direction }
+  }
+  if (inspection.live.has(key) || wire.some(pin => inspection.schematic.has(pin.split('.')[0]))) {
+    return {}
+  }
+  // A static marker follows the probe path, or the wire's stored order when no path is available.
+  return { flowKind: 'zero', arrowDirection: inspection.blockedDirections.get(key) ?? 1 }
+}
+
 export function zeroCurrentVoltmeterWires(graph: CircuitGraph, inspection: ReturnType<typeof inspectCircuit>) {
   const wires = new Set<string>()
   const meters = graph.parts.filter(p => p.kind === 'voltmeter' && !inspection.schematic.has(p.id))
@@ -281,7 +300,6 @@ export function describeWireStatus(
       colorName: '橙色虚线',
       badgeText: '断路受阻',
       currentText: '0 A（断路）',
-      directionText: formatDir(blockedDir),
       potentialText,
       summary,
       suggestion,
@@ -299,7 +317,7 @@ export function describeWireStatus(
     to,
     endpointsText,
     category: 'idle',
-    colorName: '深灰色',
+    colorName: '橙色虚线',
     badgeText: '未通电',
     currentText: '0 A',
     potentialText,

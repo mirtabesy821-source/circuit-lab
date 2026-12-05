@@ -37,7 +37,7 @@ import { positionFaultNote } from './faultNoteLayout.js'
 import { compactCircuitLayout, layoutTextbookCircuit } from './textbookLayout.js'
 import { addToCanvas, paletteType, readDropped } from './PartPalette.js'
 import { generateSchematicVariants } from './schematicVariants.js'
-import { describeWireStatus, zeroCurrentVoltmeterWires } from './wireStatus.js'
+import { describeWireStatus, wireFlowDisplay, zeroCurrentVoltmeterWires } from './wireStatus.js'
 import { formatPinShort, pinBadge, resolveWireEndpointLabels } from './pinLabels.js'
 import { buildDefaultInquiryPrompt, buildHintDraftText } from './inquiryMode.js'
 import { InquiryPanel } from './InquiryPanel.js'
@@ -775,7 +775,6 @@ function Circuit({
   const configurableParts = graph.parts.filter((p) => p.kind !== 'junction')
   const selectedPart =
     selected?.type === 'part' ? graph.parts.find((p) => p.id === selected.id) : undefined
-  const selectedWireDrawing = view === 'compare' && selected?.type === 'wire' ? selected.drawing : view
   const selectedWireContext = useMemo(() => {
     if (selected?.type !== 'wire') {
       return undefined
@@ -1328,14 +1327,14 @@ function Circuit({
                       strokeLinecap="round"
                     />
                     <path
-                      d="M19 2.5 L24 7.5 M24 2.5 L19 7.5"
+                      d="M16 2 L22 5 L16 8"
                       fill="none"
                       stroke="var(--blocked-color)"
                       strokeWidth="1.6"
                       strokeLinecap="round"
                     />
                   </svg>
-                  断路受阻
+                  零电流（0 A）
                 </span>
                 <span className={styles.legendItem}>
                   <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
@@ -1349,7 +1348,7 @@ function Circuit({
                       strokeLinecap="round"
                     />
                   </svg>
-                  未通电
+                  仅示意接线
                 </span>
                 {graph.changes && (
                   <span className={styles.legendItem}>
@@ -1386,7 +1385,7 @@ function Circuit({
                 )}
               </div>
               <span className={styles.legendHint}>
-                {blindTest ? '盲测中：已隐藏电流流向与诊断提示' : '点击任意导线可查看当前状态'}
+                {blindTest ? '盲测中：已隐藏电流流向与诊断提示' : '橙色静止箭头标示接线路径，点击导线可查看电流。'}
               </span>
               <button
                 type="button"
@@ -1558,10 +1557,6 @@ function Circuit({
               const activeLabels = activeRouted.labels
               const activeMeasurement = activeRouted.measurement
               const activeLive = activeInspection.live
-              const activeDirections = activeInspection.directions
-              const activeShortDirections = activeInspection.shortDirections
-              const activeBypassWires = activeInspection.bypassWires
-              const activeBlockedDirections = activeInspection.blockedDirections
               const activeBlockedPins = activeInspection.blockedPins
               return (
               <g
@@ -1604,22 +1599,9 @@ function Circuit({
                       setStartPin(undefined)
                     }
                   }
-                  const liveDir = blindTest ? undefined : activeDirections.get(key)
-                  const shortDir = blindTest ? undefined : activeShortDirections.get(key)
-                  const meterWire = !blindTest && activeInspection.meterWires.has(key)
-                  const blockedDir = blindTest || meterWire ? undefined : activeBlockedDirections.get(key)
-                  const direction = liveDir ?? shortDir ?? blockedDir
-                  const flowKind = blindTest
-                    ? undefined
-                    : shortDir || (liveDir && activeBypassWires.has(key))
-                      ? 'short'
-                      : liveDir
-                        ? 'live'
-                        : meterWire
-                          ? 'voltmeter'
-                          : blockedDir
-                            ? 'blocked'
-                            : undefined
+                  const { flowKind, direction, arrowDirection } = blindTest
+                    ? {}
+                    : wireFlowDisplay(activeGraph.wires[i], activeInspection)
                   const currentLabel = activeGraph.currentLabels?.[key]
                   const currentMark = !physical && arrow && currentLabel
                     ? currentLabelPoint(arrow, activeSheet.width, activeSheet.height)
@@ -1636,12 +1618,7 @@ function Circuit({
                     activeGraph.wires,
                     displayAliases
                   )
-                  const flowText =
-                    flowKind === 'short'
-                      ? '，短路电流从 '
-                      : flowKind === 'blocked'
-                        ? '，探路电流到达断点方向从 '
-                        : '，电流从 '
+                  const flowText = flowKind === 'short' ? '，短路电流从 ' : '，电流从 '
                   const auxWire = isAuxiliaryWire([a, b], activeParts, activeGraph.auxiliaryWires)
                   return (
                     <g
@@ -1655,6 +1632,7 @@ function Circuit({
                         ' 到 ' +
                         toLabel +
                         (currentLabel ? '，标记电流 ' + currentLabel : '') +
+                        (flowKind === 'zero' ? '，电流为 0 A' : '') +
                         (direction
                           ? flowText +
                             (direction === 1 ? fromLabel + ' 流向 ' + toLabel : toLabel + ' 流向 ' + fromLabel)
@@ -1713,11 +1691,11 @@ function Circuit({
                           })()}
                         />
                       )}
-                      {arrow && direction && (
+                      {arrow && arrowDirection && (
                         <path
                           className={ui.flowArrow}
                           d="M-4 -3.5 L3 0 L-4 3.5"
-                          transform={`translate(${arrow.x} ${arrow.y}) rotate(${arrow.angle + (direction < 0 ? 180 : 0)})`}
+                          transform={`translate(${arrow.x} ${arrow.y}) rotate(${arrow.angle + (arrowDirection < 0 ? 180 : 0)})`}
                         />
                       )}
                       {currentMark && currentLabel && (
@@ -2297,9 +2275,7 @@ function Circuit({
             </div>
             <div className={ui.wireCardMeta}>
               <span>
-                颜色状态：<strong>{selectedWireDrawing === 'physical' && selectedWireContext.status.category === 'voltmeter'
-                  ? '橙色实线'
-                  : selectedWireContext.status.colorName}</strong>
+                颜色状态：<strong>{selectedWireContext.status.colorName}</strong>
               </span>
               <span>
                 流过电流：<strong>{selectedWireContext.status.currentText}</strong>
