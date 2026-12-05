@@ -148,6 +148,8 @@ body[data-ds-dark-theme] .realLabIcon {
 .frame[data-mobile='true'] {
   .modeRail {
     gap: 4px;
+    max-width: 100%;
+    flex-wrap: wrap;
   }
   .modeSwitch,
   .realLabButton,
