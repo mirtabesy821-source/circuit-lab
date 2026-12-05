@@ -1,9 +1,71 @@
-import { isSupply, pairKey, type CircuitGraph, type Piece, type Wire } from './editorGraph.js'
+import { currentMeasurement } from './currentMeasurement.js'
+import { isSupply, pairKey, terminals, type CircuitGraph, type Piece, type Wire } from './editorGraph.js'
 import type { inspectCircuit } from './inspectCircuit.js'
-import { formatCurrent, formatVoltage } from './partParams.js'
+import { formatCurrent, formatVoltage, resolvedParams } from './partParams.js'
 import { formatPinShort, resolveWireEndpointLabels } from './pinLabels.js'
 
-export type WireFlowCategory = 'live' | 'short' | 'bypass' | 'blocked' | 'idle' | 'schematic'
+export type WireFlowCategory = 'live' | 'short' | 'bypass' | 'blocked' | 'voltmeter' | 'idle' | 'schematic'
+
+export function zeroCurrentVoltmeterWires(graph: CircuitGraph, inspection: ReturnType<typeof inspectCircuit>) {
+  const wires = new Set<string>()
+  const meters = graph.parts.filter(p => p.kind === 'voltmeter' && !inspection.schematic.has(p.id))
+  if (!meters.length) {
+    return wires
+  }
+  const connectedPins = new Set(graph.wires.flat())
+  const junctions = new Set(graph.parts.filter(p => p.kind === 'junction').flatMap(terminals))
+  for (const meter of meters) {
+    const pins = terminals(meter)
+    if (resolvedParams(meter).internalResistance && inspection.metrics.get(meter.id)?.current !== 0 &&
+        pins.every(pin => connectedPins.has(pin))) {
+      continue
+    }
+    for (const pin of pins) {
+      junctions.add(pin)
+    }
+    for (const key of currentMeasurement(graph, meter, inspection).wires) {
+      if (!inspection.live.has(key) && !inspection.shortDirections.has(key)) {
+        wires.add(key)
+      }
+    }
+  }
+  // At a junction, if all other leads carry zero current, so does the remaining lead.
+  const pending: string[] = []
+  const remaining = new Map<string, Set<string>>()
+  for (const [a, b] of graph.wires) {
+    const meterLead = wires.has(pairKey(a, b))
+    for (const [pin, other] of [[a, b], [b, a]]) {
+      if (!junctions.has(pin)) {
+        continue
+      }
+      if (meterLead) {
+        pending.push(pin)
+      } else {
+        const adjacent = remaining.get(pin) ?? new Set<string>()
+        adjacent.add(other)
+        remaining.set(pin, adjacent)
+      }
+    }
+  }
+  for (let i = 0; i < pending.length; i++) {
+    const pin = pending[i]
+    const adjacent = remaining.get(pin)
+    if (adjacent?.size !== 1) {
+      continue
+    }
+    const [other] = adjacent
+    const key = pairKey(pin, other)
+    if (inspection.live.has(key) || inspection.shortDirections.has(key)) {
+      continue
+    }
+    wires.add(key)
+    adjacent.clear()
+    if (remaining.get(other)?.delete(pin)) {
+      pending.push(other)
+    }
+  }
+  return wires
+}
 
 export type WireStatusInfo = {
   key: string
@@ -82,7 +144,8 @@ function blockedReason(
 export function describeWireStatus(
   wire: Wire,
   graph: CircuitGraph,
-  inspection: ReturnType<typeof inspectCircuit>
+  inspection: ReturnType<typeof inspectCircuit>,
+  meterWires = zeroCurrentVoltmeterWires(graph, inspection)
 ): WireStatusInfo {
   const [from, to] = wire
   const key = pairKey(from, to)
@@ -193,6 +256,17 @@ export function describeWireStatus(
           ? `当前导线处于闭合工作通路中，实测流过电流 ${formatCurrent(amps)}。`
           : '当前导线处于闭合工作通路中，正常传输电流。',
       changed,
+    }
+  }
+
+  if (meterWires.has(key)) {
+    return {
+      key, from, to, endpointsText, changed, potentialText,
+      category: 'voltmeter',
+      colorName: '橙色虚线',
+      badgeText: '电压表支路',
+      currentText: '0 A',
+      summary: '电压表测量两端的电势差，此段导线的电流为零。',
     }
   }
 

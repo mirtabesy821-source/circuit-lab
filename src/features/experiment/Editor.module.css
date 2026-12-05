@@ -147,7 +147,8 @@
 .wire[data-flow='short'] .line {
   stroke: var(--short-color);
 }
-.wire[data-flow='blocked'] .line {
+.wire[data-flow='blocked'] .line,
+.wire[data-flow='voltmeter'] .line {
   stroke: var(--blocked-color);
   stroke-dasharray: 6 5;
 }
@@ -743,7 +744,8 @@ body[data-ds-dark-theme] .pinLabel[data-polarity='pos'] {
   color: var(--short-color);
   background: color-mix(in srgb, var(--short-color) 14%, transparent);
 }
-.wireCardBadge[data-category='blocked'] {
+.wireCardBadge[data-category='blocked'],
+.wireCardBadge[data-category='voltmeter'] {
   color: var(--blocked-color);
   background: color-mix(in srgb, var(--blocked-color) 15%, transparent);
 }
