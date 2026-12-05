@@ -775,6 +775,7 @@ function Circuit({
   const configurableParts = graph.parts.filter((p) => p.kind !== 'junction')
   const selectedPart =
     selected?.type === 'part' ? graph.parts.find((p) => p.id === selected.id) : undefined
+  const selectedWireDrawing = view === 'compare' && selected?.type === 'wire' ? selected.drawing : view
   const selectedWireContext = useMemo(() => {
     if (selected?.type !== 'wire') {
       return undefined
@@ -1567,6 +1568,7 @@ function Circuit({
                 key={drawing}
                 role="group"
                 aria-label={viewNames[drawing]}
+                data-drawing={drawing}
                 data-measurement={drawing === 'schematic' && activeMeasurement}
                 transform={`translate(${x} ${y})`}
               >
@@ -2295,7 +2297,9 @@ function Circuit({
             </div>
             <div className={ui.wireCardMeta}>
               <span>
-                颜色状态：<strong>{selectedWireContext.status.colorName}</strong>
+                颜色状态：<strong>{selectedWireDrawing === 'physical' && selectedWireContext.status.category === 'voltmeter'
+                  ? '橙色实线'
+                  : selectedWireContext.status.colorName}</strong>
               </span>
               <span>
                 流过电流：<strong>{selectedWireContext.status.currentText}</strong>
