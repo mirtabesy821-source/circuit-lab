@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import vm from 'node:vm'
+
+// The standalone preview ships its graph editor and solver inside the bundle.
+// Load those same functions without starting the React application.
+const html = readFileSync(new URL('../循图问电-动态助手.html', import.meta.url), 'utf8')
+const bundle = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map(m => m[1]).find(s => s.includes('const xiaoluRoutes'))
+const imports = bundle.indexOf('var w=i(323)')
+const bootstrap = bundle.lastIndexOf('(()=>{"use strict";', imports)
+const scope = vm.createContext({ window: { xiaoluSettings: { enabled: true, playful: false } } })
+vm.runInContext(bundle.slice(0, bootstrap) + 'globalThis.moduleForTest=i})();', scope)
+const w = scope.moduleForTest(323)
+Object.assign(scope, { w, _: scope.moduleForTest(1809), s: scope.moduleForTest(3879) })
+vm.runInContext(bundle.slice(bundle.indexOf('function C(e){', imports), bundle.indexOf('var P=i(7668)', imports)), scope)
+vm.runInContext(bundle.slice(bundle.indexOf('function handledTerminals('), bundle.indexOf('  function checkSafety(')), scope)
+
+const set = (id, closed) => ({ op: 'set', id, closed })
+const wire = (from, to) => ({ op: 'connect', from, to })
+const removeWire = (from, to) => ({ op: 'disconnect', from, to })
+const graph = (parts, wires) => w.ct(w.K1(), [
+  ...Object.entries(parts).map(([id, kind], i) => ({ op: 'add', id, kind, x: 100 + i * 80, y: 100 })),
+  ...wires.map(([a, b]) => wire(a, b)),
+])
+const plan = (g, edits) => JSON.parse(JSON.stringify(scope.safeEdits(g, edits)))
+const hit = (g, edit) => scope.currentContact(g, edit, scope.handledTerminals(g, edit))
+const basic = (supply = 'cell') => graph({ E: supply, S: 'switch', L: 'lamp' }, [['E.a','S.a'],['S.b','L.a'],['L.b','E.b']])
+
+test('关闭趣味时先断开总开关，无总开关时切断电源并保留导线，之后可复电', () => {
+  const on = w.ct(basic(), [set('S', true)]), work = set('L', false)
+  assert.deepEqual(plan(on, [work]), [set('S', false), work])
+  assert.deepEqual(plan(basic(), [work]), [work])
+  const unswitched = graph({ E: 'cell', L: 'lamp' }, [['E.a','L.a'], ['L.b','E.b']])
+  const move = { op: 'move', id: 'L', x: 280, y: 110 }
+  const edits = plan(unswitched, [move])
+  assert.deepEqual(edits, [set('E', false), move])
+  const off = w.ct(unswitched, edits)
+  assert.deepEqual(off.wires, unswitched.wires)
+  assert.equal(scope.N(off).live.size, 0)
+  assert(scope.N(w.ct(off, [set('E', true)])).live.has('L'))
+  const old = { ...unswitched, parts: unswitched.parts.map(p => p.id === 'E' ? { ...p, closed: undefined } : p) }
+  assert(scope.N(old).live.has('L'))
+  assert.deepEqual(plan(old, [move]), edits)
+})
+
+test('开路时趣味演示不会触发；默认模式仍会隔离电源侧导线', () => {
+  const unwired = graph({ E:'cell', L:'lamp' }, [])
+  const firstLead = wire('E.a','L.a')
+  assert.deepEqual(plan(unwired, [firstLead]), [set('E', false), firstLead])
+  assert.equal(hit(unwired, firstLead), undefined)
+  const off = basic(), upstream = removeWire('E.a','S.a')
+  assert.equal(hit(off, upstream), undefined)
+  assert.deepEqual(plan(off, [upstream]), [set('E', false), upstream])
+  assert.deepEqual(plan(off, [set('S', true)]), [set('S', true)])
+  assert(hit(w.ct(off,[set('S',true)]), upstream))
+})
+
+test('共享节点上无电流的导线不会触发，正常电流和交直流短路均可触发', () => {
+  const fork = graph({ E:'cell', L:'lamp', R:'resistor' }, [['E.a','L.a'],['E.b','L.b'],['E.a','R.a']])
+  assert.equal(hit(fork, removeWire('R.a','E.a')), undefined)
+  assert(hit(fork, removeWire('E.a','L.a')))
+  for(const kind of ['cell','ac']) {
+    const fault = graph({ E:kind, R:'resistor' }, [['E.a','E.b'],['E.a','R.a']])
+    assert(hit(fault, removeWire('E.a','E.b')))
+    assert.equal(hit(fault, removeWire('E.a','R.a')), undefined)
+  }
+})
+
+test('只隔离工作涉及的供电回路；多电源接到同一工作点时均会隔离', () => {
+  const g = graph({ E:'cell', F:'cell', L:'lamp', R:'resistor' },
+    [['E.a','L.a'],['L.b','E.b'],['F.a','R.a'],['R.b','F.b']])
+  const work = removeWire('E.a','L.a')
+  assert(hit(g, work))
+  assert.deepEqual(plan(g, [work]), [set('E', false), work])
+  const joined = w.ct(g, [wire('L.a','R.a')])
+  assert.deepEqual(plan(joined, [work]), [set('E', false), set('F', false), work])
+  assert.throws(() => hit(joined, work), /多个互连电源/)
+  const floating = graph({ E:'cell', F:'cell', R:'resistor' }, [['E.a','F.a'], ['F.a','R.a']])
+  assert.equal(hit(floating, removeWire('E.a','F.a')), undefined)
+})
+
+test('连续语音改灯通过真实改图入口，在触碰灯泡前只演示一次断电动作', async () => {
+  const f = html.replaceAll('\r\n', '\n')
+  const slice = (a,b) => f.slice(f.indexOf(a),f.indexOf(b,f.indexOf(a)))
+  let workspace = {active:0,version:1,graphs:[w.ct(basic(),[set('S',true)])]}
+  const actions = [], entries = [], events = []
+  const canvas = {dataset:{},getScreenCTM:()=>({a:1}),ownerSVGElement:{getBoundingClientRect:()=>({width:100,right:100,left:0,bottom:100,top:0})}}
+  const app = vm.createContext({
+    w, N:scope.N, A:scope.A, C:scope.C, I:scope.I, R:scope.R, innerWidth:200, innerHeight:200,
+    document:{querySelectorAll:()=>[canvas], getElementById:()=>({hidden:false})},
+    CustomEvent, matchMedia:()=>({matches:false}), requestAnimationFrame:cb=>queueMicrotask(cb),
+    iL:()=>({activeId:'lesson',ready:true}), i7:()=>({workspace}), iD:()=>false,
+    i8:(_id,next,expected)=>{assert.equal(expected,workspace);workspace=next},
+    recording:false,voiceTurn:4,changingSession:false,thought:()=>{},observation:(_g,s)=>s,
+    xiaoluTerminalLayout:{settle:g=>g},
+    window:{
+      xiaoluSettings:{enabled:true,playful:false,movement:true},
+      dispatchEvent:e=>events.push(e.type),
+      xiaoluMotion:{
+        actuate:(id,on,commit)=>{actions.push([id,'switch',on]);commit()},
+        edit:(step,commit)=>{actions.push([step.id,step.type,step.closed]);commit()},
+      },
+    },
+  })
+  const routes = vm.runInContext(slice('const xiaoluRoutes =','window.circuitMascotPreview =')+';xiaoluRoutes',app)
+  app.bridge = { sameSnapshot:s=>workspace.graphs[0]===s.graph, editWithMascot:(edits,options)=>{
+    entries.push(app.changingSession)
+    return routes.local(edits,options)
+  }}
+  vm.runInContext(slice('function operation(text, graph)','  function observation(') +
+    slice('  async function applySpokenOperation(','  let lesson;') +
+    slice('  function nativeCall(action)','  function openingQuestion('),app)
+  const speak = text => app.applySpokenOperation(app.operation(text,workspace.graphs[0]),{graph:workspace.graphs[0]},4)
+  const response = await speak('小路，断开灯泡 L 的接点')
+  assert.match(response,/先断开 S/)
+  assert.deepEqual(actions,[['S','switch',false],['L','touch',false]])
+  assert.equal(workspace.graphs[0].parts.find(p=>p.id==='S').closed,false)
+  await speak('接通电源')
+  assert.deepEqual(entries,[true])
+  await speak('关闭电源')
+  await speak('接通电源')
+  assert.deepEqual(entries,[true,true,true])
+  assert.deepEqual(actions.slice(2),[['E','touch',false],['E','touch',true]])
+  app.window.xiaoluSettings.playful=true
+  await speak('接通灯泡 L')
+  await speak('闭合开关 S')
+  const before=workspace, count=actions.length
+  await assert.rejects(speak('断开灯泡 L 的接点'),/安全演示/)
+  assert.equal(workspace,before)
+  assert.equal(actions.length,count)
+  assert.equal(events.filter(e=>e==='xiaolu-safety').length,1)
+})
