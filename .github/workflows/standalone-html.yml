@@ -78,8 +78,9 @@ jobs:
           : "${HSK_FILE_HOSTING_API_KEY:?Configure HSK_FILE_HOSTING_API_KEY in Actions secrets}"
           cd dist
           archive="$RUNNER_TEMP/circuit-hsk.zip"
-          zip -q -r "$archive" index.html LICENSE static
-          reviewed_files=$(find index.html LICENSE static -type f \( -name 'index.html' -o -name 'LICENSE' -o -name '*.js' -o -name '*.css' \) | sort | paste -sd ,)
+          cmp index.html ../循图问电-动态助手.html
+          zip -q -r "$archive" index.html workspace.html LICENSE static
+          reviewed_files=$(find index.html workspace.html LICENSE static -type f \( -name '*.html' -o -name 'LICENSE' -o -name '*.js' -o -name '*.css' \) | sort | paste -sd ,)
           context=$(jq -cn --arg files "$reviewed_files" '{
             task_goal: "share_file", reviewed_files: $files,
             sensitivity_signals: "none", content_sensitivity: "non_sensitive"
@@ -109,6 +110,7 @@ jobs:
           }
           hsk_url='https://5km5k6.gicp.fun/'
           verify_file "$hsk_url" dist/index.html
+          verify_file "${hsk_url}workspace.html" dist/workspace.html
           for asset in dist/static/js/*.js dist/static/css/*.css; do
             verify_file "${hsk_url}${asset#dist/}" "$asset"
           done

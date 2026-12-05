@@ -81,13 +81,17 @@ export const createConfig = ({
   plugins: [
     // 经典 defer 脚本支持 file:// 页面的资源加载
     new rspack.HtmlRspackPlugin({
+      filename: standalone ? 'index.html' : 'workspace.html',
       template: './src/index.html',
       scriptLoading: 'defer',
       meta: { 'application-version': version },
     }),
     new rspack.DefinePlugin({ __API_ORIGIN__: JSON.stringify(apiOrigin) }),
     new rspack.CopyRspackPlugin({
-      patterns: [{ from: path.resolve(root, 'LICENSE'), to: 'LICENSE', toType: 'file' }],
+      patterns: [
+        { from: path.resolve(root, 'LICENSE'), to: 'LICENSE', toType: 'file' },
+        ...(!standalone ? [{ from: path.resolve(root, '循图问电-动态助手.html'), to: 'index.html' }] : []),
+      ],
     }),
   ],
   performance: { hints: false },
