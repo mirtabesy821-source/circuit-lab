@@ -3167,7 +3167,16 @@ g&&(0,r.jsxs)("button",{type:"button",className:cB.NP,ref:S,"aria-expanded":_,"a
   #xiaolu-settings header,#xiaolu-settings label{display:flex;align-items:center;justify-content:space-between;gap:16px}
   #xiaolu-settings h2{margin:0;font-size:19px}#xiaolu-settings button{padding:5px 9px;color:#355487;background:#eef3fc;border:0;border-radius:8px;font:inherit;cursor:pointer}
   #xiaolu-settings label{padding:12px 0;border-bottom:1px solid #e0e6ee;cursor:pointer}#xiaolu-settings label:first-of-type{margin-top:8px}
-  #xiaolu-settings input{accent-color:#3a59be;width:19px;height:19px;flex:none}#xiaolu-settings p{margin:12px 0 0;font-size:13px;color:#506079}#xiaolu-settings .xl-pref-error{color:#944500}
+  #xiaolu-settings input[type="checkbox"]{accent-color:#3a59be;width:19px;height:19px;flex:none}
+  #xiaolu-settings .xl-tts-group{margin-top:14px;padding-top:12px;border-top:1px solid #e0e6ee}
+  #xiaolu-settings .xl-tts-group h3{margin:0 0 6px;font-size:14px;font-weight:600}
+  #xiaolu-settings .xl-tts-field{display:flex;flex-direction:column;align-items:stretch;gap:6px;margin-top:0;padding:7px 0;border-bottom:0;cursor:default;font-size:13px}
+  #xiaolu-settings .xl-tts-field input{width:100%;height:auto;box-sizing:border-box;padding:7px 10px;border:1px solid #cfd7e3;border-radius:8px;font:inherit;font-size:13px;background:transparent;color:inherit}
+  #xiaolu-settings .xl-tts-actions{display:flex;align-items:center;gap:8px;margin-top:8px}
+  #xiaolu-settings .xl-tts-status{margin-top:8px;font-size:12px}
+  #xiaolu-settings .xl-tts-status[data-state='ok']{color:#17744b}
+  #xiaolu-settings .xl-tts-status[data-state='warn']{color:#944500}
+  #xiaolu-settings p{margin:12px 0 0;font-size:13px;color:#506079}#xiaolu-settings .xl-pref-error{color:#944500}
   #mascot-preview-dock .xl-close{font-size:15px;line-height:1;min-width:22px;padding:2px}#mascot-preview-dock[data-folded="true"] .xl-close{display:none}
   #mascot-preview-actor::before { content: ''; position: absolute; width: 1px; height: 1px; opacity: 0; background-image: var(--desk-atlas); }
   #mascot-preview-sprite i { position: absolute; display: none; top: 23.45%; width: 7.42%; height: 7.66%; border-radius: 24%; background: var(--pose-atlas) no-repeat; background-size: 4045.16% 3918.75%; }
@@ -4344,9 +4353,50 @@ window.xiaoluVoice = (() => {
   const digits = '零一二三四五六七八九';
   const letters = '诶 比 西 迪 伊 艾弗 吉 艾尺 艾 杰 开 艾勒 艾姆 恩 欧 皮 克优 阿尔 艾丝 提 优 维 达布留 艾克斯 歪 贼德'.split(' ');
   const units = {mA:'毫安',mV:'毫伏',kΩ:'千欧',MΩ:'兆欧',Ω:'欧姆',V:'伏',A:'安',W:'瓦',Hz:'赫兹'};
-  let context, bankPromise, active;
+  const DEFAULT_TTS_MODEL = 'FunAudioLLM/CosyVoice2-0.5B';
+  const DEFAULT_TTS_VOICE = 'speech:xiaolu-yuanqi:d909da5sssvc73dpjmsg:lvzxykbalxgdmyhzidsk';
+  const SILICONFLOW_SPEECH_URL = 'https://api.siliconflow.cn/v1/audio/speech';
+  const TTS_KEYS = {apiKey:'xiaolu:tts-api-key',voice:'xiaolu:tts-voice',endpoint:'xiaolu:tts-endpoint'};
+  let context, bankPromise, active, lastSource = '', lastError = '';
 
   function audio() { return context ||= new Audio(); }
+  function storage() {
+    try { return typeof localStorage !== 'undefined' ? localStorage : undefined; }
+    catch { return undefined; }
+  }
+  function getConfig() {
+    const store = storage();
+    let apiKey = '', voice = '', endpoint = '';
+    try {
+      apiKey = (store?.getItem(TTS_KEYS.apiKey) || '').trim();
+      voice = (store?.getItem(TTS_KEYS.voice) || '').trim();
+      endpoint = (store?.getItem(TTS_KEYS.endpoint) || '').trim();
+    } catch {}
+    const resolvedVoice = voice || DEFAULT_TTS_VOICE;
+    return {
+      apiKey,
+      voice: resolvedVoice,
+      endpoint,
+      model: DEFAULT_TTS_MODEL,
+      configured: Boolean(endpoint || (apiKey && resolvedVoice)),
+    };
+  }
+  function setConfig(next = {}) {
+    const store = storage();
+    if (!store) return getConfig();
+    const writeKey = (key, value) => {
+      if (value === undefined) return;
+      const clean = String(value).trim();
+      if (clean) store.setItem(key, clean);
+      else store.removeItem(key);
+    };
+    try {
+      writeKey(TTS_KEYS.apiKey, next.apiKey);
+      writeKey(TTS_KEYS.voice, next.voice);
+      writeKey(TTS_KEYS.endpoint, next.endpoint);
+    } catch {}
+    return getConfig();
+  }
   function unlock() {
     const ctx = audio();
     return ctx.state === 'running' ? Promise.resolve() : ctx.resume();
@@ -4388,33 +4438,53 @@ window.xiaoluVoice = (() => {
       .replace(/[A-Za-z]/g, c => letters[c.toUpperCase().charCodeAt(0)-65])
       .replace(/[=+÷×Ω%]/g, c => ({'=':'等于','+':'加','÷':'除以','×':'乘以','Ω':'欧姆','%':'百分号'})[c]);
   }
+  function normalizeNeural(text) {
+    return String(text || '').normalize('NFKC').replace(/\x60{3}[\s\S]*?\x60{3}/g, '')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/(?:\*\*|__|\x60|^#{1,6}\s*)/gm, '')
+      .replace(/R\s*=\s*U\s*[/÷]\s*I/gi, '电阻等于电压除以电流')
+      .replace(/(\d+(?:\.\d+)?|\.\d+)\s*(mA|mV|kΩ|MΩ|Ω|V|A|W|Hz)(?![A-Za-z])/g, (_, n, unit) => n + units[unit])
+      .replace(/[=+÷×Ω]/g, c => ({'=':'等于','+':'加','÷':'除以','×':'乘以','Ω':'欧姆'})[c])
+      .replace(/\r\n?|\n+/g, '，')
+      .replace(/([\p{Script=Han}])\s+(?=[\p{Script=Han}])/gu, '$1')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
   function sequence(text, data) {
-    const chars = Array.from(normalize(text)), sounds = [];
+    const chars = Array.from(normalize(text)), sounds = [], isBu = [];
     for (let i = 0; i < chars.length;) {
       let word, count;
       for (count = Math.min(5, chars.length-i); count >= 2; count--) {
         word = data.words[chars.slice(i,i+count).join('')];
         if (word) break;
       }
-      if (word) { sounds.push(...word.split(' ')); i += count; continue; }
+      if (word) {
+        const parts = word.split(' ');
+        for (let k = 0; k < parts.length; k++) {
+          sounds.push(parts[k]);
+          isBu.push(chars[i + k] === '不');
+        }
+        i += count;
+        continue;
+      }
       const c = chars[i++], sound = data.pronunciation.get(c);
       if (sound) {
         const next = data.pronunciation.get(chars[i]);
         if (c === '一' && chars[i-2] !== '第' && next && !digits.includes(chars[i]))
           sounds.push(next.endsWith('4') ? 'yi2' : /[123]$/.test(next) ? 'yi4' : sound);
         else sounds.push(sound);
+        isBu.push(c === '不');
       }
-      else if (/[。！？.!?；;\n]/.test(c)) sounds.push(.21);
-      else if (/[，、：,:]/.test(c)) sounds.push(.095);
+      else if (/[。！？.!?；;\n]/.test(c)) { sounds.push(.21); isBu.push(false); }
+      else if (/[，、：,:]/.test(c)) { sounds.push(.095); isBu.push(false); }
       else if (/\p{Script=Han}/u.test(c)) {
-        for (const ch of '字符' + digitsOf(String(c.codePointAt(0)))) sounds.push(data.pronunciation.get(ch));
+        for (const ch of '字符' + digitsOf(String(c.codePointAt(0)))) { sounds.push(data.pronunciation.get(ch)); isBu.push(false); }
       }
     }
     return sounds.map((sound,i) => {
       if (typeof sound === 'number') return sound;
       const next = sounds[i+1];
       if (sound.endsWith('3') && typeof next === 'string' && next.endsWith('3')) return sound.slice(0,-1)+'2';
-      if (sound === 'bu4' && typeof next === 'string' && next.endsWith('4')) return 'bu2';
+      if (isBu[i] && sound === 'bu4' && typeof next === 'string' && next.endsWith('4')) return 'bu2';
       if (sound.endsWith('5') && typeof sounds[i-1] === 'string' && sounds[i-1].endsWith('3') && data.index[sound.slice(0,-1)+'6'])
         return sound.slice(0,-1)+'6';
       return sound;
@@ -4436,6 +4506,47 @@ window.xiaoluVoice = (() => {
       offset += length;
     }
     return buffer;
+  }
+  async function decodeRemoteAudio(arrayBuffer) {
+    const ctx = audio();
+    if (typeof ctx.decodeAudioData === 'function') return await ctx.decodeAudioData(arrayBuffer);
+    return await new OfflineAudioContext(1, 1, 24000).decodeAudioData(arrayBuffer);
+  }
+  async function synthesizeRemote(text, cfg, signal) {
+    const url = cfg.endpoint || SILICONFLOW_SPEECH_URL;
+    if (cfg.endpoint && !/^(?:https?:\/\/|\/)/i.test(cfg.endpoint)) {
+      throw Error('代理地址格式无效，请以 https://、http:// 或 / 开头');
+    }
+    const headers = {'Content-Type':'application/json'};
+    const payload = cfg.endpoint
+      ? {text, voice:cfg.voice, model:cfg.model, speed:1.0}
+      : {model:cfg.model, voice:cfg.voice, input:text, response_format:'mp3', speed:1.0};
+    if (!cfg.endpoint) headers.Authorization = 'Bearer ' + cfg.apiKey;
+    const timeoutController = typeof AbortController === 'function' ? new AbortController() : undefined;
+    const onAbort = () => timeoutController?.abort();
+    signal?.addEventListener?.('abort', onAbort, {once:true});
+    const timer = timeoutController && typeof setTimeout === 'function'
+      ? setTimeout(() => timeoutController.abort(), 15000)
+      : undefined;
+    try {
+      const response = await fetch(url, {
+        method:'POST',
+        headers,
+        body:JSON.stringify(payload),
+        signal:timeoutController ? timeoutController.signal : signal,
+      });
+      if (!response.ok) {
+        let detail = '';
+        try { detail = (await response.text()).slice(0, 200); } catch {}
+        throw Error('语音接口返回 ' + response.status + (detail ? '：' + detail : ''));
+      }
+      const arrayBuffer = await response.arrayBuffer();
+      if (!arrayBuffer || !arrayBuffer.byteLength) throw Error('语音接口未返回音频数据');
+      return await decodeRemoteAudio(arrayBuffer);
+    } finally {
+      if (timer !== undefined && typeof clearTimeout === 'function') clearTimeout(timer);
+      signal?.removeEventListener?.('abort', onAbort);
+    }
   }
   function play(job) {
     if (active !== job || job.paused || !job.buffer) return;
@@ -4459,15 +4570,44 @@ window.xiaoluVoice = (() => {
     job.source.disconnect();
     job.source = undefined;
   }
-  function cancel() { detach(active); active = undefined; }
+  function cancel() { active?.controller?.abort?.(); detach(active); active = undefined; }
   function speak(utterance) {
     cancel();
-    const job = {utterance, offset:0, paused:false};
+    const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
+    const job = {utterance, offset:0, paused:false, controller};
     active = job;
     (async () => {
+      const cfg = getConfig();
+      if (cfg.configured && typeof fetch === 'function') {
+        if (audio().state !== 'running') throw Error('请先点一下页面开启声音');
+        const clean = normalizeNeural(utterance.text);
+        if (!/[\p{L}\p{N}]/u.test(clean)) {
+          active = undefined;
+          utterance.onend?.();
+          return;
+        }
+        try {
+          const buffer = await synthesizeRemote(clean, cfg, controller?.signal);
+          if (active !== job) return;
+          if (audio().state !== 'running') throw Error('请先点一下页面开启声音');
+          lastSource = 'remote';
+          lastError = '';
+          job.buffer = buffer;
+          if (job.buffer) play(job);
+          else { active = undefined; utterance.onend?.(); }
+          return;
+        } catch (error) {
+          if (active !== job || controller?.signal?.aborted) return;
+          lastError = error?.message || String(error);
+          if (typeof console !== 'undefined' && console.warn) {
+            console.warn('小路在线音色合成失败，已回退离线语音', error);
+          }
+        }
+      }
       const data = await bank();
       if (active !== job) return;
       if (audio().state !== 'running') throw Error('请先点一下页面开启声音');
+      lastSource = 'local';
       job.buffer = render(utterance.text, data);
       if (job.buffer) play(job);
       else { active = undefined; utterance.onend?.(); }
@@ -4478,6 +4618,9 @@ window.xiaoluVoice = (() => {
     });
   }
   return {supported:Boolean(Audio && window.OfflineAudioContext), unlock, speak, cancel,
+    getConfig, setConfig,
+    get lastSource() { return lastSource; },
+    get lastError() { return lastError; },
     get paused() { return Boolean(active?.paused); },
     pause() {
       if (!active || active.paused) return;
@@ -4511,7 +4654,7 @@ window.xiaoluVoice = (() => {
   const dialog = document.createElement('section');
   dialog.id = 'xiaolu-settings';
   dialog.setAttribute('aria-labelledby','xiaolu-settings-title');
-  dialog.innerHTML = '<form><header><h2 id="xiaolu-settings-title">小路</h2></header><label><span>启用小路</span><input type="checkbox" name="enabled"></label><label><span>朗读回答</span><input type="checkbox" name="readAloud"></label><label><span>移动到电路上操作</span><input type="checkbox" name="movement"></label><label><span>连续对话（可语音打断）</span><input type="checkbox" name="continuous" aria-describedby="xiaolu-continuous-help"></label><p id="xiaolu-continuous-help">首问结束后锁定本次开麦的音色。后续仅接受音色近似的发言，可打断朗读。关麦后可换人。</p><label><span>趣味性</span><input type="checkbox" name="playful" aria-describedby="xiaolu-playful-help"></label><p id="xiaolu-playful-help">关闭时，小路先断开控制目标支路的开关。开关已断开时直接操作。接线会绕过开关并恢复电流时，暂停并保留电源状态。开启后，触碰有电流的部位会暂停并演示触电风险。</p><p class="xl-permission" role="status"></p><p class="xl-pref-error" role="alert" hidden></p></form>';
+  dialog.innerHTML = '<form><header><h2 id="xiaolu-settings-title">小路</h2></header><label><span>启用小路</span><input type="checkbox" name="enabled"></label><label><span>朗读回答</span><input type="checkbox" name="readAloud"></label><label><span>移动到电路上操作</span><input type="checkbox" name="movement"></label><label><span>连续对话（可语音打断）</span><input type="checkbox" name="continuous" aria-describedby="xiaolu-continuous-help"></label><p id="xiaolu-continuous-help">首问结束后锁定本次开麦的音色。后续仅接受音色近似的发言，可打断朗读。关麦后可换人。</p><label><span>趣味性</span><input type="checkbox" name="playful" aria-describedby="xiaolu-playful-help"></label><p id="xiaolu-playful-help">关闭时，小路先断开控制目标支路的开关。开关已断开时直接操作。接线会绕过开关并恢复电流时，暂停并保留电源状态。开启后，触碰有电流的部位会暂停并演示触电风险。</p><div class="xl-tts-group"><h3>专属音色（硅基流动 CosyVoice2）</h3><label class="xl-tts-field"><span>硅基流动 API Key</span><input type="password" name="ttsApiKey" autocomplete="off" placeholder="粘贴 sk-...，仅存本机浏览器"></label><label class="xl-tts-field"><span>克隆音色 URI</span><input type="text" name="ttsVoice" autocomplete="off" placeholder="speech:xiaolu-yuanqi:..."></label><label class="xl-tts-field"><span>代理地址（可选）</span><input type="url" name="ttsEndpoint" autocomplete="off" placeholder="留空直连硅基流动，或填云函数 URL"></label><div class="xl-tts-actions"><button type="button" data-tts-save>保存音色</button><button type="button" data-tts-test>试听一句</button></div><p class="xl-tts-status" role="status"></p></div><p class="xl-permission" role="status"></p><p class="xl-pref-error" role="alert" hidden></p></form>';
   const inputs = dialog.querySelector('form').elements;
   const hint = dialog.querySelector('.xl-permission');
   const warning = dialog.querySelector('.xl-pref-error');
@@ -4589,6 +4732,74 @@ window.xiaoluVoice = (() => {
   disableButton.textContent='×';disableButton.title='关闭小路';disableButton.setAttribute('aria-label','关闭小路');
   dock.querySelector('.mascot-preview-actions').append(disableButton);
   disableButton.onclick=()=>save('enabled',false);
+  const formEl = dialog.querySelector('form');
+  const ttsStatus = dialog.querySelector('.xl-tts-status');
+  const ttsSaveButton = dialog.querySelector('[data-tts-save]');
+  const ttsTestButton = dialog.querySelector('[data-tts-test]');
+  let ttsTestToken = 0;
+  function renderTts(overrideMessage, state) {
+    const cfg = synth.getConfig ? synth.getConfig() : {};
+    if (inputs.ttsApiKey) inputs.ttsApiKey.value = cfg.apiKey || '';
+    if (inputs.ttsVoice) inputs.ttsVoice.value = cfg.voice || '';
+    if (inputs.ttsEndpoint) inputs.ttsEndpoint.value = cfg.endpoint || '';
+    if (!ttsStatus) return;
+    if (overrideMessage) {
+      ttsStatus.textContent = overrideMessage;
+      ttsStatus.dataset.state = state || '';
+      return;
+    }
+    if (cfg.endpoint) {
+      ttsStatus.textContent = '当前模式：云函数代理（CosyVoice2 克隆音色）';
+      ttsStatus.dataset.state = 'ok';
+    } else if (cfg.apiKey) {
+      ttsStatus.textContent = '当前模式：硅基流动直连（CosyVoice2 克隆音色）';
+      ttsStatus.dataset.state = 'ok';
+    } else {
+      ttsStatus.textContent = '当前模式：内置离线语音（填入硅基流动 API Key 或代理地址即可启用克隆音色）';
+      ttsStatus.dataset.state = '';
+    }
+  }
+  function saveTtsConfig() {
+    if (!synth.setConfig) return;
+    const cfg = synth.setConfig({
+      apiKey: inputs.ttsApiKey?.value,
+      voice: inputs.ttsVoice?.value,
+      endpoint: inputs.ttsEndpoint?.value,
+    });
+    renderTts(cfg.configured ? '音色设置已保存（仅保存在当前浏览器）。' : '已清空远程配置，当前使用内置离线语音。', cfg.configured ? 'ok' : '');
+  }
+  formEl.addEventListener('submit', event => { event.preventDefault(); saveTtsConfig(); });
+  ttsSaveButton?.addEventListener('click', saveTtsConfig);
+  ttsTestButton?.addEventListener('click', async () => {
+    const token = ++ttsTestToken;
+    saveTtsConfig();
+    if (!synth.supported) { renderTts('此浏览器不支持音频播放。', 'warn'); return; }
+    stopSpeaking();
+    renderTts('正在合成试听…', '');
+    try {
+      await synth.unlock();
+      if (token !== ttsTestToken) return;
+      await new Promise((resolve, reject) => {
+        synth.speak({
+          text: '你好呀，我是小路！现在画布是空白的，我们可以一起搭电路。',
+          onend: resolve,
+          onerror: ev => reject(new Error(ev?.error || '试听失败')),
+        });
+      });
+      if (token !== ttsTestToken) return;
+      const cfg = synth.getConfig ? synth.getConfig() : {};
+      if (synth.lastSource === 'remote') {
+        renderTts('试听成功：已使用硅基流动 CosyVoice2 克隆音色朗读。', 'ok');
+      } else if (cfg.configured && synth.lastError) {
+        renderTts('在线合成失败（' + synth.lastError + '），已回退本地离线语音。', 'warn');
+      } else {
+        renderTts('试听成功：当前使用内置离线语音。', '');
+      }
+    } catch (error) {
+      if (token !== ttsTestToken) return;
+      renderTts('试听失败：' + (error?.message || error), 'warn');
+    }
+  });
   function updatePermission() {
     const status = window.xiaoluAudioAccess.status();
     hint.textContent = status === 'denied' ? '麦克风已被阻止。可在地址栏的网站权限中改为允许。' :
@@ -4599,6 +4810,7 @@ window.xiaoluVoice = (() => {
     for (const name of Object.keys(keys)) inputs[name].checked=preferences[name];
     inputs.readAloud.disabled=!synth.supported;
     if (inputs.readAloud.disabled) inputs.readAloud.parentElement.title='此浏览器不支持本地音频播放';
+    renderTts();
     updatePermission();
   }
   function apply(name,enabled) {
