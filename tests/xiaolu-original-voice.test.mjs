@@ -138,13 +138,12 @@ test('barge-in cancels both a running model and a queued question; muting drains
 
 test('speaker echo resumes playback, while voice continuing after the speaker pauses can repeat the answer', () => {
   let now = 0, timeout, cancelled = 0
-  const synth = { paused: false, getVoices: () => [], speak() {}, pause() { this.paused = true },
+  const synth = { supported: true, paused: false, speak() {}, pause() { this.paused = true },
     resume() { this.paused = false }, cancel() { cancelled++ } }
-  const SpeechSynthesisUtterance = class { constructor(text) { this.text = text } }
   const player = vm.runInNewContext('const preferences={enabled:true,readAloud:true};\n' +
-    section('  const synth = window.speechSynthesis;', '  const disableButton=document.createElement(') +
+    section('  const synth = window.xiaoluVoice;', '  const disableButton=document.createElement(') +
     '({speak,onRecognized,detectInterruption})', {
-    window: { speechSynthesis: synth, SpeechSynthesisUtterance }, SpeechSynthesisUtterance,
+    window: { xiaoluVoice: synth },
     performance: { now: () => now }, setTimeout: cb => (timeout = cb, 1), clearTimeout: () => { timeout = undefined } })
   player.speak('可以试试合上开关。')
   player.detectInterruption(true)

@@ -18,24 +18,19 @@ function installSpeech(t, autoEnd = false) {
     },
     cancel: t.mock.fn(),
   }
-  class Utterance {
-    constructor(text) { this.text = text }
-  }
-  for (const [name, value] of [['window', { speechSynthesis: synthesis }], ['SpeechSynthesisUtterance', Utterance]]) {
-    const previous = Object.getOwnPropertyDescriptor(globalThis, name)
-    Object.defineProperty(globalThis, name, { configurable: true, value })
-    t.after(() => {
-      if (previous) { Object.defineProperty(globalThis, name, previous) }
-      else { delete globalThis[name] }
-    })
-  }
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { xiaoluVoice: synthesis } })
+  t.after(() => {
+    if (previous) { Object.defineProperty(globalThis, 'window', previous) }
+    else { delete globalThis.window }
+  })
   return { synthesis, spoken }
 }
 
-test('speaks phrases one at a time in the requested language and bounds long phrases', async t => {
+test('speaks phrases one at a time with the fixed local voice and bounds long phrases', async t => {
   const { spoken } = installSpeech(t)
   const longPhrase = 'a'.repeat(220)
-  const playback = readReply('第一句。\n第二句！\n' + longPhrase, 'zh-CN', new AbortController().signal)
+  const playback = readReply('第一句。\n第二句！\n' + longPhrase, new AbortController().signal)
   assert.deepEqual(spoken.map(u => u.text), ['第一句。'])
   spoken[0].onend()
   await Promise.resolve()
@@ -49,13 +44,13 @@ test('speaks phrases one at a time in the requested language and bounds long phr
   spoken[3].onend()
   await playback
   assert.equal(spoken.slice(2).map(u => u.text).join(''), longPhrase)
-  assert.ok(spoken.every(u => u.lang === 'zh-CN' && u.onend === null && u.onerror === null))
+  assert.ok(spoken.every(u => u.onend === null && u.onerror === null))
 })
 
 test('interrupting an active phrase cancels the device and discards unread text even after a late end', async t => {
   const { spoken, synthesis } = installSpeech(t)
   const controller = new AbortController()
-  const playback = readReply('First. Second.', 'en-US', controller.signal)
+  const playback = readReply('First. Second.', controller.signal)
   const lateEnd = spoken[0].onend
   controller.abort()
   lateEnd()
@@ -68,7 +63,7 @@ test('interrupting an active phrase cancels the device and discards unread text 
 
 test('keeps decimal readings and dotted circuit terminals in the same utterance', async t => {
   const { spoken } = installSpeech(t, true)
-  await readReply('电流为 0.25 A。Connect JvoltReturn.a to L2.b. 然后读 .5 安。', 'zh-CN', new AbortController().signal)
+  await readReply('电流为 0.25 A。Connect JvoltReturn.a to L2.b. 然后读 .5 安。', new AbortController().signal)
   assert.deepEqual(spoken.map(u => u.text), ['电流为 0.25 A。', 'Connect JvoltReturn.a to L2.b.', '然后读 .5 安。'])
 })
 
@@ -76,7 +71,7 @@ test('moves a terminal across the length boundary intact and splits an oversized
   const { spoken } = installSpeech(t, true)
   const prefix = '先'.repeat(158)
   const longToken = 'R'.repeat(350)
-  await readReply(prefix + 'JvoltReturn.a。' + longToken, 'zh-CN', new AbortController().signal)
+  await readReply(prefix + 'JvoltReturn.a。' + longToken, new AbortController().signal)
   const phrases = spoken.map(u => u.text)
   assert.deepEqual(phrases.slice(0, 2), [prefix, 'JvoltReturn.a。'])
   assert.deepEqual(phrases.slice(2).map(phrase => phrase.length), [160, 160, 30])
@@ -86,18 +81,18 @@ test('moves a terminal across the length boundary intact and splits an oversized
 test('an abort between phrases or before playback cannot dispatch another phrase', async t => {
   const { spoken } = installSpeech(t)
   const controller = new AbortController()
-  const playback = readReply('First. Second.', 'en-US', controller.signal)
+  const playback = readReply('First. Second.', controller.signal)
   spoken[0].onend()
   controller.abort()
   await assert.rejects(playback, { name: 'AbortError' })
-  await assert.rejects(readReply('New reply.', 'en-US', controller.signal), { name: 'AbortError' })
+  await assert.rejects(readReply('New reply.', controller.signal), { name: 'AbortError' })
   assert.deepEqual(spoken.map(u => u.text), ['First.'])
 })
 
 test('a speech engine error or synchronous refusal rejects the reply and never starts the next phrase', async t => {
   const { spoken, synthesis } = installSpeech(t)
   const signal = new AbortController().signal
-  const playback = readReply('First. Next.', 'en-US', signal)
+  const playback = readReply('First. Next.', signal)
   const lateEnd = spoken[0].onend
   spoken[0].onerror({ error: 'audio-hardware' })
   lateEnd()
@@ -105,7 +100,7 @@ test('a speech engine error or synchronous refusal rejects the reply and never s
   assert.deepEqual(spoken.map(u => u.text), ['First.'])
   const refused = new Error('Speech engine unavailable')
   const speak = t.mock.method(synthesis, 'speak', () => { throw refused })
-  await assert.rejects(readReply('First. Next.', 'en-US', signal), error => error === refused)
+  await assert.rejects(readReply('First. Next.', signal), error => error === refused)
   assert.equal(speak.mock.callCount(), 1)
   assert.equal(speak.mock.calls[0].arguments[0].onend, null)
 })

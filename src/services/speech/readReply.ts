@@ -2,6 +2,23 @@ import { translate } from '../../i18n/index.js'
 
 const MAX_PHRASE_LENGTH = 160
 
+type LocalUtterance = {
+  text: string
+  onend: (() => void) | null
+  onerror: ((event: { error: string }) => void) | null
+}
+
+declare global {
+  interface Window {
+    xiaoluVoice: {
+      supported: boolean
+      unlock(): Promise<void>
+      speak(utterance: LocalUtterance): void
+      cancel(): void
+    }
+  }
+}
+
 function speechPhrases(text: string) {
   const phrases: string[] = []
   let phrase = ''
@@ -36,13 +53,12 @@ function speechPhrases(text: string) {
 }
 
 /** Queue one short utterance at a time so an interruption also discards the unread text. */
-export async function readReply(text: string, locale: string, signal: AbortSignal) {
-  const synthesis = window.speechSynthesis
+export async function readReply(text: string, signal: AbortSignal) {
+  const synthesis = window.xiaoluVoice
   for (const phrase of speechPhrases(text)) {
     signal.throwIfAborted()
     await new Promise<void>((resolve, reject) => {
-      const utterance = new SpeechSynthesisUtterance(phrase)
-      utterance.lang = locale
+      const utterance: LocalUtterance = { text: phrase, onend: null, onerror: null }
       function cleanup() {
         signal.removeEventListener('abort', interrupt)
         utterance.onend = null

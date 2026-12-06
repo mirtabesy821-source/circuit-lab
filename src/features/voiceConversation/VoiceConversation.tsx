@@ -186,7 +186,7 @@ export function VoiceConversation({
       setAnswer(result.text)
       setAction(result.action)
       setStatus('callSpeaking')
-      await readReply(result.text, settings.locale, signal)
+      await readReply(result.text, signal)
       signal.throwIfAborted()
       setStatus('callListening')
     } catch (reason) {
@@ -210,7 +210,7 @@ export function VoiceConversation({
       setError(t('callBusy'))
       return
     }
-    if (!window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') {
+    if (!window.xiaoluVoice.supported) {
       setError(t('callUnsupported'))
       return
     }
@@ -224,8 +224,8 @@ export function VoiceConversation({
     setAnswer('')
     setStatus('callOpening')
     try {
-      window.speechSynthesis.getVoices()
-      window.speechSynthesis.resume()
+      await window.xiaoluVoice.unlock()
+      call.lifetime.signal.throwIfAborted()
       await openConversationMic(
         {
           onSpeechStart() {
