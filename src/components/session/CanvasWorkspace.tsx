@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { useIsMobile } from '../../app/viewport.js'
+import { useIsMobile, useSmallPanel } from '../../app/viewport.js'
 import { CircuitCanvas } from '../../features/experiment/CircuitCanvas.js'
 import type { getSessionCanvas } from '../../features/experiment/sessionCanvas.js'
 import { regenerateReply } from '../../services/chat/store.js'
@@ -34,6 +34,7 @@ export const CanvasWorkspace = ({
 }) => {
   const t = useTranslate()
   const isMobile = useIsMobile()
+  const smallPanel = useSmallPanel()
   const frame = useRef<HTMLDivElement>(null)
   const [compact, setCompact] = useState(isMobile)
   useLayoutEffect(() => {
@@ -48,7 +49,10 @@ export const CanvasWorkspace = ({
     return () => observer.disconnect()
   }, [])
   const [showChat, setShowChat] = useState<boolean>()
-  const chatOpen = showChat ?? (isMobile ? !building : !compact)
+  const [toolsExpanded, setToolsExpanded] = useState(false)
+  const toolsCollapsed = smallPanel && !toolsExpanded
+  const toolsId = useId()
+  const chatOpen = showChat ?? (!smallPanel && (isMobile ? !building : !compact))
   const chatId = useId()
   const chatRef = useRef<HTMLElement>(null)
   const toggleRef = useRef<HTMLButtonElement>(null)
@@ -66,7 +70,7 @@ export const CanvasWorkspace = ({
   const title =
     (singleGraph?.title && singleGraph.title !== '自建电路'
       ? singleGraph.title
-      : session?.title || singleGraph?.title) || t('untitledCanvas')
+      : session?.title || singleGraph?.title) || t(smallPanel ? 'appName' : 'untitledCanvas')
   const retryId = canvas?.retryId
   return (
     <div
@@ -75,6 +79,8 @@ export const CanvasWorkspace = ({
       data-chat={chatOpen}
       data-compact={compact}
       data-mobile={isMobile}
+      data-small-panel={smallPanel || undefined}
+      data-tools-collapsed={toolsCollapsed}
     >
       <header className={styles.canvasBar} data-collapsed={siderCollapsed}>
         {isMobile ? (
@@ -82,31 +88,70 @@ export const CanvasWorkspace = ({
         ) : (
           <span>{title}</span>
         )}
-        {modes}
-        {tools}
-        <button
-          type="button"
-          className={styles.chatToggle}
-          ref={toggleRef}
-          aria-expanded={chatOpen}
-          aria-controls={chatId}
-          onClick={() => (chatOpen ? setShowChat(false) : openChat())}
-        >
-          <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path
-              d="M3 3.5h10a1.5 1.5 0 0 1 1.5 1.5v5.8a1.5 1.5 0 0 1-1.5 1.5H7.2L4.2 14.4v-2.1H3A1.5 1.5 0 0 1 1.5 10.8V5A1.5 1.5 0 0 1 3 3.5Z"
-              stroke="currentColor"
-              strokeWidth="1.4"
-              strokeLinejoin="round"
-            />
-          </svg>
-          <span>{t('circuitConversation')}</span>
-        </button>
+        {smallPanel && (
+          <button
+            type="button"
+            className={styles.chatToggle}
+            aria-expanded={chatOpen}
+            aria-controls={chatId}
+            ref={toggleRef}
+            onClick={() => {
+              setToolsExpanded(false)
+              if (chatOpen) {
+                setShowChat(false)
+              } else {
+                openChat()
+              }
+            }}
+          >
+            {t(chatOpen ? 'canvasName' : 'circuitConversation')}
+          </button>
+        )}
+        {smallPanel && (
+          <button
+            type="button"
+            className={styles.chatToggle}
+            aria-expanded={toolsExpanded}
+            aria-controls={toolsId}
+            onClick={() => {
+              setShowChat(false)
+              setToolsExpanded((open) => !open)
+            }}
+          >
+            {t('canvasTools')}
+            <svg width={12} height={12} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path d={toolsExpanded ? 'm2 8 4-4 4 4' : 'm2 4 4 4 4-4'} stroke="currentColor" strokeWidth="1.5" />
+            </svg>
+          </button>
+        )}
+        <div id={toolsId} className={styles.workspaceTools} hidden={toolsCollapsed}>
+          {modes}
+          {tools}
+          {!smallPanel && <button
+            type="button"
+            className={styles.chatToggle}
+            ref={toggleRef}
+            aria-expanded={chatOpen}
+            aria-controls={chatId}
+            onClick={() => (chatOpen ? setShowChat(false) : openChat())}
+          >
+            <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M3 3.5h10a1.5 1.5 0 0 1 1.5 1.5v5.8a1.5 1.5 0 0 1-1.5 1.5H7.2L4.2 14.4v-2.1H3A1.5 1.5 0 0 1 1.5 10.8V5A1.5 1.5 0 0 1 3 3.5Z"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span>{t('circuitConversation')}</span>
+          </button>}
+        </div>
       </header>
       <section className={styles.sheet} data-canvas-sheet="" aria-label={t('canvasName')}>
         <div className={styles.board}>
           <CircuitCanvas
             key={(session?.id ?? 'new') + '/' + (canvas?.drawing?.uploadId ?? '')}
+            centerDrawing={smallPanel}
             schematic={Boolean(canvas?.drawing?.uploadId)}
             replyId={canvas?.drawing?.replyId ?? 'empty'}
             sessionId={session?.id ?? null}
@@ -125,7 +170,7 @@ export const CanvasWorkspace = ({
               </div>
             </div>
             <h1>{t('canvasName')}</h1>
-            <p>{t(building ? 'buildModeHint' : 'emptyCanvasHint')}</p>
+            <p>{t(building ? 'buildModeHint' : smallPanel ? 'panelCanvasHint' : 'emptyCanvasHint')}</p>
           </div>
         )}
       </section>

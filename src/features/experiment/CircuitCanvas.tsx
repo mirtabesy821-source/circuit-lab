@@ -26,6 +26,7 @@ import {
   type Workspace,
 } from './editorGraph.js'
 import { inspectCircuit } from './inspectCircuit.js'
+import { centeredFrame, drawingBounds } from './canvasFrame.js'
 import { nearestWirePoint, physicalWirePoints, routeCircuit } from './wireRoute.js'
 import { captionText } from './partCaption.js'
 import { positionFaultNote } from './faultNoteLayout.js'
@@ -50,6 +51,7 @@ type CircuitProps = {
   sessionId: string | null
   workspace: Workspace
   initialDrawing: boolean
+  centerDrawing: boolean
   index: number
   onAsk: () => void
   onOpenRealLab?: () => void
@@ -136,6 +138,7 @@ function Circuit({
   onAsk,
   onOpenRealLab,
   initialDrawing,
+  centerDrawing,
 }: CircuitProps & {
   presentation: Presentation
   updatePresentation: (changes: Partial<Presentation>) => void
@@ -169,6 +172,13 @@ function Circuit({
   const view = presentation.view ?? (schematicStudy ? 'schematic' : 'physical')
   const [stageWidth, setStageWidth] = useState(VIEW_WIDTH)
   const [stageHeight, setStageHeight] = useState(560)
+  const [manualFrame, setManualFrame] = useState<{
+    view: Drawing
+    variant: number
+    width: number
+    height: number
+    bounds: NonNullable<ReturnType<typeof drawingBounds>>
+  }>()
   const initial = useRef(graph)
   const [selected, select] = useState<Selection>()
   const [startPin, setStartPin] = useState<string>()
@@ -289,21 +299,9 @@ function Circuit({
   const stacked = view === 'compare' && !sideBySide
   // Stacked drawings on a narrow canvas share the full width and scroll vertically together.
   const compareScale = sideBySide ? sideScale : Math.min(singleScale, Math.max(0.55, stackScale))
-  const scale = view === 'compare' && stageWidth >= 680 ? compareScale : singleScale
   const sheetWidth =
     view === 'compare' ? naturalSheetWidth : Math.max(singleTargetWidth, naturalSheetWidth)
   const height = view === 'schematic' ? schematicHeight : physicalHeight
-  const width = sideBySide ? sheetWidth * 2 + VIEW_GAP : sheetWidth
-  const sceneHeight = stacked
-    ? physicalHeight + VIEW_GAP + schematicHeight
-    : view === 'compare'
-      ? Math.max(physicalHeight, schematicHeight)
-      : height
-  const surfaceWidth = Math.round(width * scale * zoom)
-  const surfaceHeight = Math.round(sceneHeight * scale * zoom)
-  const zoomed = zoom > 1
-  const fitsWidth = !sideBySide && zoom === 1 && Math.abs(surfaceWidth - stageWidth) <= 1
-  const viewportMode = zoomed ? 'zoomed' : surfaceWidth > stageWidth + 1 ? 'scroll-x' : 'natural'
   const drawings = useMemo<{ name: Drawing; x: number; y: number }[]>(() => {
     if (view !== 'compare') {
       return [{ name: view, x: 0, y: 0 }]
@@ -347,6 +345,38 @@ function Circuit({
       : physicalRouted,
     [isVariantActive, schematicGraph.parts, schematicGraph.wires, schematicHeight, sheetWidth, physicalRouted]
   )
+  const contentBounds = useMemo(() => {
+    if (!centerDrawing || view === 'compare') {
+      return
+    }
+    const schematic = view === 'schematic'
+    const routed = schematic && isVariantActive ? schematicRouted : settledRoutes
+    return drawingBounds(
+      schematic ? schematicGraph.parts : graph.parts,
+      routed.labels,
+      schematic ? routed.routes.map(route => route.points) : physicalPaths,
+      view
+    )
+  }, [centerDrawing, view, isVariantActive, schematicRouted, settledRoutes, schematicGraph.parts, graph.parts, physicalPaths])
+  const activeBounds = contentBounds && manualFrame?.view === view &&
+    manualFrame.variant === variantIndex && manualFrame.width === stageWidth &&
+    manualFrame.height === stageHeight ? manualFrame.bounds : contentBounds
+  const frame = activeBounds && centeredFrame(activeBounds, { width: stageWidth, height: stageHeight })
+  const fitZoom = Math.min(1, zoom)
+  const scale = frame?.scale ?? (view === 'compare' && stageWidth >= 680 ? compareScale : singleScale)
+  const width = frame ? frame.width / fitZoom : sideBySide ? sheetWidth * 2 + VIEW_GAP : sheetWidth
+  const sceneHeight = frame ? frame.height / fitZoom : stacked
+    ? physicalHeight + VIEW_GAP + schematicHeight
+    : view === 'compare'
+      ? Math.max(physicalHeight, schematicHeight)
+      : height
+  const viewLeft = frame ? frame.x + (frame.width - width) / 2 : 0
+  const viewTop = frame ? frame.y + (frame.height - sceneHeight) / 2 : 0
+  const surfaceWidth = Math.round(width * scale * zoom)
+  const surfaceHeight = Math.round(sceneHeight * scale * zoom)
+  const zoomed = zoom > 1
+  const fitsWidth = !sideBySide && zoom === 1 && Math.abs(surfaceWidth - stageWidth) <= 1
+  const viewportMode = zoomed ? 'zoomed' : surfaceWidth > stageWidth + 1 ? 'scroll-x' : 'natural'
   const noteRoutes = noteDrawing === 'schematic' ? schematicRouted.routes : physicalRouted.routes
   const pins = physicalRouted.pins
   const focus = findings.find((f) => f.id === graph.focus) ?? findings[0]
@@ -478,6 +508,9 @@ function Circuit({
     }
   }, [noteOpen, focus, explanation, noteRoutes, drawings, noteDrawing, zoom, preview])
   function commit(next: CircuitGraph, record = true) {
+    if (activeBounds && view !== 'compare') {
+      setManualFrame({ view, variant: variantIndex, width: stageWidth, height: stageHeight, bounds: activeBounds })
+    }
     saveCanvasEdit(
       sessionId,
       editGraph(workspace, index, next),
@@ -1266,7 +1299,7 @@ function Circuit({
           <svg
             ref={sceneRef}
             className={styles.scene}
-            viewBox={`0 0 ${width} ${sceneHeight}`}
+            viewBox={`${viewLeft} ${viewTop} ${width} ${sceneHeight}`}
             preserveAspectRatio="xMinYMin meet"
             style={
               fitsWidth
@@ -2076,6 +2109,7 @@ export function CircuitCanvas({
   workspace,
   replyId,
   schematic = false,
+  centerDrawing = false,
   onAsk,
   onOpenRealLab,
 }: {
@@ -2083,6 +2117,7 @@ export function CircuitCanvas({
   workspace?: Workspace
   replyId: string
   schematic?: boolean
+  centerDrawing?: boolean
   onAsk: () => void
   onOpenRealLab?: () => void
 }) {
@@ -2132,6 +2167,7 @@ export function CircuitCanvas({
           sessionId={sessionId}
           workspace={displayed}
           initialDrawing={!workspace}
+          centerDrawing={centerDrawing}
           index={index}
         />
       ))}
