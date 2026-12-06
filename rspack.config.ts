@@ -9,6 +9,14 @@ import { rspack, type Configuration, type Stats } from '@rspack/core'
 const dev = process.env.NODE_ENV !== 'production'
 const targets = ['chrome >= 105', 'edge >= 105', 'safari >= 16', 'firefox >= 110']
 const root = path.dirname(fileURLToPath(import.meta.url))
+function workspaceTemplate() {
+  const original = readFileSync(path.join(root, '循图问电-动态助手.html'), 'utf8')
+  const voice = original.match(/<!-- xiaolu-local-voice:start -->([\s\S]*?)<!-- xiaolu-local-voice:end -->/)
+  if (!voice) {
+    throw new Error('缺少小路的离线朗读资源')
+  }
+  return readFileSync(path.join(root, 'src/index.html'), 'utf8').replace('</head>', () => voice[1] + '</head>')
+}
 const { version } = JSON.parse(
   readFileSync(new URL('./package.json', import.meta.url), 'utf8')
 ) as { version: string }
@@ -82,7 +90,7 @@ export const createConfig = ({
     // 经典 defer 脚本支持 file:// 页面的资源加载
     new rspack.HtmlRspackPlugin({
       filename: standalone ? 'index.html' : 'workspace.html',
-      template: './src/index.html',
+      templateContent: workspaceTemplate,
       scriptLoading: 'defer',
       meta: { 'application-version': version },
     }),
