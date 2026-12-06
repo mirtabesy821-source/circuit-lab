@@ -581,7 +581,10 @@ const APPLIANCE_SPECS: ParamFieldSpec[] = [
 const APPLIANCE_KINDS = new Set<Kind>(['microwave', 'fridge', 'tv', 'fan', 'washer'])
 
 /** A bench DC supply and a battery share the same two-terminal electrical model. */
-export function usesBenchSupply(source: Pick<Piece, 'kind' | 'params'>, parts: readonly Piece[]): boolean {
+export function usesBenchSupply(source: Pick<Piece, 'kind' | 'params' | 'sourceSymbol'>, parts: readonly Piece[]): boolean {
+  if (source.kind === 'cell' && source.sourceSymbol) {
+    return source.sourceSymbol === 'dc'
+  }
   return source.kind === 'cell' && (
     (resolvedParams(source).voltage ?? 0) > 12 ||
     parts.some((p) => APPLIANCE_KINDS.has(p.kind) || (p.params?.ratedVoltage ?? 0) > 12)

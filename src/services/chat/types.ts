@@ -1,7 +1,6 @@
 import type { TranslationMessage } from '../../i18n/index.js'
 import type { ApiErrorKind } from '../api/client.js'
 import type {
-  ChatModel,
   MessageUsage,
   ServerToolBlock,
   StopDetails,
@@ -53,6 +52,8 @@ export type ThinkingPart = {
   type: 'thinking'
   thinking: string
   signature?: string
+  /** 展示先前工具或识图轮次的思考，不作为独立回答的续写前缀。 */
+  displayOnly?: boolean
   /** content_block_start 的时间；没有事件时间的历史块缺省 */
   startedAt?: number
   /** content_block_stop（或回复结束）的时间 */
@@ -79,13 +80,34 @@ export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock
  */
 export type ReplyStatus = 'pending' | 'streaming' | 'done' | 'stopped' | 'error'
 
+export type PhotoRoundTiming = {
+  stage: 'read' | 'draw' | 'correct' | 'answer'
+  startedMs: number
+  firstOutputMs?: number
+  firstContentMs?: number
+  durationMs?: number
+  validationIssue?: string
+}
+
+export type PhotoTiming = {
+  firstRequestMs?: number
+  firstResponseMs?: number
+  drawingMs?: number
+  requestsToDrawing?: number
+  totalMs?: number
+  rounds?: PhotoRoundTiming[]
+}
+
 export type AssistantMessage = MessageBranch & {
   workspace?: import('../../features/experiment/editorGraph.js').Workspace
+  photoTiming?: PhotoTiming
   id: string
   role: 'assistant'
   createdAt: number
   /** 未记录模型时为 null，续写使用当前默认模型。 */
-  model: ChatModel | null
+  model: string | null
+  /** Older replies predate custom endpoints and came from DeepSeek. */
+  provider?: 'custom' | 'deepseek'
   /** 请求时是否开启深度思考 */
   thinking?: boolean
   /** 请求时是否声明 deepseek_web_search；关闭时仍声明 deepseek_read_url */

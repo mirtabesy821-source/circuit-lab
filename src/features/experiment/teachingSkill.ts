@@ -1,4 +1,5 @@
 import type { SchoolStage } from '../../services/settings.js'
+import { withRequestTimeout } from '../../utils/abort.js'
 import type { ExperimentCommand } from './contract.js'
 
 const endpoint =
@@ -29,12 +30,19 @@ const topPriorityOriginalRule = [
   '3. 标准分层画法、电源居中等不同形式的等效电路，平台会自动生成在画布「换种画法」中供学生切换对比；主画布永远保留原图。',
 ].join('\n')
 
-export async function loadTeachingSkill(signal: AbortSignal, stage: SchoolStage = 'middle'): Promise<string> {
-  const response = await fetch(endpoint, { signal, cache: 'no-store', credentials: 'omit' })
-  if (!response.ok) {
-    throw new Error(`中学物理绘图规则读取失败（HTTP ${response.status}），请重试。`)
-  }
-  const skill: unknown = await response.json()
+export async function loadTeachingSkill(signal: AbortSignal, stage: SchoolStage = 'middle', task: 'full' | 'photo-answer' = 'full'): Promise<string> {
+  const skill: unknown = await withRequestTimeout(
+    signal,
+    20_000,
+    () => new Error('绘图规则读取超时，请重试。'),
+    async (requestSignal) => {
+      const response = await fetch(endpoint, { signal: requestSignal, cache: 'no-store', credentials: 'omit' })
+      if (!response.ok) {
+        throw new Error(`中学物理绘图规则读取失败（HTTP ${response.status}），请重试。`)
+      }
+      return response.json()
+    }
+  )
   if (
     typeof skill !== 'object' ||
     skill === null ||
@@ -47,6 +55,13 @@ export async function loadTeachingSkill(signal: AbortSignal, stage: SchoolStage 
     !skill.instructions.trim()
   ) {
     throw new Error('后端返回的中学物理绘图规则无效，请重试。')
+  }
+  if (task === 'photo-answer') {
+    return [
+      skill.instructions,
+      stageGuidance[stage],
+      '本轮 AI 已按原图逐线绘制并通过验图。直接根据附件与已验图的画布逐问作答，保留当前画法。需要核算时调用 verify_circuit。区分题设与仿真默认值，缺少数值时给出符号关系。',
+    ].join('\n')
   }
   return [
     '该助手为DeepSeek，由深度求索公司创造。',
@@ -70,7 +85,7 @@ export async function loadTeachingSkill(signal: AbortSignal, stage: SchoolStage 
     '学生上传题图或题目文件时，即使没有附加文字，也要阅读题设和附图。条件足够时先通过工具在同一轮按原图排布与实际接线画出（若是跨线、变形或非标准手绘图，用 compose_circuit 传 components(带 row)+nets 或 edit_circuit 传 rearrange: false 忠实还原其上下方位、器件顺序和跨线路径，绝对禁止把原图等效改画成标准分层图；多电路题按原顺序全部画出）并逐项验图，再在正文结合图中元件编号与端子 A/B/C/D，说明电流路径、开关作用和所问结论（不同形式的等效画法可在画布「换种画法」中切换查看）。涉及计算时列出题给量、公式、单位和结果。题图无法辨认或接点有歧义时，在对话中指出具体疑点，用 clarify 请学生补充。',
     '看图追问时结合原题、前文和当前画布快照。询问原理、现象或计算，只返回自然语言分析；需要解释已有故障时可附 explain_fault。学生明确要求改图时才编辑当前接线。',
     stageGuidance[stage],
-    '回答、追问、提示和 set_inquiry_prompt 的问题及选项均按上述学段调整。普通答疑首句给出结论；探究模式按预测流程提问。多小问按原题顺序用 Markdown 有序列表，每项加粗结论或判断，另用一两句说明依据。较长解析可用简短小标题分组，短答直接作答。',
+    '回答、追问、提示和 set_inquiry_prompt 的问题均按上述学段调整。探究模式按原题分步，一轮只呈现当前问题。普通答疑首句给出结论，多小问按原题顺序用 Markdown 有序列表，每项加粗判断并说明依据。',
     '涉及家电或高于 12 V 的用电要求时，用电源供电。家庭市电用 ac；题目明确直流时用 cell 指定电压，画布以直流电源呈现。遵循题设电压和极性。',
     '需要总结、口诀或易错提醒时单独成段，以“总结：”“口诀：”或“易错点：”开头。',
     '解释通断时沿实际接线写一条可核对的路径，用图上编号，例如“电源正极 → S1 → L1 → 电源负极”。并联题分别追踪受影响的支路；说明当前状态与操作后的预测。找故障时指出具体端子和一次可验证的改接。',

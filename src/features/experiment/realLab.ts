@@ -120,10 +120,8 @@ export function detectVirtualRealConflict(
 
   if ((symptom === 'meter_zero' || symptom === 'meter_reverse') && !criticalFault && !polarityFault) {
     const workingMeters = evalGraph.parts.filter((p) => {
-      if (!['ammeter', 'voltmeter', 'galvanometer'].includes(p.kind)) {
-        return false
-      }
-      return evalResult.meters.get(p.id) === '正向偏转'
+      const reading = evalResult.meters.get(p.id)
+      return reading === '正向偏转' || (reading === '有电压' && !evalResult.metrics.get(p.id)?.overloaded)
     })
     if (workingMeters.length > 0) {
       return {

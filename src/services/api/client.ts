@@ -1,6 +1,8 @@
 import { translate, type TranslationMessage } from '../../i18n/index.js'
+import { requestDeadline, throwIfAborted, withRequestTimeout } from '../../utils/abort.js'
 import { resizeUploadImage } from '../../utils/resizeUploadImage.js'
 import { readMessageEvent } from './parseEvent.js'
+import { isTrialFile, isTrialSite, trialGateway, usesHostedTrial } from './hostedTrial.js'
 import { readServerSentEvents } from './sse.js'
 import type {
   ApiErrorBody,
@@ -16,6 +18,8 @@ export const API_ORIGIN = __API_ORIGIN__
 const ANTHROPIC_BASE_URL = `${API_ORIGIN}/anthropic/v1`
 /** 引用 Files API 上传的图片、调用 Anthropic 兼容 Files API 时必须携带 */
 const FILES_BETA = 'files-api-2025-04-14'
+const UPLOAD_TIMEOUT_MS = 180_000
+const MESSAGE_IDLE_TIMEOUT_MS = 90_000
 
 export type ApiErrorKind =
   /** 非 2xx 响应 */
@@ -24,7 +28,7 @@ export type ApiErrorKind =
   | 'stream'
   /** 请求没有到达服务端（断网、跨域被拦截等） */
   | 'network'
-  /** 流在 message_stop 之前结束 */
+  /** 流在 message_stop 之前结束或长时间无响应 */
   | 'interrupted'
   /** 响应不符合协议（如非 SSE 响应） */
   | 'protocol'
@@ -35,7 +39,8 @@ export class ApiError extends Error {
   constructor(
     readonly kind: ApiErrorKind,
     message: string | TranslationMessage,
-    readonly status?: number
+    readonly status?: number,
+    readonly providerType?: string
   ) {
     super(typeof message === 'string' ? message : translate(message.key, message.params))
     this.name = 'ApiError'
@@ -85,10 +90,19 @@ export const request = async (url: string, init: RequestInit): Promise<Response>
 
 const anthropicHeaders = (apiKey: string, beta: boolean): Record<string, string> => ({
   // DeepSeek 兼容接口的鉴权方式，也可使用 Authorization: Bearer。
-  'x-api-key': apiKey,
+  ...(apiKey ? { 'x-api-key': apiKey } : {}),
   // Files API 和通过 file_id 引用图片时必传；纯文本聊天无需携带。
   ...(beta ? { 'anthropic-beta': FILES_BETA } : {}),
 })
+
+/** Resolve on each request so an open tab observes the end of the trial. */
+export function deepSeekAccess(apiKey: string) {
+  const trial = usesHostedTrial(apiKey)
+  if (!apiKey && !trial && isTrialSite()) {
+    throw new ApiError('http', { key: 'apiKeyStart' }, 401)
+  }
+  return { origin: trial ? trialGateway : API_ORIGIN, trial }
+}
 
 /** 用 GET /models 校验 API Key（不产生费用） */
 export const verifyApiKey = async (apiKey: string, signal?: AbortSignal): Promise<void> => {
@@ -108,20 +122,31 @@ export const uploadFile = async (
   file: File,
   purpose: FilePurpose | null,
   signal?: AbortSignal
-): Promise<FileObject> => {
-  const form = new FormData()
-  if (purpose) {
-    form.append('purpose', purpose)
-  }
-  form.append('file', purpose === null ? await resizeUploadImage(file, signal) : file)
-  const response = await request(`${ANTHROPIC_BASE_URL}/files`, {
-    method: 'POST',
-    headers: anthropicHeaders(apiKey, true),
-    body: form,
+): Promise<FileObject> =>
+  withRequestTimeout(
     signal,
-  })
-  return (await response.json()) as FileObject
-}
+    UPLOAD_TIMEOUT_MS,
+    () => new ApiError('network', { key: 'uploadTimedOut' }),
+    async (uploadSignal) => {
+      const form = new FormData()
+      if (purpose) {
+        form.append('purpose', purpose)
+      }
+      form.append('file', purpose === null ? await resizeUploadImage(file, uploadSignal) : file)
+      const { origin, trial } = deepSeekAccess(apiKey)
+      const response = await request(`${origin}/anthropic/v1/files`, {
+        method: 'POST',
+        headers: anthropicHeaders(apiKey, true),
+        body: form,
+        signal: uploadSignal,
+      })
+      const result: FileObject = await response.json()
+      if (!result || typeof result.id !== 'string' || !result.id || trial !== isTrialFile(result.id)) {
+        throw new ApiError('protocol', { key: 'uploadFileStatusFailed' })
+      }
+      return result
+    }
+  )
 
 /** DELETE /anthropic/v1/files/{file_id} */
 export const deleteFile = async (apiKey: string, fileId: string): Promise<void> => {
@@ -130,13 +155,6 @@ export const deleteFile = async (apiKey: string, fileId: string): Promise<void> 
     headers: anthropicHeaders(apiKey, true),
   })
 }
-
-const hasFile = (body: CreateMessageRequest) =>
-  body.messages.some(
-    (message) =>
-      typeof message.content !== 'string' &&
-      message.content.some((block) => block.type === 'image' || block.type === 'document')
-  )
 
 /**
  * POST /anthropic/v1/messages（stream: true），逐个产出流式事件，收到 message_stop 时结束。
@@ -147,10 +165,74 @@ export async function* streamMessage(
   body: CreateMessageRequest,
   signal: AbortSignal
 ): AsyncGenerator<MessageStreamEvent> {
-  const response = await request(`${ANTHROPIC_BASE_URL}/messages`, {
+  const deadline = requestDeadline(
+    signal,
+    MESSAGE_IDLE_TIMEOUT_MS,
+    () => new ApiError('interrupted', { key: 'replyTimedOut' })
+  )
+  try {
+    for await (const event of receiveMessage(apiKey, body, deadline.signal)) {
+      throwIfAborted(deadline.signal)
+      if (hasReplyProgress(event)) {
+        deadline.reset()
+      }
+      yield event
+    }
+  } catch (error) {
+    throwIfAborted(deadline.signal)
+    // A fetch body can reject with TypeError after headers and earlier SSE frames have arrived.
+    if (error instanceof TypeError) {
+      throw new ApiError('network', error.message)
+    }
+    throw error
+  } finally {
+    deadline.dispose()
+  }
+}
+
+function hasReplyProgress(event: MessageStreamEvent): boolean {
+  if (event.type !== 'content_block_delta') {
+    return true
+  }
+  const { delta } = event
+  switch (delta.type) {
+    case 'text_delta':
+      return !!delta.text
+    case 'thinking_delta':
+      return !!delta.thinking
+    case 'input_json_delta':
+      return !!delta.partial_json
+    case 'signature_delta':
+      return !!delta.signature
+    case 'citations_delta':
+      return true
+  }
+}
+
+async function* receiveMessage(
+  apiKey: string,
+  body: CreateMessageRequest,
+  signal: AbortSignal
+): AsyncGenerator<MessageStreamEvent> {
+  const { origin, trial } = deepSeekAccess(apiKey)
+  let hasFile = false
+  for (const { content } of body.messages) {
+    if (typeof content === 'string') {
+      continue
+    }
+    for (const block of content) {
+      if (block.type === 'image' || block.type === 'document') {
+        hasFile = true
+        if (block.source.type === 'file' && isTrialFile(block.source.file_id) !== trial) {
+          throw new ApiError('http', 'image.source.file_id: invalid file_id', 400)
+        }
+      }
+    }
+  }
+  const response = await request(`${origin}/anthropic/v1/messages`, {
     method: 'POST',
     headers: {
-      ...anthropicHeaders(apiKey, hasFile(body)),
+      ...anthropicHeaders(apiKey, hasFile),
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
     },
@@ -171,7 +253,7 @@ export async function* streamMessage(
       }
     }
     if (isErrorBody(payload)) {
-      throw new ApiError('stream', payload.error.message)
+      throw new ApiError('stream', payload.error.message, undefined, payload.error.type)
     }
     if (eventName === 'error') {
       throw new ApiError('stream', data)

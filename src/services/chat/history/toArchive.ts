@@ -250,6 +250,11 @@ export const toSessionFile = (original: Session, exportImage: ExportImage): Sess
       thinking_enabled: reply?.thinking ?? false,
       search_enabled: reply?.search ?? false,
       accumulated_token_usage: message.role === 'user' ? 0 : contextTokens(message),
+      ...(message.role === 'user' && message.realLab && { real_lab: message.realLab }),
+      ...(message.role === 'assistant' &&
+        message.workspace && { circuit_workspace: message.workspace }),
+      ...(message.role === 'assistant' &&
+        message.photoTiming && { photo_timing: message.photoTiming }),
       inserted_at: iso(message.createdAt),
       fragments:
         message.role === 'user' ? userFragments(message, exportImage) : assistantFragments(message),
@@ -262,6 +267,7 @@ export const toSessionFile = (original: Session, exportImage: ExportImage): Sess
     pinned: false,
     // 格式要求非空；空会话没有消息可指向，写 0。
     current_message_id: current ? id(current) : 0,
+    ...(session.manualWorkspace && { circuit_workspace: session.manualWorkspace }),
     inserted_at: iso(session.createdAt),
     updated_at: iso(session.updatedAt),
     messages,

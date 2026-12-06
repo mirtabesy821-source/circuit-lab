@@ -1,3 +1,6 @@
+import type { Workspace } from '../../../features/experiment/editorGraph.js'
+import type { PhotoTiming, UserMessage } from '../types.js'
+
 /**
  * 历史会话导出产物（deepseek_data-*.zip）的类型定义。
  *
@@ -10,6 +13,7 @@
 export type Iso8601Utc = string
 
 export const EXPORT_FORMAT_VERSION = 3
+export const MAX_JSON_ENTRY_BYTES = 16 * 1024 * 1024
 
 /** manifest.json，ZIP 的第一个条目 */
 export type Manifest = { export_format_version: typeof EXPORT_FORMAT_VERSION }
@@ -26,6 +30,7 @@ export type SessionIndexEntry = {
 
 /** chat_sessions/{session_id}.json */
 export type SessionFile = {
+  circuit_workspace?: Workspace
   id: string
   title: string | null
   pinned: boolean
@@ -49,6 +54,9 @@ export type ChatMessageStatus =
   | 'TIMEOUT'
 
 export type ChatMessage = {
+  circuit_workspace?: Workspace
+  real_lab?: UserMessage['realLab']
+  photo_timing?: PhotoTiming
   /** 会话内自增 */
   id: number
   /** null 表示该会话的第一条 */

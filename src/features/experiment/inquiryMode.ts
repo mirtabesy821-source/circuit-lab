@@ -120,7 +120,7 @@ export function capturePredictionSnapshot(graph: CircuitGraph): Omit<InquiryPred
       beforeClosed[p.id] = p.closed
     }
   }
-  return { beforeLitLamps, beforeClosed }
+  return { beforeLitLamps, beforeClosed, beforeWires: graph.wires.map(([a, b]) => pairKey(a, b)).sort() }
 }
 
 export type ObservationEvaluation = {
@@ -145,15 +145,28 @@ export function evaluatePredictionObservation(
     }
   }
 
-  const stateChanged =
+  const namedParts = graph.parts.filter(p => Object.hasOwn(prediction.beforeClosed, p.id) &&
+    prompt.targetAction?.match(/[A-Za-z][\w-]*/g)?.includes(p.id))
+  const action = prompt.targetAction ?? ''
+  const checkRequested = action.includes('检查接线')
+  const changedControls =
     graph.parts.some(
       (p) =>
         Object.hasOwn(prediction.beforeClosed, p.id) &&
         prediction.beforeClosed[p.id] !== p.closed
-    ) || Boolean(graph.changes?.wires.length || graph.changes?.removedWires.length)
+    )
+  const currentWires = graph.wires.map(([a, b]) => pairKey(a, b)).sort()
+  const beforeWires = prediction.beforeWires
+  const wiresChanged = beforeWires && (currentWires.length !== beforeWires.length ||
+    currentWires.some((wire, i) => wire !== beforeWires[i]))
+  const targetReached = namedParts.length > 0
+    ? namedParts.every(p => prediction.beforeClosed[p.id] !== p.closed)
+    : checkRequested
+      ? prompt.checkedAfterPrediction || (action.includes('开关') && graph.parts.some(p =>
+          p.kind === 'switch' && Object.hasOwn(prediction.beforeClosed, p.id) && prediction.beforeClosed[p.id] !== p.closed))
+      : changedControls || wiresChanged
 
-  const requiresOperation = Boolean(prompt.targetAction && !prompt.targetAction.includes('检查接线'))
-  if (requiresOperation && !stateChanged) {
+  if (action && !targetReached) {
     return {
       status: 'waiting',
       headline: '预测已锁定，请动手操作电路验证！',
@@ -258,9 +271,10 @@ export function buildInquirySystemAddendum(graph: CircuitGraph): string {
   return [
     '',
     '## 【课堂探究模式（苏格拉底防剧透）已开启】',
-    '当前处于教学探究模式，你的核心目标是让学生通过“先预测（POE）→ 再操作观察 → 再用闭合通路解释”自己发现规律，严禁替学生包办思考：',
+    '围绕原题所求，每轮只问一个学生可以回答或指给你看的小问题。学生答完再追问，若已独立给出完整正确推理即可结束。已有分步卡时延续当前步骤。',
     '1. **禁止直接剧透和代改电路**：不要在首句直接甩出完整答案，也不要调用 edit_circuit 直接替学生修好现有画布上的故障（工具层面也已拦截对非空画布的修复型 edit_circuit）。',
-    '2. **新开电路必挂预测锁**：每当你用 open_experiment、compose_circuit 或 compose_circuits 展示新实验或对比反例时，若适合预测验证，请紧接着调用 set_inquiry_prompt 布置 1 个紧扣本图的预测问题和 2～4 个选项（lockControls: true）。',
+    '已有分步卡时，学生发来【探究作答】或在对话里回答当前问题，用 review_inquiry_step 将点评写回原卡。按物理含义接受等价的自然语言或不同解法。引用学生原话，已论证和算对整题时一次确认所有相应步骤。不要重新出题。',
+    '2. 画好题图就调用 set_inquiry_prompt。识图、故障、计算题传 question（含原题条件和所求）与 steps（读图判断、关系、原题答案）。以题干为准，缺数据就用符号。电表题先辨测量对象，开关题先追路径，故障题先定位观察证据。每步给可接受表述、错答追问、逐级线索。只有确需动手预测验证的题才传 options 和明确元件编号的 targetAction。卡片已经显示问题，聊天中不要展示后续答案。',
     '3. **三阶苏格拉底分级提示**：',
     '   - 第 1 阶（观察导向）：学生问“为什么不亮/哪里错了”时，不直接说出故障名称，而是引导他看画布上的橙色断路虚线、红色短路线或开关位置停在哪里；',
     '   - 第 2 阶（局部聚焦）：学生再次求助时，调用 highlight_clue 高亮 1～2 个关键元件 id 或导线（如 ["L1", "S1"]），并抛出一个二选一思考题；',
@@ -269,6 +283,7 @@ export function buildInquirySystemAddendum(graph: CircuitGraph): string {
     '5. **迷思概念反例引擎**：',
     misconceptionRules,
     inquiryState,
+    graph.inquiry?.steps ? `已完成判断：${JSON.stringify(graph.inquiry.answers ?? [])}；当前步骤：${graph.inquiry.steps[graph.inquiry.answers?.length ?? 0]?.question ?? '步骤已完成'}` : '',
   ].join('\n')
 }
 

@@ -18,7 +18,7 @@ export function drawingBounds(parts: readonly Piece[], labels: ReadonlyMap<strin
     box.bottom = Math.max(box.bottom, y)
   }
   for (const p of parts) {
-    const margin = p.kind === 'junction'
+    const margin = p.kind === 'junction' && !p.nodeLabel
       ? { left: 4, right: 4, top: 4, bottom: 4 } : partInsets(p.kind, p.rotation)
     include(p.x - margin.left, p.y - margin.top)
     include(p.x + margin.right, p.y + margin.bottom)

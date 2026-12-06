@@ -22,30 +22,6 @@ async function compile(config) {
   }
 }
 
-function makePage(assets) {
-  const one = (ext) => {
-    const matching = assets.filter(({ name }) => name.endsWith(ext))
-    assert.equal(matching.length, 1, '单文件构建需要恰好一个 ' + ext)
-    return matching[0]
-  }
-  const js = one('.js'), css = one('.css'), template = one('.html')
-  const notices = assets.filter(({ name }) => /licen[sc]e/i.test(name))
-  const embedded = new Set([js, css, template, ...notices])
-  assert.deepEqual(assets.filter((a) => !embedded.has(a)).map((a) => a.name), [], '存在未嵌入的资源')
-  const source = (asset) => asset.source.source().toString()
-  const scriptTag = /<script\b[^>]*src="[^"]+\.js"[^>]*><\/script>/i
-  const cssTag = /<link\b[^>]*href="[^"]+\.css"[^>]*>/i
-  const html = source(template)
-  assert(scriptTag.test(html) && cssTag.test(html) && html.includes('</body>'))
-  assert(!/<\/style/i.test(source(css)))
-  const escapeScript = (s) => s.replace(/<\/script/gi, '<\\/script')
-  const licenses = escapeScript(notices.map(source).join('\n'))
-  const scripts = '<script type="text/plain" id="licenses">' + licenses + '</script>\n<script>' +
-    escapeScript(source(js)) + '</script>\n</body>'
-  return html.replace(cssTag, () => '<style>' + source(css) + '</style>')
-    .replace(scriptTag, '').replace('</body>', () => scripts).replaceAll('\r\n', '\n')
-}
-
 function savePage(path, page) {
   if (existsSync(path) && readFileSync(path).equals(page)) return
   const temp = path + '.' + randomUUID() + '.tmp'
@@ -57,20 +33,11 @@ function savePage(path, page) {
   }
 }
 
-if (!process.argv.includes('--standalone')) await compile(createConfig())
-const config = createConfig({ standalone: true })
-config.optimization = { splitChunks: false, runtimeChunk: false }
-let page
-config.plugins.push(new rspack.optimize.LimitChunkCountPlugin({ maxChunks: 1 }), {
-  apply(compiler) {
-    compiler.hooks.shouldEmit.tap('StandaloneHtml', (compilation) => {
-      if (!compilation.errors.length) page = Buffer.from(makePage(compilation.getAssets()))
-      return false
-    })
-  },
-})
-await compile(config)
-assert(page, '单文件构建没有生成 HTML')
+const page = readFileSync(resolve(root, '循图问电-动态助手.html'))
+if (!process.argv.includes('--standalone')) {
+  await compile(createConfig())
+  assert(readFileSync(resolve(root, 'dist/index.html')).equals(page), '站点首页与小路原页不一致')
+}
 const destinations = new Set([resolve(root, htmlName)])
 if (existsSync('.env.standalone')) {
   const { HTML_COPY_PATH } = parseEnv(readFileSync('.env.standalone', 'utf8'))

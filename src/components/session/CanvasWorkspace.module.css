@@ -2,7 +2,7 @@
   position: absolute;
   inset: 0;
   display: grid;
-  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
   min-width: 0;
   background: var(--dsw-alias-bg-base);
 }
@@ -10,8 +10,28 @@
   grid-template-columns: minmax(0, 1fr) clamp(290px, 29%, 395px);
 }
 .canvasBar { grid-column: 1 / -1; }
-.workspaceTools { display: contents; }
-.workspaceTools[hidden] { display: none; }
+.voiceLayer {
+  position: absolute;
+  grid-area: 2 / 1;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+.canvasBar > [data-canvas-tools] { display: contents; }
+.container[data-tools-collapsed='true'] [data-canvas-tools] { display: none; }
+.annotationFooter {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  max-height: min(25dvh, 9rem);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 4px clamp(12px, 2vw, 28px) max(4px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base);
+}
+.annotationFooter:empty { display: none; }
 .chatToggle {
   margin-inline-start: 0;
   flex-shrink: 0;
@@ -66,7 +86,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 3px 8px;
-  padding: 0 8px 6px;
+  padding: 0 8px;
   height: auto;
 }
 .container[data-mobile='true'] .canvasBar > :first-child {
@@ -75,6 +95,15 @@
 .container[data-mobile='true'] .chatToggle {
   height: 40px;
   justify-self: end;
+}
+.container[data-mobile='true'][data-tools-collapsed='false'] .canvasBar > [data-canvas-tools] {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding-bottom: 6px;
+  & > :first-child { margin-inline-start: 0; }
 }
 .canvasBar > span {
   min-width: 0;
@@ -87,6 +116,7 @@
 }
 .sheet {
   position: relative;
+  isolation: isolate;
   container-type: size;
   flex: 1;
   min-height: 0;
@@ -123,6 +153,10 @@
   display: flex;
   flex-direction: column;
   padding: 12px clamp(12px, 2vw, 28px) 24px;
+}
+.board:has([data-option-grid]) {
+  height: 100cqh;
+  padding: 8px clamp(6px, 1.5vw, 18px);
 }
 .status:not(:empty) {
   display: flex;
@@ -296,6 +330,11 @@
 .turn[data-student='false']:last-child {
   border-bottom: 0;
 }
+.turn[data-latest-reply] {
+  box-sizing: border-box;
+  min-height: 100%;
+  align-content: start;
+}
 .aiHeader {
   display: flex;
   align-items: center;
@@ -318,6 +357,39 @@
 }
 .aiBody {
   min-width: 0;
+}
+.thinkingToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+.thinkingToggle:hover,
+.thinkingToggle:focus-visible {
+  color: var(--dsw-alias-brand-text);
+}
+.thinkingContent {
+  max-height: 34vh;
+  overflow-y: auto;
+  padding-inline-start: 12px;
+  margin-block: 3px 8px;
+  border-inline-start: 2px solid var(--dsw-alias-border-l1);
+}
+/* 保持正在生成的末行可见，手动回看时从开头阅读。 */
+.thinkingContent[data-active]:not([hidden]) {
+  display: flex;
+  flex-direction: column-reverse;
+}
+.thinkingContent > :global(.ds-markdown) {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 1.6;
 }
 .aiMarkdown {
   --verdict-correct: #047857;
@@ -410,7 +482,7 @@
 }
 .container[data-mobile='true'] {
   &[data-chat='true'] {
-    grid-template: auto minmax(8px, 1fr) minmax(0, auto) / minmax(0, 1fr);
+    grid-template: auto minmax(8px, 1fr) minmax(0, auto) auto / minmax(0, 1fr);
   }
   .chatPanel {
     max-height: clamp(8rem, calc(var(--app-viewport-height, 100dvh) * 0.42), 20rem);
@@ -449,14 +521,6 @@
     font-size: 15px;
     padding-inline: 9px;
   }
-  .workspaceTools:not([hidden]) {
-    grid-column: 1 / -1;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 8px;
-    padding-bottom: 6px;
-  }
   .board {
     padding: 5px 4px 8px;
   }
@@ -466,7 +530,8 @@
   &[data-chat='true'] {
     grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
   }
-  &[data-chat='true'] .sheet {
+  &[data-chat='true'] .sheet,
+  &[data-chat='true'] .annotationFooter {
     display: none;
   }
   .chatPanel,

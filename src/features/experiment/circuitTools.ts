@@ -17,6 +17,7 @@ import {
   partNames,
   type CircuitGraph,
   type Edit,
+  type InquiryStep,
   type Kind,
   type Piece,
   type Wire,
@@ -29,6 +30,8 @@ import { adjustmentFor } from './teachingParts.js'
 import { compactCircuitLayout, layoutTextbookCircuit } from './textbookLayout.js'
 import { routeCircuit } from './wireRoute.js'
 import { composeTerminals, terminalFields } from './terminalCircuit.js'
+import type { PrintedLayout } from './printedLayout.js'
+import { completePartialCircuit } from './completePartialCircuit.js'
 import { questionCases, verifyQuestion } from './questionChecks.js'
 import { visualRows, type UploadedCircuits } from './uploadedCircuits.js'
 
@@ -301,13 +304,35 @@ export const CIRCUIT_CLIENT_TOOLS: ClientToolDefinition[] = [
 
 const INQUIRY_EXTRA_TOOLS: ClientToolDefinition[] = [
   {
+    name: 'review_inquiry_step',
+    description: '将学生本轮的自然语言回答点评写回题旁。逐步核对物理含义；只把学生已经答出的连续步骤的原话放入 evidence，答错时传空数组，feedback 给出下一条局部追问。',
+    input_schema: { type: 'object', properties: {
+      question: { type: 'string', description: '原样填写正在作答的步骤问题' },
+      evidence: { type: 'array', items: { type: 'string' }, description: '每个已答对步骤对应一段学生本轮原话' },
+      feedback: { type: 'string', description: '给学生的一句话反馈，180 字以内' },
+    }, required: ['question', 'evidence', 'feedback'] },
+  },
+  {
     name: 'set_inquiry_prompt',
     description:
-      '在探究模式下为当前电路图布置 POE 预测问题并锁定开关/灯泡操作，直到学生提交预测后再解锁验证。',
+      '围绕学生的原题布置分步解题卡。question 写原题，steps 按解题顺序给出可核对的判断和提示。仅在实验预测题时使用 options 和 targetAction。',
     input_schema: {
       type: 'object',
       properties: {
-        question: { type: 'string', description: '面向学生的预测提问（不超过 120 字）' },
+        question: { type: 'string', description: '保留原题所求与已知量，不超过 160 字' },
+        steps: {
+          type: 'array', minItems: 1, maxItems: 6,
+          items: { type: 'object', properties: {
+            question: { type: 'string', description: '本轮只问一个判断，优先让学生读图找证据' },
+            answer: { type: 'string', description: '此步的正确回答或含单位的数值' },
+            options: { type: 'array', items: { type: 'string' }, description: '可选，判断题的 2–4 个选项，包含 answer' },
+            alternatives: { type: 'array', items: { type: 'string' }, description: '正确答案的等价表达或等式' },
+            retry: { type: 'string', description: '本步答错后，指出应回看哪一处并追问一句' },
+            hints: { type: 'array', items: { type: 'string' }, description: '1–3 条由浅入深、紧扣这一步的线索' },
+            clueIds: { type: 'array', items: { type: 'string' }, description: '第二次求助时高亮的图上元件或导线键' },
+            evidenceIds: { type: 'array', items: { type: 'string' }, description: '仅当本步可用点图回答时填写，可接受的元件 id 或导线键' },
+          }, required: ['question', 'answer', 'retry', 'hints'] },
+        },
         options: {
           type: 'array',
           items: { type: 'string' },
@@ -327,7 +352,7 @@ const INQUIRY_EXTRA_TOOLS: ClientToolDefinition[] = [
         hintLevel: { type: 'number', description: '当前提示阶梯 0–3' },
         graphIndex: { type: 'number', description: '可选指定多图序号，默认当前选中图' },
       },
-      required: ['question', 'options'],
+      required: ['question'],
     },
   },
   {
@@ -408,6 +433,7 @@ function omitKeys(obj: Record<string, unknown>, keys: readonly string[]) {
 }
 
 type CircuitToolOptions = {
+  studentText?: string
   inquiryMode?: boolean
   realLabMode?: boolean
   preserveUploadedLayout?: boolean
@@ -539,6 +565,35 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 const validId = (id: unknown): id is string =>
   typeof id === 'string' && /^[A-Za-z][\w-]{0,35}$/.test(id)
 
+function inquirySteps(raw: unknown, graph: CircuitGraph): InquiryStep[] {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 6) {throw new Error('探究卡需要 1–6 个步骤')}
+  const locations = new Set([...graph.parts.map(p => p.id), ...graph.wires.map(([a, b]) => pairKey(a, b))])
+  function phrase(v: unknown): string {
+    if (typeof v !== 'string' || !v.trim() || v.length > 200) {throw new Error('探究步骤的文字应在 1–200 字内')}
+    return v.trim()
+  }
+  function phrases(v: unknown, min: number, max: number): string[] {
+    if (!Array.isArray(v) || v.length < min || v.length > max) {throw new Error(`此步骤字段需要 ${min}–${max} 项`)}
+    return v.map(phrase)
+  }
+  return raw.map(item => {
+    if (!isRecord(item)) {throw new Error('探究步骤应包含问题、答案、追问和线索')}
+    const step: InquiryStep = { question: phrase(item.question), answer: phrase(item.answer), retry: phrase(item.retry), hints: phrases(item.hints, 1, 3) }
+    if (item.options !== undefined) {
+      step.options = phrases(item.options, 2, 4)
+      if (!step.options.includes(step.answer)) {throw new Error('选项须包含本步正确判断')}
+    }
+    if (item.alternatives !== undefined) {step.alternatives = phrases(item.alternatives, 0, 12)}
+    for (const key of ['clueIds', 'evidenceIds'] as const) {
+      if (item[key] === undefined) {continue}
+      const ids = phrases(item[key], 0, 12)
+      if (ids.some(id => !locations.has(id))) {throw new Error('线索位置必须是本图的元件 id 或导线键')}
+      step[key] = ids
+    }
+    return step
+  })
+}
+
 const POLAR_KINDS = new Set<Kind>(['ammeter', 'voltmeter', 'diode', 'led'])
 const UNSUPPORTED_IN_COMPOSE = new Set<Kind>([
   'junction',
@@ -603,12 +658,12 @@ function parseComposeItem(raw: unknown, allowSupplyProps: boolean): ComposeItem 
   }
 }
 
-export function composeCircuit(raw: unknown): CircuitGraph {
+export function composeCircuit(raw: unknown, printed?: PrintedLayout): CircuitGraph {
   if (!isRecord(raw) || typeof raw.title !== 'string' || !raw.title.trim() || raw.title.length > 60) {
     throw new Error('compose_circuit 需要 1–60 字的 title')
   }
   if (raw.components !== undefined || raw.nets !== undefined) {
-    return composeTerminals(raw, raw.title.trim())
+    return composeTerminals(raw, raw.title.trim(), printed)
   }
   if (!Array.isArray(raw.branches) || raw.branches.length < 1 || raw.branches.length > 6) {
     throw new Error('compose_circuit 需要 1 至 6 条支路（branches）')
@@ -829,20 +884,16 @@ export function composeCircuit(raw: unknown): CircuitGraph {
   }
 
   const shuntedPartIds = new Set(shuntVoltmeters.flatMap((s) => s.spanIds))
+  let previousRail: { left: string; right: string } | undefined
 
   allRows.forEach((row, r) => {
     const y = rowHeights[r]
     const isTrunkRow = r === allRows.length - 1
-    const leftId = 'Jleft' + r
-    const rightId = 'Jright' + r
-    parts.push(newPiece('junction', leftId, { x: leftX, y }))
-    parts.push(newPiece('junction', rightId, { x: rightX, y }))
+    const curLeft = makeJunction('Jleft' + r, leftX, y)
+    const curRight = makeJunction('Jright' + r, rightX, y)
 
-    if (r > 0) {
-      const prevLeft = 'Jleft' + (r - 1) + '.a'
-      const curLeft = leftId + '.a'
-      const prevRight = 'Jright' + (r - 1) + '.a'
-      const curRight = rightId + '.a'
+    if (previousRail) {
+      const { left: prevLeft, right: prevRight } = previousRail
       if (isTrunkRow && railMeter) {
         const sideX = railMeter.side === 'left' ? leftX : rightX
         const midY = Math.round((rowHeights[r - 1] + y) / 2)
@@ -878,9 +929,10 @@ export function composeCircuit(raw: unknown): CircuitGraph {
       }
     }
 
+    previousRail = { left: curLeft, right: curRight }
     const slots = isTrunkRow ? row.length : columns
     const firstX = leftX + (railSpan - spacing * (slots - 1)) / 2
-    let previous = leftId + '.a'
+    let previous = curLeft
 
     row.forEach((item, col) => {
       itemById.set(item.id, item)
@@ -954,7 +1006,7 @@ export function composeCircuit(raw: unknown): CircuitGraph {
         previous = exitPin
       }
     })
-    const endWire: Wire = [previous, rightId + '.a']
+    const endWire: Wire = [previous, curRight]
     wires.push(endWire)
     const lastItem = row.at(-1)
     if (lastItem && !wireByPartId.has(lastItem.id)) {
@@ -1055,9 +1107,9 @@ export function composeCircuit(raw: unknown): CircuitGraph {
   }
 }
 
-function buildGraphFromSpec(raw: unknown): CircuitGraph {
+function buildGraphFromSpec(raw: unknown, printed?: PrintedLayout): CircuitGraph {
   if (isRecord(raw) && (raw.components !== undefined || raw.nets !== undefined)) {
-    return composeCircuit(raw)
+    return composeCircuit(raw, printed)
   }
   if (isRecord(raw) && Array.isArray(raw.edits)) {
     if (typeof raw.title !== 'string' || !raw.title.trim() || raw.title.length > 60) {
@@ -1091,6 +1143,7 @@ function inspectSingleGraphForTool(
   }
   const hasOpenSwitch = graph.parts.some((p) => p.kind === 'switch' && !p.closed)
   const closed = hasOpenSwitch ? inspectCircuit(closedGraph) : initial
+  const showDcPolarity = preserveUploadedLayout && !graph.parts.some(p => p.kind === 'ac')
   const maxY = graph.parts.reduce((m, p) => Math.max(m, p.y + 70), 320)
   const maxX = Math.max(
     VIEW_WIDTH,
@@ -1111,12 +1164,23 @@ function inspectSingleGraphForTool(
   )
   const verification = cases === undefined ? undefined : verifyQuestion(graph, cases)
   const needsReview = activeFindings.length > 0 || routed.crowded || (verification !== undefined && verification.status !== 'pass')
-  return {
-    summary: {
-      ...(index !== undefined ? { index } : {}),
-      title: graph.title,
-      ...(preserveUploadedLayout ? { visualRows: visualRows(graph).map((row, i) => `第${i}行: ${row.join(', ')}`) } : {}),
-      ...(verification && { verification }),
+    const hasAuxiliary = graph.parts.some((p) => p.auxiliary)
+    return {
+      summary: {
+        ...(index !== undefined ? { index } : {}),
+        title: graph.title,
+        ...(preserveUploadedLayout ? { visualRows: visualRows(graph).map((row, i) => `第${i}行: ${row.join(', ')}`) } : {}),
+        ...(hasAuxiliary
+          ? {
+              autoCompleted: {
+                auxiliaryPartIds: graph.parts
+                  .filter((p) => p.auxiliary && p.kind !== 'junction')
+                  .map((p) => p.id),
+                note: '原图无电源，画布已自动用虚线蓝补齐外接演示回路（非原题部分）。请先按原题电路解析，再区分说明补齐部分可供交互体验。',
+              },
+            }
+          : {}),
+        ...(verification && { verification }),
       partIds: graph.parts.filter((p) => p.kind !== 'junction').map((p) => p.id),
       wires: graph.wires,
       wireCount: graph.wires.length,
@@ -1130,18 +1194,23 @@ function inspectSingleGraphForTool(
         liveParts: [...closed.live],
         meters: Object.fromEntries(closed.meters),
         readings: Object.fromEntries(
-          Array.from(closed.metrics, ([id, m]) => [
-            id,
-            {
+          Array.from(closed.metrics, ([id, m]) => {
+            const va = closed.pinPotentials.get(id + '.a')
+            const vb = closed.pinPotentials.get(id + '.b')
+            return [id, {
               ...(m.meterDisplay ? { display: m.meterDisplay } : {}),
               ...(m.voltage !== undefined ? { voltage: Math.round(m.voltage * 1000) / 1000 } : {}),
               ...(m.current !== undefined ? { current: Math.round(m.current * 10000) / 10000 } : {}),
+              ...(showDcPolarity && va !== undefined && vb !== undefined && Math.abs(va - vb) > 1e-9
+                ? { higherPotentialTerminal: va > vb ? 'a' : 'b' } : {}),
+              ...(showDcPolarity && m.signedCurrent !== undefined && Math.abs(m.signedCurrent) > 1e-9
+                ? { currentDirection: m.signedCurrent > 0 ? 'a→b' : 'b→a' } : {}),
               ...(m.power !== undefined ? { power: Math.round(m.power * 1000) / 1000 } : {}),
               ...(m.operatingState ? { operatingState: m.operatingState } : {}),
               ...(m.statusNote ? { statusNote: m.statusNote } : {}),
               ...(m.overloaded ? { overloaded: true } : {}),
-            },
-          ]).filter(([, v]) => Object.keys(v).length > 0)
+            }] as const
+          }).filter(([, v]) => Object.keys(v).length > 0)
         ),
         findings: closed.findings.map((f) => ({ id: f.id, title: f.title, pin: f.pin })),
       },
@@ -1161,7 +1230,7 @@ export function inspectWorkspaceForTool(
   preserveUploadedLayout?: boolean
 ) {
   const rowCheckHint = preserveUploadedLayout
-    ? ' 请核对 visualRows 是否与上传原图的横排分布一致（例如原图同一横排的三盏灯必须在同一行，不能拆成三行），确认一致后再作答。'
+    ? ' 请核对 visualRows 与原图行序。meters/readings 是仿真值，未标参数会使用默认值；解答只采用题面已知量。'
     : ''
   if (workspace.graphs.length === 1) {
     const { summary, needsReview } = inspectSingleGraphForTool(
@@ -1217,7 +1286,66 @@ export function executeCircuitTool(
       throw new Error('请按本轮可用工具先读原图，再按原编号画齐所有电路并逐图判读。')
     }
     if (upload && name === 'read_uploaded_circuits') {
-      return { workspace, output: JSON.stringify(upload.read(input)), isError: false, readOnly: true }
+      const observation = upload.read(input)
+      const [diagram] = observation.diagrams
+      const automatic = observation.diagrams.length === 1 && diagram.components && !diagram.preciseLayout
+      const drawing: unknown = automatic
+        ? {
+            title: diagram.label,
+            components: diagram.components,
+            bridges: diagram.bridges,
+            rowGapRatio: diagram.rowGapRatio,
+            ...(diagram.testPoints !== undefined ? { testPoints: diagram.testPoints } : {}),
+          }
+        : input.drawing
+      if (drawing === undefined) {
+        return { workspace, output: JSON.stringify(observation), isError: false, readOnly: true }
+      }
+      if (observation.diagrams.length !== 1 || !isRecord(drawing)) {
+        throw new Error('原图已登记。单幅图可随读图提交 drawing，多幅图请用 compose_circuits 一次画齐。')
+      }
+      if (drawing.edits !== undefined) {
+        if (drawing.title === undefined) {
+          throw new Error('单幅原图的 drawing 需要电路标题 title。')
+        }
+        if (drawing.components !== undefined || drawing.nets !== undefined || drawing.bridges !== undefined || drawing.rearrange === true) {
+          throw new Error('用 edits 还原原图时请保留坐标，并只提交一套绘图数据。')
+        }
+        return executeCircuitTool('edit_circuit', { ...drawing, rearrange: false }, workspace, options)
+      }
+      if (!Array.isArray(drawing.components)) {
+        throw new Error('单幅原图的 drawing 需要 components 元件列表。')
+      }
+      const { rows, nets, openSwitches } = diagram
+      const rowById = new Map(rows.flatMap((ids, row) => ids.map(id => [id, row] as const)))
+      const components = drawing.components.map(item => {
+        if (!isRecord(item) || typeof item.id !== 'string' || !rowById.has(item.id)) {
+          throw new Error('drawing 中的每个元件 ID 都应来自本次原图记录。')
+        }
+        const row = rowById.get(item.id)
+        if (item.row !== undefined && item.row !== row) {
+          throw new Error(`元件 ${item.id} 的 row 与读图记录不符，应为 ${row}。`)
+        }
+        return {
+          ...item,
+          row,
+          ...(item.kind === 'switch' && item.closed === undefined ? { closed: !openSwitches.includes(item.id) } : {}),
+        }
+      })
+      const result = executeCircuitTool('compose_circuit', {
+        ...drawing, components, nets: drawing.nets === undefined ? nets : drawing.nets,
+      }, workspace, options)
+      if (automatic && result.isError) {
+        // Rendering may fail before the optical check sees a graph. Inspect the submitted
+        // observation too, so the next reading can fix the wiring as well as the layout.
+        const issues = upload.awaitingDrawing ? upload.photoCheck?.reviewRejectedReading(diagram) : undefined
+        upload.discardRejectedReading()
+        if (issues?.length) {
+          const { error } = JSON.parse(result.output)
+          return { ...result, output: JSON.stringify({ error: [error, ...issues].join('；') }) }
+        }
+      }
+      return result
     }
     if (upload && name === 'answer_uploaded_options') {
       return { workspace, output: '已完成逐项判读。', finalText: upload.answer(input), isError: false, readOnly: true }
@@ -1314,7 +1442,8 @@ export function executeCircuitTool(
           }
         }
       }
-      const graph = composeCircuit(input)
+      const graph = composeCircuit(input, upload?.layoutFor(0))
+      const shouldAutoComplete = Boolean(upload?.awaitingDrawing && !upload.isChoice && !options?.realLabMode)
       let next: Workspace
       if (input.mode === 'append') {
         if (workspace.graphs.length >= 6) {
@@ -1341,8 +1470,16 @@ export function executeCircuitTool(
           graphs: [graph],
         }
       }
+      if (upload) {
+        next = { ...next, graphs: upload.acceptDrawing(next.graphs) }
+      }
+      if (shouldAutoComplete && next.graphs.length === 1) {
+        const completed = completePartialCircuit(next.graphs[0])
+        if (completed !== next.graphs[0]) {
+          next = { ...next, graphs: [completed] }
+        }
+      }
       const output = JSON.stringify(inspectWorkspaceForTool(next, new Map([[next.active, input.cases]]), preserve))
-      upload?.acceptDrawing(next.graphs)
       return {
         workspace: next,
         output,
@@ -1386,21 +1523,21 @@ export function executeCircuitTool(
           }
         }
       }
-      const graphs = input.circuits.map((spec) =>
+      const graphs = input.circuits.map((spec, i) =>
         buildGraphFromSpec(
           preserve && isRecord(spec) && Array.isArray(spec.edits) && spec.rearrange === undefined
             ? { ...spec, rearrange: false }
-            : spec
+            : spec,
+          upload?.layoutFor(i)
         )
       )
       const cases = new Map(input.circuits.map((spec, i) => [i, spec.cases] as const))
       const next: Workspace = {
         active: 0,
         version: workspace.version + 1,
-        graphs,
+        graphs: upload ? upload.acceptDrawing(graphs) : graphs,
       }
       const output = JSON.stringify(inspectWorkspaceForTool(next, cases, preserve))
-      upload?.acceptDrawing(graphs)
       return {
         workspace: next,
         output,
@@ -1463,11 +1600,20 @@ export function executeCircuitTool(
           drawing = { ...drawing, checked: true, focus: short.id }
         }
       }
-      const next = upload?.awaitingDrawing
+      const shouldAutoComplete = Boolean(upload?.awaitingDrawing && !upload.isChoice && !options?.realLabMode)
+      let next = upload?.awaitingDrawing
         ? { active: 0, version: workspace.version + 1, graphs: [drawing] }
         : editGraph(workspace, targetIndex, drawing)
+      if (upload) {
+        next = { ...next, graphs: upload.acceptDrawing(next.graphs) }
+      }
+      if (shouldAutoComplete && next.graphs.length === 1) {
+        const completed = completePartialCircuit(next.graphs[0])
+        if (completed !== next.graphs[0]) {
+          next = { ...next, graphs: [completed] }
+        }
+      }
       const output = JSON.stringify(inspectWorkspaceForTool(next, new Map([[upload?.awaitingDrawing ? 0 : targetIndex, input.cases]]), preserve))
-      upload?.acceptDrawing(next.graphs)
       return {
         workspace: next,
         output,
@@ -1511,6 +1657,26 @@ export function executeCircuitTool(
       }
     }
 
+    if (name === 'review_inquiry_step') {
+      const graph = workspace.graphs[workspace.active]
+      const prompt = graph.inquiry
+      const answers = prompt?.answers ?? []
+      const pending = prompt?.steps?.slice(answers.length)
+      if (!options?.inquiryMode || !options.studentText || !prompt || !pending?.length || input.question !== pending[0].question) {
+        throw new Error('请核对学生当前作答的步骤')
+      }
+      const quotes = input.evidence
+      const studentText = options.studentText
+      if (!Array.isArray(quotes) || quotes.length > pending.length ||
+        quotes.some(q => typeof q !== 'string' || !q.trim() || !studentText.includes(q)) ||
+        typeof input.feedback !== 'string' || !input.feedback.trim() || input.feedback.length > 180) {
+        throw new Error('请为每个已答对步骤逐字引用学生本轮回答，并给出一句点评')
+      }
+      const inquiry = { ...prompt, coachNote: input.feedback.trim(), answers: [...answers, ...quotes],
+        ...(quotes.length ? { hintLevel: 0, clueIds: [], explained: !prompt.thenPredict && quotes.length === pending.length } : {}) }
+      return { workspace: editGraph(workspace, workspace.active, { ...graph, inquiry }), output: '点评已显示在题旁。',
+        isError: false, isExplanationOnly: true }
+    }
     if (name === 'set_inquiry_prompt') {
       const targetIndex =
         typeof input.graphIndex === 'number' ? input.graphIndex : workspace.active
@@ -1524,34 +1690,33 @@ export function executeCircuitTool(
       if (typeof input.question !== 'string' || !input.question.trim() || input.question.length > 160) {
         throw new Error('set_inquiry_prompt 需要 1–160 字的 question')
       }
-      if (
-        !Array.isArray(input.options) ||
-        input.options.length < 2 ||
-        input.options.length > 4 ||
-        input.options.some((o) => typeof o !== 'string' || !o.trim())
-      ) {
+      const graph = workspace.graphs[targetIndex]
+      const steps = input.steps === undefined ? undefined : inquirySteps(input.steps, graph)
+      const options = steps ? [] : input.options
+      if (!Array.isArray(options) || (!steps && options.length < 2) ||
+        options.length > 4 || options.some(o => typeof o !== 'string' || !o.trim())) {
         throw new Error('set_inquiry_prompt 需要 2 至 4 个有效 options')
       }
-      const graph = workspace.graphs[targetIndex]
       const clueIds = Array.isArray(input.clueIds)
         ? input.clueIds.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
         : undefined
       const hintLevel =
         typeof input.hintLevel === 'number' && Number.isInteger(input.hintLevel)
           ? Math.max(0, Math.min(3, input.hintLevel))
-          : graph.inquiry?.hintLevel
+          : undefined
       const next = editGraph(workspace, targetIndex, {
         ...graph,
         inquiry: {
           question: input.question.trim(),
-          options: input.options.map((o) => o.trim()),
+          options: options.map((o) => o.trim()),
+          ...(steps ? { steps } : {}),
           ...(typeof input.targetAction === 'string' && input.targetAction.trim()
             ? { targetAction: input.targetAction.trim() }
             : {}),
           ...(typeof input.misconception === 'string' && input.misconception.trim()
             ? { misconception: input.misconception.trim() }
             : {}),
-          lockControls: input.lockControls !== false,
+          lockControls: !steps && input.lockControls !== false,
           ...(clueIds?.length ? { clueIds } : {}),
           ...(typeof input.blindTest === 'boolean' ? { blindTest: input.blindTest } : {}),
           ...(hintLevel !== undefined ? { hintLevel } : {}),
@@ -1562,8 +1727,9 @@ export function executeCircuitTool(
         output: JSON.stringify({
           ok: true,
           question: input.question.trim(),
-          options: input.options.length,
-          lockControls: input.lockControls !== false,
+          options: options.length,
+          steps: steps?.length,
+          lockControls: !steps && input.lockControls !== false,
         }),
         isError: false,
         isExplanationOnly: true,

@@ -235,6 +235,32 @@
 .changeRing {
   stroke: var(--change-color);
 }
+.wire[data-auxiliary='true'] .line,
+.wire[data-auxiliary='true'][data-live='true'] .line {
+  stroke: var(--aux-color);
+  stroke-dasharray: 6 4;
+  stroke-width: 1.9;
+  opacity: 0.88;
+}
+.wire[data-auxiliary='true'] .flowStream {
+  stroke: color-mix(in srgb, var(--live-pulse) 65%, var(--aux-color));
+}
+.wire[data-auxiliary='true'] .flowArrow {
+  stroke: var(--aux-color);
+}
+.auxRing {
+  fill: color-mix(in srgb, var(--aux-color) 6%, transparent);
+  stroke: var(--aux-color);
+  stroke-width: 1.3;
+  stroke-dasharray: 4 3;
+  pointer-events: none;
+}
+.component[data-auxiliary='true'] {
+  color: var(--aux-color);
+}
+.component[data-auxiliary='true'] text[data-auxiliary='true'] {
+  fill: var(--aux-color);
+}
 .wireHalo {
   fill: none;
   stroke: transparent;
@@ -374,6 +400,7 @@ body[data-ds-dark-theme] .pinLabel[data-polarity='pos'] {
   }
 }
 .symbolEditDetail,
+[data-photo-reading='true'] .pinLabel[data-edit-detail='true'],
 .pin[data-spare='true'] .socket,
 .pin[data-spare='true'] .pinLabel,
 [data-measurement='true'] .pin[data-joined='true'][data-dot='false'] .socket {
@@ -508,6 +535,9 @@ body[data-ds-dark-theme] .pinLabel[data-polarity='pos'] {
   display: grid;
   gap: 8px;
   min-width: 0;
+}
+.dock:empty {
+  display: none;
 }
 .inspector {
   background: var(--dsw-alias-bg-base);

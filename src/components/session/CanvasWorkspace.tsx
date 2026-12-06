@@ -1,10 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useIsMobile, useSmallPanel } from '../../app/viewport.js'
 import { CircuitCanvas } from '../../features/experiment/CircuitCanvas.js'
+import { VoiceConversation } from '../../features/voiceConversation/VoiceConversation.js'
 import type { getSessionCanvas } from '../../features/experiment/sessionCanvas.js'
 import { regenerateReply } from '../../services/chat/store.js'
+import { useSettings } from '../../services/settings.js'
 import type { Session } from '../../services/chat/types.js'
-import { openSettings } from '../settings/settingsDialogState.js'
+import { ensureApiKey, openSettings } from '../settings/settingsDialogState.js'
 import { useTranslate } from '../../i18n/index.js'
 import { ChatInput } from '../chatInput/ChatInput.js'
 import { MobileHeader } from './MobileHeader.js'
@@ -19,6 +21,7 @@ export const CanvasWorkspace = ({
   siderCollapsed,
   modes,
   tools,
+  voiceDisabled,
   onOpenRealLab,
   chatOpenSignal,
 }: {
@@ -29,13 +32,17 @@ export const CanvasWorkspace = ({
   siderCollapsed: boolean
   modes: ReactNode
   tools: ReactNode
+  voiceDisabled: boolean
   onOpenRealLab?: () => void
   chatOpenSignal?: number
 }) => {
   const t = useTranslate()
+  const inquiry = useSettings(state => state.inquiryMode)
   const isMobile = useIsMobile()
   const smallPanel = useSmallPanel()
   const frame = useRef<HTMLDivElement>(null)
+  const [voiceHost, setVoiceHost] = useState<HTMLDivElement | null>(null)
+  const [annotationFooter, setAnnotationFooter] = useState<HTMLElement | null>(null)
   const [compact, setCompact] = useState(isMobile)
   useLayoutEffect(() => {
     const el = frame.current
@@ -50,9 +57,10 @@ export const CanvasWorkspace = ({
   }, [])
   const [showChat, setShowChat] = useState<boolean>()
   const [toolsExpanded, setToolsExpanded] = useState(false)
-  const toolsCollapsed = smallPanel && !toolsExpanded
+  const toolsCollapsed = isMobile && !toolsExpanded
   const toolsId = useId()
-  const chatOpen = showChat ?? (!smallPanel && (isMobile ? !building : !compact))
+  const toolsToggleRef = useRef<HTMLButtonElement>(null)
+  const chatOpen = showChat ?? (!smallPanel && (isMobile ? !building && !inquiry : !compact))
   const chatId = useId()
   const chatRef = useRef<HTMLElement>(null)
   const toggleRef = useRef<HTMLButtonElement>(null)
@@ -107,14 +115,17 @@ export const CanvasWorkspace = ({
             {t(chatOpen ? 'canvasName' : 'circuitConversation')}
           </button>
         )}
-        {smallPanel && (
+        {isMobile && (
           <button
             type="button"
             className={styles.chatToggle}
+            ref={toolsToggleRef}
             aria-expanded={toolsExpanded}
             aria-controls={toolsId}
             onClick={() => {
-              setShowChat(false)
+              if (smallPanel) {
+                setShowChat(false)
+              }
               setToolsExpanded((open) => !open)
             }}
           >
@@ -124,9 +135,10 @@ export const CanvasWorkspace = ({
             </svg>
           </button>
         )}
-        <div id={toolsId} className={styles.workspaceTools} hidden={toolsCollapsed}>
+        <div id={toolsId} data-canvas-tools="">
           {modes}
           {tools}
+          <VoiceConversation disabled={voiceDisabled} host={voiceHost} workspace={canvas?.drawing?.workspace} />
           {!smallPanel && <button
             type="button"
             className={styles.chatToggle}
@@ -147,15 +159,16 @@ export const CanvasWorkspace = ({
           </button>}
         </div>
       </header>
-      <section className={styles.sheet} data-canvas-sheet="" aria-label={t('canvasName')}>
+      <section className={styles.sheet} data-canvas-sheet="" data-photo-reading={Boolean(!building && canvas?.drawing?.uploadId)} aria-label={t('canvasName')}>
         <div className={styles.board}>
           <CircuitCanvas
             key={(session?.id ?? 'new') + '/' + (canvas?.drawing?.uploadId ?? '')}
-            centerDrawing={smallPanel}
+            centerDrawing={smallPanel || (!building && Boolean(canvas?.drawing && canvas.drawing.replyId !== 'manual'))}
             schematic={Boolean(canvas?.drawing?.uploadId)}
             replyId={canvas?.drawing?.replyId ?? 'empty'}
             sessionId={session?.id ?? null}
             workspace={canvas?.drawing?.workspace}
+            annotationFooter={annotationFooter}
             onAsk={openChat}
             onOpenRealLab={onOpenRealLab}
           />
@@ -170,10 +183,11 @@ export const CanvasWorkspace = ({
               </div>
             </div>
             <h1>{t('canvasName')}</h1>
-            <p>{t(building ? 'buildModeHint' : smallPanel ? 'panelCanvasHint' : 'emptyCanvasHint')}</p>
+            <p>{t(inquiry ? 'inquiryStartHint' : building ? 'buildModeHint' : smallPanel ? 'panelCanvasHint' : 'emptyCanvasHint')}</p>
           </div>
         )}
       </section>
+      <div className={styles.voiceLayer} ref={setVoiceHost} />
       <aside
         id={chatId}
         ref={chatRef}
@@ -183,11 +197,12 @@ export const CanvasWorkspace = ({
         onKeyDown={(e) => {
           if (e.key === 'Escape' && !e.defaultPrevented) {
             setShowChat(false)
-            toggleRef.current?.focus()
+            const trigger = toolsCollapsed && !smallPanel ? toolsToggleRef : toggleRef
+            trigger.current?.focus()
           }
         }}
       >
-        <CircuitConversation key={session?.id ?? 'new'} session={session} />
+        <CircuitConversation key={session?.id ?? 'new'} session={session} open={chatOpen} />
         <div className={styles.composer}>
           <div role="status" className={styles.status}>
             {streaming
@@ -211,7 +226,7 @@ export const CanvasWorkspace = ({
                       </a>
                     )}
                     {session && retryId && (
-                      <button type="button" onClick={() => regenerateReply(session.id, retryId)}>
+                      <button type="button" onClick={() => ensureApiKey() && regenerateReply(session.id, retryId)}>
                         {t('retry')}
                       </button>
                     )}
@@ -221,6 +236,7 @@ export const CanvasWorkspace = ({
           <ChatInput sessionId={session?.id ?? null} />
         </div>
       </aside>
+      <footer className={styles.annotationFooter} ref={setAnnotationFooter} aria-label="画布标注" />
     </div>
   )
 }

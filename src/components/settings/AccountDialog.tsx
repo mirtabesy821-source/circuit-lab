@@ -86,7 +86,7 @@ function AccountForm() {
               disabled={busy}
               onClick={() => {
                 close()
-                openSettings('data')
+                openSettings('accountKey')
               }}
             >
               {t(hasKey ? 'apiKeyEdit' : 'accountAddKey')}

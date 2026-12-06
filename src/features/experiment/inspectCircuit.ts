@@ -82,8 +82,8 @@ function tracedPath(from: string, to: string, parents: Map<string, string>) {
   return pins
 }
 
-export function wireNodeGroups(graph: CircuitGraph) {
-  const neighbors = adjacency(graph.wires.map(([a, b]) => ({ a, b })))
+function nodeGroups(graph: CircuitGraph, edges: Pick<Edge, 'a' | 'b'>[]) {
+  const neighbors = adjacency(edges)
   const groups = new Map<string, string>()
   for (const pin of graph.parts.flatMap(terminals)) {
     if (!groups.has(pin)) {
@@ -93,6 +93,20 @@ export function wireNodeGroups(graph: CircuitGraph) {
     }
   }
   return groups
+}
+
+export function wireNodeGroups(graph: CircuitGraph) {
+  return nodeGroups(graph, graph.wires.map(([a, b]) => ({ a, b })))
+}
+
+export function conductiveNodeGroups(
+  graph: CircuitGraph, inspection: ReturnType<typeof inspectCircuit>, excludePartId?: string
+) {
+  const interruptions = new Set(graph.parts.filter(p =>
+    inspection.metrics.get(p.id)?.operatingState === 'blown' ||
+    (p.kind === 'inductor' && inspection.schematic.has(p.id))
+  ).map(p => p.id))
+  return nodeGroups(graph, metalEdges(graph).filter(edge => edge.key !== excludePartId && !interruptions.has(edge.key)))
 }
 
 // 解稳态节点电势与支路电流。使用部分主元高斯消元，兼容从毫欧到兆欧的参数跨度。
@@ -580,15 +594,14 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
       !(p.kind === 'resistanceBox' && p.setting === 0)
   )
   const switches = g.parts.filter((p) => p.kind === 'switch')
-  let loadEdges = loads.flatMap(resistiveEdges)
-  const meterEdges = nonIdealMeterEdges(g)
+  let resistiveBranches = [...loads.flatMap(resistiveEdges), ...nonIdealMeterEdges(g)]
   const diode = loads.find((p) => isDiode(p.kind))
   // With one diode in a passive DC network, a positive test resistance has the same
   // current sign as the forward branch. Use that sign to select its conducting state.
   const diodeDirection =
-    diode && solveNetwork([...conductor, ...loadEdges], pos, neg, supplyVoltage).get(diode.id)
+    diode && solveNetwork([...conductor, ...resistiveBranches], pos, neg, supplyVoltage).get(diode.id)
   if (diode && (diodeDirection !== 1 || diode.kind === 'diode')) {
-    loadEdges = loadEdges.filter((e) => e.key !== diode.id)
+    resistiveBranches = resistiveBranches.filter((e) => e.key !== diode.id)
     if (diodeDirection === 1) {
       conductor.push({ a: diode.id + '.a', b: diode.id + '.b', key: diode.id, weight: 1000 })
     }
@@ -733,6 +746,9 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
       ) {
         continue
       }
+      if (p.kind === 'junction' && Boolean(p.nodeLabel) && count === 1) {
+        continue
+      }
       if (count === 0 || (p.kind === 'junction' && count === 1)) {
         hint(
           'loose:' + pin,
@@ -779,19 +795,18 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
     }
     const tripped = new Map<string, TrippedEntry>()
     let activeConductor = conductor
-    let activeLoadEdges = loadEdges
     let nodes = new Map<string, string>()
     let node = (pin: string) => nodes.get(pin) ?? pin
     let volts = new Map<string, number>()
     let pass1Currents = new Map<string, number>()
-    let solveEdges = [...activeLoadEdges, ...meterEdges]
+    let solveEdges = resistiveBranches
     let pass2Currents = new Map<string, number>()
     let currents = new Map<string, 1 | -1>()
 
     const maxPasses = Math.max(1, g.parts.length + 1)
     for (let pass = 0; pass < maxPasses; pass++) {
       activeConductor = conductor.filter((e) => !tripped.has(e.key))
-      activeLoadEdges = loadEdges.filter((e) => !tripped.has(e.key))
+      solveEdges = resistiveBranches.filter((e) => !tripped.has(e.key))
       const activeMetal = adjacency(activeConductor)
       nodes = new Map<string, string>()
       for (const pin of activeMetal.keys()) {
@@ -804,7 +819,6 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
       node = (pin: string) => nodes.get(pin) ?? pin
       volts = new Map<string, number>()
       pass1Currents = new Map<string, number>()
-      solveEdges = [...activeLoadEdges, ...meterEdges]
       const mappedSolveEdges = solveEdges.map((e) => ({ ...e, a: node(e.a), b: node(e.b) }))
       if (supplyInternalR > 0) {
         mappedSolveEdges.unshift({
@@ -883,7 +897,7 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
         const v = va !== undefined && vb !== undefined ? Math.abs(va - vb) : 0
         if (p.kind === 'lamp') {
           const ratedV = resolvedParams(p).ratedVoltage ?? 3
-          if (v > ratedV * 1.5 + 1e-6) {
+          if (!p.excludeBurnout && v > ratedV * 1.5 + 1e-6) {
             tripped.set(p.id, {
               kind: 'burned',
               pin: p.id + '.a',
@@ -1026,19 +1040,34 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
               : 0
         const wiredA = degree.has(p.id + '.a')
         const wiredB = degree.has(p.id + '.b')
-        const usedR = wiredA && !wiredB ? leftR : wiredB && !wiredA ? rightR : maxR
-        const activeV =
+        const shortedA = wiredA && wiredB && node(p.id + '.a') === node(p.id + '.c')
+        const shortedB = wiredA && wiredB && node(p.id + '.b') === node(p.id + '.c')
+        const usedR =
           wiredA && !wiredB
+            ? leftR
+            : wiredB && !wiredA
+              ? rightR
+              : shortedA && shortedB
+                ? 0
+                : shortedA
+                  ? rightR
+                  : shortedB
+                    ? leftR
+                    : maxR
+        const activeV =
+          (wiredA && !wiredB) || (shortedB && !shortedA)
             ? va !== undefined && vc !== undefined
               ? Math.abs(va - vc)
               : 0
-            : wiredB && !wiredA
+            : (wiredB && !wiredA) || (shortedA && !shortedB)
               ? vb !== undefined && vc !== undefined
                 ? Math.abs(vc - vb)
                 : 0
-              : va !== undefined && vb !== undefined
-                ? Math.abs(va - vb)
-                : 0
+              : shortedA && shortedB
+                ? 0
+                : va !== undefined && vb !== undefined
+                  ? Math.abs(va - vb)
+                  : 0
         const power = iLeft * iLeft * leftR + iRight * iRight * rightR
         metrics.set(p.id, {
           voltage: activeV,
@@ -1058,7 +1087,7 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
       const vb = volts.get(node(p.id + '.b'))
       const signedV = va !== undefined && vb !== undefined ? va - vb : 0
       const v = Math.abs(signedV)
-      const signedI = signedV / r
+      const signedI = pass1Currents.get(p.id) ?? 0
       const i = Math.abs(signedI)
       const power = v * i
       let brightness: number | undefined
@@ -1090,7 +1119,7 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
             brightness = Math.min(1.5, 1.1 + ((ratio - 1.25) / 0.25) * 0.35)
             overloaded = true
             overloadReason = `实际电压 ${formatVoltage(v)} 超过额定 ${formatNum(ratedV)} V`
-            statusNote = `${overloadReason}，灯泡过亮且易烧毁`
+            statusNote = p.excludeBurnout ? `${overloadReason}，按题设灯丝保持导通` : `${overloadReason}，灯泡过亮且易烧毁`
           }
         }
       } else if (p.kind === 'led') {
@@ -1171,10 +1200,13 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
     for (const fuse of g.parts.filter((p) => p.kind === 'fuse')) {
       const trip = tripped.get(fuse.id)
       const maxI = resolvedParams(fuse).maxCurrent ?? 1
+      const va = pinPotentials.get(fuse.id + '.a')
+      const vb = pinPotentials.get(fuse.id + '.b')
+      const voltage = va !== undefined && vb !== undefined ? Math.abs(va - vb) : 0
       if (trip) {
         metrics.set(fuse.id, {
           current: 0,
-          voltage: 0,
+          voltage,
           power: 0,
           overloaded: true,
           overloadReason: `已过流熔断（原电流 ${formatCurrent(trip.preCurrent ?? 0)} > ${formatNum(maxI)} A）`,
@@ -1185,7 +1217,7 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
         const i = fuse.closed ? Math.abs(pass2Currents.get(fuse.id) ?? 0) : 0
         metrics.set(fuse.id, {
           current: i,
-          voltage: 0,
+          voltage,
           power: 0,
           operatingState: fuse.closed ? 'normal' : 'off',
         })
@@ -1230,7 +1262,8 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
     const seriesLoads = new Set(loads.filter(p => terminals(p).length === 2).map(p => p.id))
     const activeMetal = adjacency(activeConductor)
     const physicalLinks = adjacency([...activeConductor, ...solveEdges, { a: pos, b: neg }])
-    for (const { a, b, loads: chain } of seriesReturns(solveEdges, node, [pos, neg])) {
+    const branchEnds = [pos, neg, ...switches.filter(p => !p.closed).flatMap(terminals)]
+    for (const { a, b, loads: chain } of seriesReturns(solveEdges, node, branchEnds)) {
       const targets = chain.map(edge => edge.key)
       if (!targets.every(id => seriesLoads.has(id))) {
         continue
@@ -1428,8 +1461,7 @@ function inspect(g: CircuitGraph, suggestWire: boolean) {
     }
     const possible = adjacency([
       ...conductor,
-      ...loadEdges,
-      ...meterEdges,
+      ...resistiveBranches,
       ...switches
         .filter((p) => !p.closed)
         .map((p) => ({ a: p.id + '.a', b: p.id + '.b', key: p.id, weight: 1000 })),

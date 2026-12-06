@@ -40,16 +40,33 @@ export type Piece = Point & {
   closed: boolean
   rotation?: 270
   flipped?: boolean
+  bladeBelow?: boolean
+  sourceSymbol?: 'plates' | 'dc'
+  excludeBurnout?: boolean
+  meterPolarity?: 'unmarked' | 'specified'
   setting?: number
   params?: PartParams
+  auxiliary?: boolean
+  nodeLabel?: string
 }
 export type Wire = [string, string]
+export type InquiryStep = {
+  question: string
+  answer: string
+  options?: string[]
+  alternatives?: string[]
+  retry: string
+  hints: string[]
+  clueIds?: string[]
+  evidenceIds?: string[]
+}
 export type InquiryPrediction = {
   choice: string
   reason?: string
   submittedAt: number
   beforeLitLamps: string[]
   beforeClosed: Record<string, boolean>
+  beforeWires?: string[]
 }
 export type InquiryPrompt = {
   question: string
@@ -63,6 +80,11 @@ export type InquiryPrompt = {
   blindTest?: boolean
   explained?: boolean
   explanationNote?: string
+  steps?: InquiryStep[]
+  answers?: string[]
+  coachNote?: string
+  thenPredict?: boolean
+  checkedAfterPrediction?: boolean
 }
 export type RealLabSymptom =
   | 'all_off'
@@ -89,6 +111,7 @@ export type CircuitGraph = {
   parts: Piece[]
   wires: Wire[]
   currentLabels?: Record<string, string>
+  auxiliaryWires?: string[]
   checked: boolean
   changes?: { parts: string[]; wires: string[]; removedParts: string[]; removedWires: Wire[] }
   focus?: string
@@ -107,6 +130,17 @@ export const emptyWorkspace = (): Workspace => ({ active: 0, version: 0, graphs:
 export const isSupply = (p: Piece) => p.kind === 'ac' || p.kind === 'cell'
 export const terminals = (p: Piece) => portsFor(p.kind).map((_, i) => p.id + '.' + 'abcde'[i])
 export const pairKey = (a: string, b: string) => [a, b].sort().join('|')
+export function isAuxiliaryWire(
+  wire: Wire,
+  parts: readonly Piece[],
+  auxiliaryWires?: readonly string[]
+): boolean {
+  if (auxiliaryWires?.includes(pairKey(wire[0], wire[1]))) {
+    return true
+  }
+  const auxIds = new Set(parts.filter((p) => p.auxiliary).map((p) => p.id))
+  return auxIds.has(wire[0].split('.')[0]) || auxIds.has(wire[1].split('.')[0])
+}
 export function labelsOnWires(labels: CircuitGraph['currentLabels'], wires: Wire[]) {
   if (!labels) {
     return undefined
@@ -117,38 +151,69 @@ export function labelsOnWires(labels: CircuitGraph['currentLabels'], wires: Wire
 export function newPiece(kind: Kind, id: string, position: Point): Piece {
   return { id, kind, ...position, name: partNames[kind], closed: kind !== 'switch' }
 }
+const partIdPrefixes: Partial<Record<Kind, string>> = {
+  cell: 'E',
+  ac: 'E',
+  switch: 'S',
+  lamp: 'L',
+  junction: 'J',
+  resistor: 'R',
+  resistanceBox: 'Rx',
+  buzzer: 'BZ',
+  rheostat: 'Rp',
+  ammeter: 'A',
+  voltmeter: 'V',
+  capacitor: 'C',
+  inductor: 'L',
+  transformer: 'T',
+  motor: 'M',
+  galvanometer: 'G',
+  thermistor: 'Rt',
+  photoresistor: 'Rl',
+  fuse: 'F',
+  relay: 'K',
+  changeover: 'S',
+}
 export function nextId(parts: Piece[], kind: Kind) {
-  const prefix =
-    (
-      {
-        cell: 'E',
-        ac: 'E',
-        switch: 'S',
-        lamp: 'L',
-        junction: 'J',
-        resistor: 'R',
-        resistanceBox: 'Rx',
-        buzzer: 'BZ',
-        rheostat: 'Rp',
-        ammeter: 'A',
-        voltmeter: 'V',
-        capacitor: 'C',
-        inductor: 'L',
-        transformer: 'T',
-        motor: 'M',
-        galvanometer: 'G',
-        thermistor: 'Rt',
-        photoresistor: 'Rl',
-        fuse: 'F',
-        relay: 'K',
-        changeover: 'S',
-      } as Partial<Record<Kind, string>>
-    )[kind] ?? 'D'
+  const prefix = partIdPrefixes[kind] ?? 'D'
   let i = 1
   while (parts.some((p) => p.id === prefix + i)) {
     i++
   }
   return prefix + i
+}
+
+/** Keep original drawing symbols and net IDs intact when assigning display labels to generic model IDs. */
+export function partDisplayAliases(parts: Piece[]): Map<string, string> {
+  const used = new Set(parts.map(p => p.id))
+  const aliases = new Map<string, string>()
+  const conflicts: { id: string; prefix: string }[] = []
+  const candidates = parts.filter(p => p.kind !== 'junction' && p.id.startsWith(p.kind))
+  candidates.sort((a, b) => a.id.localeCompare(b.id))
+  for (const { id, kind } of candidates) {
+    const suffix = id.slice(kind.length)
+    const prefix = partIdPrefixes[kind]
+    if (!prefix || !/^[1-9]\d*$/.test(suffix)) {
+      continue
+    }
+    const symbol = prefix + suffix
+    if (used.has(symbol)) {
+      conflicts.push({ id, prefix })
+    } else {
+      aliases.set(id, symbol)
+      used.add(symbol)
+    }
+  }
+  // Reserve every available original number before numbering parts with a conflicting symbol.
+  for (const { id, prefix } of conflicts) {
+    let i = 1
+    while (used.has(prefix + i)) {
+      i++
+    }
+    aliases.set(id, prefix + i)
+    used.add(prefix + i)
+  }
+  return aliases
 }
 export function partInsets(kind: Kind, rotation?: 270) {
   if (kind === 'junction') {
@@ -561,6 +626,9 @@ export function applyEdits(original: CircuitGraph, edits: Edit[], { pruneDanglin
     parts = parts.filter(p => !removed.has(p))
   }
   const onlyMoved = edits.every((e) => e.op === 'move')
+  const guide = original.inquiry
+  const verifyingPrediction = guide?.thenPredict && guide.answers?.length === guide.steps?.length &&
+    edits.every(e => e.op === 'set')
   return markChanges(original, {
     ...original,
     parts,
@@ -570,6 +638,7 @@ export function applyEdits(original: CircuitGraph, edits: Edit[], { pruneDanglin
       : {}),
     checked,
     ...(onlyMoved ? {} : { focus: undefined, explanation: undefined }),
+    ...(guide?.steps && !onlyMoved && !verifyingPrediction ? { inquiry: undefined } : {}),
   })
 }
 

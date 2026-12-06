@@ -134,6 +134,11 @@ export type FileBlockParam = {
   source: { type: 'file'; file_id: string }
 }
 
+export type ImageDetailBlock = {
+  type: 'image'
+  source: { type: 'base64'; media_type: 'image/jpeg'; data: string }
+}
+
 /** 接口接受的调用块；历史只回传 kind 为 read_link 的调用 */
 export type ServerToolUseBlockParam = Pick<
   ServerToolUseBlock,
@@ -184,7 +189,7 @@ export type MessageParam =
   | { role: 'latest_reminder'; content: string }
   | {
       role: 'user'
-      content: string | (FileBlockParam | TextBlockParam | ToolResultBlockParam)[]
+      content: string | (FileBlockParam | ImageDetailBlock | TextBlockParam | ToolResultBlockParam)[]
     }
   | { role: 'assistant'; content: AssistantBlockParam[] }
 
@@ -201,10 +206,11 @@ export type DeepseekReadUrlTool = {
 }
 
 export type CreateMessageRequest = {
-  model: ChatModel
+  model: string
   system: string
   messages: MessageParam[]
   thinking: { type: 'enabled' | 'disabled' }
+  output_config?: { effort: 'low' }
   tools: (DeepseekWebSearchTool | DeepseekReadUrlTool | ClientToolDefinition)[]
   safety_check: { level: 'high' }
   title?: { enabled: boolean }

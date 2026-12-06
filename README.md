@@ -4,11 +4,23 @@
 
 [下载单文件演示版](https://github.com/mirtabesy821-source/circuit-lab/raw/refs/heads/main/循图问电.html)。保存后双击 HTML 即可手动搭电路。AI 画图和追问需要联网，并在设置中填写自己的 DeepSeek API Key。
 
-`integrate/lesson-01` 是演示版的源码分支。推送更新后，GitHub Actions 从该分支构建，并把同一份 HTML 写入开发分支和 `main`。上方的下载链接始终指向 `main`。
+`main` 是完整源码入口，包含网页版、课堂实验、小路助手及三套开发板固件。首次下载或开始开发时使用这个分支。
 
 一个为初中物理《串联和并联》设计的个人项目，基于 [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo)。学生用中文描述电路，在同一画布查看电路图和实物电路示意图，并操作开关观察两灯电路或家庭用电的闭合通路。
 
 [系统架构、开发顺序与上线验收](docs/系统架构.md) · [聊天底座中文说明](README.zh-CN.md)
+
+## 仓库导航
+
+| 要做什么 | 从哪里开始 |
+| --- | --- |
+| 修改原站首页、小路和语音交互 | [小路网页源文件](循图问电-动态助手.html)，构建时生成首页和下载版 |
+| 修改独立画布工作区和小屏布局 | [前端源码](src/)，本地预览路径为 `/workspace.html` |
+| 修改课堂电路规则或回归用例 | [教学云函数](cloudfunctions/middle-school-circuits/) · [网页测试](tests/) |
+| 让 USB 语音板控制网页 | [语音板固件及接入说明](firmware/voice-board-3.5b/README.md) |
+| 在 ESP32-S3 3.5B 上使用电路实验 | [USB 镜像显示与触控](firmware/esp32-35b/) · [独立运行的电路实验固件](firmware/standalone-35b/) |
+
+队友的功能分支先合入 `hackathon` 做比赛验收，`integrate/lesson-01` 用于发布原站。发布工作流会同步 `main` 上的下载文件。每轮发布后，再将已验收的发布提交合入 `main`，同步源码、测试和素材。可用 `git log --oneline origin/main..origin/integrate/lesson-01` 检查还有哪些发布提交待合入。
 
 ## 本地运行
 
@@ -30,12 +42,21 @@ pnpm dev
 ```sh
 pnpm type
 pnpm lint
+pnpm test
 pnpm build
 ```
 
-本机运行 `pnpm dev` 时，保存前端改动会刷新仓库根目录的 `循图问电.html`。`pnpm build` 会生成同一份单文件和 `dist/` 网站。需要额外的本地副本时，在忽略提交的 `.env.standalone` 中设置 `HTML_COPY_PATH` 为目标 HTML 的绝对路径。
+本地预览、原站首页和下载文件使用同一份 `循图问电-动态助手.html`。修改小路时编辑这份原页。`pnpm build` 会将其原样写入 `dist/index.html` 和 `循图问电.html`。从 `src/` 构建的工作区继续通过 `/workspace.html` 访问。需要额外的本地副本时，在忽略提交的 `.env.standalone` 中设置 `HTML_COPY_PATH` 为目标 HTML 的绝对路径。
 
-`integrate/lesson-01` 是演示版的源码分支。推送更新后，GitHub Actions 从该分支构建，并把同一份 HTML 写入开发分支和 `main`。上方的下载链接始终指向 `main`。
+## 网页语音对话
+
+通过 HTTPS 或 localhost 打开网页，点击小路并允许麦克风访问即可语音交流。可以拖动小路换位置，语音提问或请它操作当前电路。在小路的设置中可开启朗读，或调整是否走动。关麦会释放麦克风。普通语音提问保留输入框中的草稿和待发附件。
+
+小路支持浏览器原生语音识别及 DeepSeek ASR。使用云端识别需配置 DeepSeek API Key；模型回答使用设置中选定的聊天服务，朗读使用浏览器的系统语音。
+
+## USB 语音板
+
+网页画布可独立使用。要用 ESP32-S3-Touch-LCD-3.5B 语音改图，请在电脑 Chrome/Edge 通过 HTTPS 或 localhost 打开网页，从顶栏「连接语音板」选择已运行配套协议固件的设备。按住说话、松开后自动转写并修改当前电路，指代不清时先选择元件，整句改动可一键撤销。浏览器不支持 Web Serial 时，面板会显示兼容提示，画布仍可正常搭建。详见[接入协议与使用说明](docs/USB语音板接入.md)及[配套固件源码](firmware/voice-board-3.5b/README.md)。
 
 ## 中学物理绘图技能
 

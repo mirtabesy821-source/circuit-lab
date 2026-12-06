@@ -8,7 +8,7 @@ import {
   IconSettingsOutline16,
   NewChatIcon,
 } from '../base/icons.js'
-import { setSiderCollapsed } from '../../services/settings.js'
+import { setSiderCollapsed, useSettings } from '../../services/settings.js'
 import { openAccount, useAccount } from '../../services/account.js'
 import { groupSessions, type HistoryGrouping } from '../../services/chat/sessionGroups.js'
 import { newChat, removeSession, useChatStore } from '../../services/chat/store.js'
@@ -39,6 +39,7 @@ const readInitialGrouping = (): HistoryGrouping => {
 /** 展开的侧边栏：名称与收起按钮、开启新对话、按时间/知识点/类型分组的会话列表、底部设置；移动端放在抽屉里，收起按钮关闭抽屉 */
 export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const t = useTranslate()
+  const locale = useSettings((state) => state.locale)
   const email = useAccount((state) => state.session?.email)
   const sessions = useChatStore((state) => state.sessions)
   const activeId = useChatStore((state) => state.activeId)
@@ -66,8 +67,8 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
     const matches = sessions.filter((session) =>
       (session.title || t('untitledChat')).toLocaleLowerCase().includes(term)
     )
-    return groupSessions(matches, now, t, grouping)
-  }, [sessions, query, now, t, grouping])
+    return groupSessions(matches, now, t, grouping, locale)
+  }, [sessions, query, now, t, grouping, locale])
   const [deleting, setDeleting] = useState<SessionSummary | null>(null)
   const [deletePending, setDeletePending] = useState(false)
 
@@ -174,6 +175,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
                 type="button"
                 className={styles.sectionHeader}
                 data-tone={group.tone}
+                data-calendar={grouping === 'time' || undefined}
                 aria-expanded={!collapsed.has(group.key)}
                 onClick={() =>
                   setCollapsed((current) => {

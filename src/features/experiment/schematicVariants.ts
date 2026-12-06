@@ -9,6 +9,15 @@ import {
   type Piece,
   type Wire,
 } from './editorGraph.js'
+import {
+  findShuntVoltmeters,
+  readNets,
+  reverseRow,
+  stripShunts,
+  type Net,
+  type Step,
+  type ShuntVoltmeter,
+} from './layoutTopology.js'
 import { compactCircuitLayout, layoutTextbookCircuit } from './textbookLayout.js'
 import { routeCircuit } from './wireRoute.js'
 
@@ -19,66 +28,6 @@ export type SchematicVariant = {
   graph: CircuitGraph
 }
 
-type Net = { devices: Piece[]; junctions: Piece[] }
-type Step = { part: Piece; left: Net; right: Net; reversed: boolean }
-type ShuntVoltmeter = { meter: Piece; target: Piece }
-
-function readNets(graph: CircuitGraph) {
-  const neighbors = Object.fromEntries(
-    graph.parts.flatMap((p) => terminals(p).map((pin) => [pin, [] as string[]] as const))
-  )
-  for (const [a, b] of graph.wires) {
-    if (!neighbors[a] || !neighbors[b]) {
-      return undefined
-    }
-    neighbors[a].push(b)
-    neighbors[b].push(a)
-  }
-  const netAt: Record<string, Net> = Object.create(null)
-  for (const pin of Object.keys(neighbors)) {
-    if (netAt[pin]) {
-      continue
-    }
-    const net: Net = { devices: [], junctions: [] }
-    const queue = [pin]
-    netAt[pin] = net
-    for (const member of queue) {
-      for (const other of neighbors[member]) {
-        if (!netAt[other]) {
-          queue.push(other)
-          netAt[other] = net
-        }
-      }
-    }
-  }
-  for (const p of graph.parts) {
-    const [a, b] = terminals(p)
-    const left = netAt[a]
-    if (p.kind === 'junction') {
-      if (neighbors[a].length < 2) {
-        return undefined
-      }
-      left.junctions.push(p)
-    } else {
-      const right = netAt[b]
-      if (left === right) {
-        return undefined
-      }
-      left.devices.push(p)
-      right.devices.push(p)
-    }
-  }
-  return netAt
-}
-
-const reverseStepRow = (row: Step[]): Step[] =>
-  [...row].reverse().map((s) => ({
-    part: s.part,
-    left: s.right,
-    right: s.left,
-    reversed: !s.reversed,
-  }))
-
 function analyzeSeriesParallel(graph: CircuitGraph) {
   const devices = graph.parts.filter((p) => p.kind !== 'junction')
   const supplies = devices.filter(isSupply)
@@ -88,30 +37,6 @@ function analyzeSeriesParallel(graph: CircuitGraph) {
   const netAt = readNets(graph)
   if (!netAt) {
     return undefined
-  }
-  const findShunts = (): ShuntVoltmeter[] => {
-    const paired: ShuntVoltmeter[] = []
-    const used = new Set<string>()
-    for (const v of devices) {
-      if (v.kind !== 'voltmeter') {
-        continue
-      }
-      const va = netAt[v.id + '.a'],
-        vb = netAt[v.id + '.b']
-      const candidates = devices.filter((d) => {
-        if (isSupply(d) || d.kind === 'switch' || d.kind === 'voltmeter') {
-          return false
-        }
-        const da = netAt[d.id + '.a'],
-          db = netAt[d.id + '.b']
-        return (da === va && db === vb) || (da === vb && db === va)
-      })
-      if (candidates.length === 1 && !used.has(candidates[0].id)) {
-        used.add(candidates[0].id)
-        paired.push({ meter: v, target: candidates[0] })
-      }
-    }
-    return paired
   }
   const extract = (coreDevices: Piece[], coreNetAt: Record<string, Net>) => {
     const nets = [...new Set(Object.values(coreNetAt))]
@@ -181,35 +106,16 @@ function analyzeSeriesParallel(graph: CircuitGraph) {
     const flipRows = supplyRow.some((s) => s.part === supply && s.reversed)
     return {
       kind: 'parallel' as const,
-      branches: flipRows ? branches.map(reverseStepRow) : branches,
-      supplyRow: flipRows ? reverseStepRow(supplyRow) : supplyRow,
+      branches: flipRows ? branches.map(reverseRow) : branches,
+      supplyRow: flipRows ? reverseRow(supplyRow) : supplyRow,
       supply,
     }
   }
 
-  let shunts = findShunts()
+  let shunts = findShuntVoltmeters(devices, netAt)
   let parsed
   if (shunts.length > 0) {
-    const meterSet = new Set(shunts.map((s) => s.meter))
-    const coreDevices = devices.filter((d) => !meterSet.has(d))
-    const cloned = new Map<Net, Net>()
-    for (const net of new Set(Object.values(netAt))) {
-      cloned.set(net, {
-        devices: net.devices.filter((d) => !meterSet.has(d)),
-        junctions: net.junctions,
-      })
-    }
-    const coreNetAt: Record<string, Net> = Object.create(null)
-    for (const [pin, net] of Object.entries(netAt)) {
-      const id = pin.slice(0, pin.indexOf('.'))
-      if (shunts.some((s) => s.meter.id === id)) {
-        continue
-      }
-      const mapped = cloned.get(net)
-      if (mapped) {
-        coreNetAt[pin] = mapped
-      }
-    }
+    const { coreDevices, coreNetAt } = stripShunts(devices, netAt, shunts)
     parsed = extract(coreDevices, coreNetAt)
     if (!parsed) {
       shunts = []
@@ -373,7 +279,7 @@ function buildRowLayout(
   netAt: Record<string, Net>,
   reverseHorizontal = false
 ): CircuitGraph {
-  const orderedRows = reverseHorizontal ? rows.map(reverseStepRow) : rows
+  const orderedRows = reverseHorizontal ? rows.map(reverseRow) : rows
   const columns = Math.max(...orderedRows.map((r) => r.length))
   const spacing = 156
   const railSpan = Math.max(RIGHT_RAIL - LEFT_RAIL, 200 + spacing * (columns - 1))
@@ -656,7 +562,11 @@ export function generateSchematicVariants(graph: CircuitGraph): SchematicVariant
       graph,
     },
   ]
-  if (graph.parts.filter((p) => p.kind !== 'junction').length < 2 || graph.wires.length < 2) {
+  if (
+    graph.parts.some((p) => p.auxiliary) ||
+    graph.parts.filter((p) => p.kind !== 'junction').length < 2 ||
+    graph.wires.length < 2
+  ) {
     return variants
   }
   const seen = new Set<string>([visualSignature(graph)])
@@ -713,14 +623,14 @@ export function generateSchematicVariants(graph: CircuitGraph): SchematicVariant
       if (first >= 0) {
         const loadRow = parsed.loop.slice(first, last + 1)
         const supplyRow: Step[] = [
-          ...reverseStepRow(parsed.loop.slice(0, first)),
+          ...reverseRow(parsed.loop.slice(0, first)),
           {
             part: parsed.supply,
             left: parsed.pos,
             right: parsed.neg,
             reversed: false,
           },
-          ...reverseStepRow(parsed.loop.slice(last + 1)),
+          ...reverseRow(parsed.loop.slice(last + 1)),
         ]
         pushIfValid(
           'top_supply_flipped',

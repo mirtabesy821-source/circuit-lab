@@ -54,6 +54,24 @@ export const isRetryableApiError = (error: unknown): boolean => {
   )
 }
 
+export function isTransientGenerationError(error: unknown): error is ApiError {
+  if (!(error instanceof ApiError)) {
+    return false
+  }
+  const incomplete = /failed to generate a complete response/i.test(error.message)
+  switch (error.kind) {
+    case 'network':
+    case 'interrupted':
+      return true
+    case 'http':
+      return (error.status ?? 0) >= 500 || (incomplete && (error.status === 400 || error.status === 422))
+    case 'stream':
+      return incomplete || ['api_error', 'overloaded_error', 'timeout_error'].includes(error.providerType ?? '')
+    default:
+      return false
+  }
+}
+
 /** 服务端判定附件失效的情况：本地有原件时重新上传即可自愈 */
 export type FileErrorCode = 'fileIdMissing' | 'fileDataMissing' | 'invalidFileId'
 

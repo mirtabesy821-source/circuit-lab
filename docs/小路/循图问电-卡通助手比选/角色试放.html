@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>循图问电 · 卡通助手比选</title>
+<style>
+  :root { font: 15px/1.5 system-ui, "Microsoft YaHei", sans-serif; color: #202737; background: #f4f6fa; --brand: #3964fe; --line: #e1e5ee; --muted: #61666b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { max-width: 1140px; margin: auto; padding: 24px clamp(12px, 4vw, 40px) 32px; }
+  h1 { margin: 0 0 12px; font-size: clamp(21px, 3vw, 28px); }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
+  .choices { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .choice { padding: 5px 8px 8px; background: #fff; border: 1px solid var(--line); border-radius: 10px; }
+  .choice[aria-pressed="true"] { background: #edf3fe; border-color: var(--brand); color: #2449be; }
+  .thumb { display: block; width: min(100%, 100px); height: 66px; margin: auto; }
+  .pose { background-size: 200% auto; background-repeat: no-repeat; background-position: left top; }
+  .scene { background: #fff; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  .scene header { display: flex; align-items: center; justify-content: space-between; padding: 12px 18px; border-bottom: 1px solid var(--line); }
+  .scene header span { font-size: 13px; color: var(--muted); }
+  .workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(245px, 30%); }
+  .board { padding: 16px; min-width: 0; background: #f9fafb; }
+  .board-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; }
+  .board-toolbar span:first-child { padding: 4px 9px; background: #edf3fe; color: #2449be; border-radius: 5px; }
+  #lamps { color: var(--muted); }
+  canvas { display: block; width: min(100%, 650px); height: auto; margin: 8px auto 0; }
+  .chat { min-width: 0; padding: 16px; border-inline-start: 1px solid var(--line); }
+  .chat h2 { font-size: 14px; margin: 0; }
+  .character { width: min(100%, 184px); aspect-ratio: 1; margin: 10px auto 4px; }
+  .character[data-demo="true"] { background-position: right top; }
+  .question { margin: 8px 0; padding: 8px 10px; background: #edf3fe; border-radius: 9px; font-size: 14px; }
+  .reply { display: flex; gap: 8px; min-height: 50px; font-size: 14px; }
+  .avatar { width: 35px; height: 35px; flex: 0 0 auto; border-radius: 50%; background-color: #edf3fe; background-size: 380% auto; background-position: 14% 29%; }
+  .reply p { margin: 3px 0; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .actions button { border: 1px solid var(--line); padding: 6px 10px; background: #fff; border-radius: 7px; font-size: 13px; }
+  .actions .primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+  .actions button[hidden] { display: none; }
+  @media (max-width: 650px) {
+    .choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .workspace { grid-template-columns: 1fr; }
+    .chat { border-inline-start: 0; border-top: 1px solid var(--line); }
+    .character { width: 152px; }
+  }
+</style>
+<main>
+  <h1>循图问电 · 卡通助手比选</h1>
+  <div class="choices" role="group" aria-label="选择候选角色">
+    <button class="choice" type="button" aria-pressed="true" data-image="01-圆脸Q版.png"><span class="pose thumb" aria-hidden="true"></span>01 圆脸 Q 版</button>
+    <button class="choice" type="button" aria-pressed="false" data-image="02-暖色漫画.png"><span class="pose thumb" aria-hidden="true"></span>02 暖色漫画</button>
+    <button class="choice" type="button" aria-pressed="false" data-image="03-扁平卡通.png"><span class="pose thumb" aria-hidden="true"></span>03 扁平卡通</button>
+    <button class="choice" type="button" aria-pressed="false" data-image="04-粉彩卡通.png"><span class="pose thumb" aria-hidden="true"></span>04 粉彩卡通</button>
+  </div>
+  <section class="scene" aria-label="网页试放">
+    <header><strong>循图问电</strong><span>网页试放 · 两灯并联</span></header>
+    <div class="workspace">
+      <section class="board" aria-label="电路画布">
+        <div class="board-toolbar"><span>电路图</span><span id="lamps" role="status"></span></div>
+        <canvas id="circuit" width="620" height="380">两盏灯并联，由一个干路总开关控制。</canvas>
+      </section>
+      <section class="chat" aria-label="实验助手">
+        <h2>实验助手</h2>
+        <div class="pose character" id="character" aria-hidden="true"></div>
+        <p class="question">合上总开关，两盏灯会一起亮吗？</p>
+        <div class="reply">
+          <div class="pose avatar" id="avatar" aria-hidden="true"></div>
+          <p id="reply" aria-live="polite"></p>
+        </div>
+        <div class="actions">
+          <button class="primary" id="demo" type="button">演示合上开关</button>
+          <button id="reset" type="button" hidden>回到提问</button>
+        </div>
+      </section>
+    </div>
+  </section>
+</main>
+<script>
+  const choices = [...document.querySelectorAll('.choice')];
+  const character = document.getElementById('character');
+  const avatar = document.getElementById('avatar');
+  const lamps = document.getElementById('lamps');
+  const reply = document.getElementById('reply');
+  const demo = document.getElementById('demo');
+  const reset = document.getElementById('reset');
+  const canvas = document.getElementById('circuit');
+  const ctx = canvas.getContext('2d');
+
+  function select(choice) {
+    for (const option of choices) option.setAttribute('aria-pressed', String(option === choice));
+    character.style.backgroundImage = choice.firstElementChild.style.backgroundImage;
+    avatar.style.backgroundImage = character.style.backgroundImage;
+  }
+
+  for (const choice of choices) {
+    choice.firstElementChild.style.backgroundImage = `url("${choice.dataset.image}")`;
+    choice.addEventListener('click', () => select(choice));
+  }
+
+  function line(points) {
+    ctx.beginPath();
+    ctx.moveTo(...points[0]);
+    for (const point of points.slice(1)) ctx.lineTo(...point);
+    ctx.stroke();
+  }
+
+  function circle(x, y, radius, fill) {
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, 2 * Math.PI);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  function drawCircuit(closed) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = '#34415b';
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    line([[285, 68], [100, 68], [100, 320], [291, 320]]);
+    line([[347, 68], [520, 68], [520, 320], [307, 320]]);
+    line([[285, 68], [closed ? 347 : 338, closed ? 68 : 44]]);
+    circle(285, 68, 4, '#fff');
+    circle(347, 68, 4, '#fff');
+    line([[291, 302], [291, 338]]);
+    line([[307, 309], [307, 331]]);
+    ctx.font = '17px system-ui, Microsoft YaHei, sans-serif';
+    ctx.fillStyle = '#43454a';
+    ctx.fillText('总开关', 287, 30);
+    for (const [index, y] of [143, 230].entries()) {
+      line([[100, y], [289, y]]);
+      line([[331, y], [520, y]]);
+      circle(100, y, 3, '#34415b');
+      circle(520, y, 3, '#34415b');
+      circle(310, y, 21, closed ? '#ffe189' : '#fff');
+      line([[296, y - 14], [324, y + 14]]);
+      line([[324, y - 14], [296, y + 14]]);
+      ctx.fillStyle = '#43454a';
+      ctx.fillText(`L${index + 1}`, 341, y - 12);
+    }
+  }
+
+  function showDemo(active) {
+    character.dataset.demo = String(active);
+    lamps.textContent = active ? 'L1 亮 · L2 亮' : 'L1 灭 · L2 灭';
+    reply.textContent = active ? '开关合上了，两条支路各自形成闭合通路，两盏灯都亮了。' : '先猜一下，再合上总开关验证。';
+    demo.hidden = active;
+    reset.hidden = !active;
+    drawCircuit(active);
+  }
+
+  demo.addEventListener('click', () => { showDemo(true); reset.focus(); });
+  reset.addEventListener('click', () => { showDemo(false); demo.focus(); });
+  select(choices[0]);
+  showDemo(false);
+</script>
+</html>

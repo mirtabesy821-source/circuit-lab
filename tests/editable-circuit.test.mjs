@@ -321,6 +321,47 @@ test('DC diodes respect polarity, capacitors block steady current and ideal coil
   assert.deepEqual([...result.schematic], ['T'])
 })
 
+test('a finite-resistance meter completes a forward diode branch', () => {
+  for (const [kind, diodeResistance] of [['diode', 0], ['led', 10]]) {
+    for (const [meterKind, resistance] of [['ammeter', 2], ['voltmeter', 100]]) {
+      const graph = assemble([['cell', 'E'], [kind, 'D'], ['resistor', 'R'], [meterKind, 'M']], [
+        ['E.a', 'D.a'], ['D.b', 'R.a'], ['R.b', 'M.a'], ['M.b', 'E.b'],
+      ])
+      const measured = inspectCircuit(applyEdits(graph, [
+        { op: 'configure', id: 'M', params: { internalResistance: resistance } },
+      ]))
+      const expected = 3 / (10 + resistance + diodeResistance)
+      assert.ok(Math.abs(measured.metrics.get('R').current - expected) < 1e-6, kind + ' + ' + meterKind)
+    }
+  }
+})
+
+test('reverse-biased diodes sustain voltage with zero current and power', () => {
+  for (const kind of ['diode', 'led']) {
+    const graph = seriesWithLamp(kind, 'X.b', 'X.a')
+    const result = inspectCircuit(graph)
+    const diode = result.metrics.get('X')
+    assert.equal(diode.signedVoltage, -3)
+    assert.equal(diode.signedCurrent, 0)
+    assert.equal(diode.power, 0)
+    assert.equal(result.live.has('X'), false)
+  }
+})
+
+test('a voltmeter across an open fuse agrees with the fuse voltage', () => {
+  const graph = assemble([['cell', 'E'], ['fuse', 'F'], ['resistor', 'R'], ['voltmeter', 'V']], [
+    ['E.a', 'F.a'], ['F.b', 'R.a'], ['R.b', 'E.b'], ['V.a', 'F.a'], ['V.b', 'F.b'],
+  ])
+  for (const edit of [set('F', false), { op: 'configure', id: 'F', params: { maxCurrent: 0.1 } }]) {
+    const result = inspectCircuit(applyEdits(graph, [edit]))
+    assert.equal(result.metrics.get('V').voltage, 3)
+    assert.equal(result.metrics.get('F').voltage, 3)
+    assert.equal(result.metrics.get('F').current, 0)
+    assert.equal(result.metrics.get('F').power, 0)
+  }
+  assert.equal(inspectCircuit(graph).metrics.get('F').voltage, 0)
+})
+
 test('resistance settings change the branch and distinguish wiper, fixed and shorted ends', () => {
   const pot = assemble([['cell','E'], ['rheostat','X'], ['voltmeter','V']], [
     ['E.a','X.a'], ['X.b','E.b'], ['V.a','X.c'], ['V.b','X.b'],
@@ -521,6 +562,17 @@ test('a manual open return receives an exact, verified repair and unchanged comp
   assert.deepEqual(inspectCircuit(fixed).findings, [])
   assert.equal(inspectCircuit(fixed).live.has('L1'), true)
   assert.equal(graph.wires.length, 2)
+})
+
+test('parallel lamps with an open supply switch are dark without a bypass', () => {
+  const graph = assemble([['cell','E'], ['switch','S'], ['lamp','P'], ['lamp','Q'], ['ammeter','A'], ['voltmeter','V']], [
+    ['E.a','S.a'], ['S.b','P.a'], ['P.a','V.a'], ['V.a','Q.a'], ['E.b','V.b'], ['V.b','P.b'], ['P.b','A.b'], ['A.a','Q.b'],
+  ])
+  const initial = inspectCircuit(graph)
+  assert.equal(initial.findings.some(f => f.id.startsWith('bypass:')), false)
+  assert.equal(initial.live.size, 0)
+  const on = inspectCircuit(applyEdits(graph, [set('S', true)]))
+  assert.ok(on.live.has('P') && on.live.has('Q') && on.metrics.get('A').current > 0)
 })
 
 test('a jumper around two series lamps bypasses the entire branch while the first lamp stays lit', () => {

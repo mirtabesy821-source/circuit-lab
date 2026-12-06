@@ -1,16 +1,28 @@
 import { VIEW_WIDTH, type Point } from './board.js'
 import { portsFor, RHEOSTAT_WIPER_Y } from './teachingParts.js'
-import { terminals, type Piece, type Wire } from './editorGraph.js'
+import { partInsets, terminals, type Piece, type Wire } from './editorGraph.js'
 import { captionBounds, planPartCaptions } from './partCaption.js'
 
 type Segment = { a: Point; b: Point }
 type Box = { left: number; right: number; top: number; bottom: number; pin?: string }
+type PreviewObstacle = Box | (Box & { segment: Segment; wire: Wire })
 type Path = { points: Point[]; segments: Segment[]; cost: number; blocked: boolean }
 type Track = { wire: Wire; options: Path[] }
 const same = (a: Point, b: Point) => a.x === b.x && a.y === b.y
 const length = (a: Point, b: Point) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y)
 const between = (n: number, a: number, b: number) => n >= Math.min(a, b) && n <= Math.max(a, b)
 const pointAt = (p: Point) => p.x + ' ' + p.y
+
+export function routingSheet(parts: readonly Piece[]) {
+  let width = VIEW_WIDTH, height = 235
+  for (const p of parts) {
+    const inset = partInsets(p.kind, p.rotation)
+    // Leave room beyond the last terminal for the router's outer return tracks.
+    width = Math.max(width, p.x + inset.right + 32)
+    height = Math.max(height, p.y + inset.bottom + 16)
+  }
+  return { width, height }
+}
 
 export function nearestWirePoint(points: Point[], target: Point, radius = Infinity) {
   let nearest: { point: Point; direction: Point; distance: number } | undefined
@@ -133,43 +145,56 @@ function inBox({ a, b }: Segment, box: Box) {
 
 // Compare a few orthogonal corridors per pointer event. The full router can refine crossings on release.
 function previewPath(
-  a: Point, b: Point, wire: Wire, boxesAlong: (s: Segment) => Box[], height: number, width: number
+  a: Point, b: Point, wire: Wire, boxesAlong: (s: Segment) => PreviewObstacle[], height: number, width: number
 ): Path {
   const blockers = new Set<Box>()
-  function score(raw: Point[], collect = false): Path {
+  function score(raw: Point[], collect = false) {
     const points = raw.filter((p, i) => !i || !same(p, raw[i - 1]))
     const segments = points.slice(1).map((end, i) => ({ a: points[i], b: end }))
     let cost = 20 * segments.length
     let blocked = false
+    let contact = false
     for (const s of segments) {
       cost += length(s.a, s.b)
       for (const box of boxesAlong(s)) {
-        if ((box.pin && wire.includes(box.pin)) || !inBox(s, box)) {
-          continue
+        if ('segment' in box) {
+          const hit = intersection(s, box.segment)
+          if (hit === undefined || (typeof hit !== 'number' && (
+            (same(a, hit) && box.wire.includes(wire[0])) ||
+            (same(b, hit) && box.wire.includes(wire[1]))
+          ))) {
+            continue
+          }
+          cost += contactPenalty(s, box.segment, hit)
+          contact = true
+        } else {
+          if ((box.pin && wire.includes(box.pin)) || !inBox(s, box)) {
+            continue
+          }
+          cost += 1e7
+          blocked = true
         }
-        cost += 1e6
-        blocked = true
         if (collect) {
           blockers.add(box)
         }
       }
     }
-    return { points, segments, cost, blocked }
+    return { points, segments, cost, blocked, contact }
   }
   let best = score([a, { x: a.x, y: b.y }, b], true)
   function consider(points: Point[], collect = false) {
     const candidate = score(points, collect)
-    if (candidate.cost < best.cost) {
+    if (candidate.blocked !== best.blocked ? !candidate.blocked : candidate.cost < best.cost) {
       best = candidate
     }
   }
-  if (best.blocked && a.x !== b.x && a.y !== b.y) {
+  if ((best.blocked || best.contact) && a.x !== b.x && a.y !== b.y) {
     consider([a, { x: b.x, y: a.y }, b], true)
   }
-  if (best.blocked) {
+  if (best.blocked || best.contact) {
     const obstacles = [...blockers]
-    const xs = [Math.min(...obstacles.map((box) => box.left)) - 8, Math.max(...obstacles.map((box) => box.right)) + 8]
-    const ys = [Math.min(...obstacles.map((box) => box.top)) - 8, Math.max(...obstacles.map((box) => box.bottom)) + 8]
+    const xs = [(a.x + b.x) / 2, Math.min(...obstacles.map((box) => box.left)) - 8, Math.max(...obstacles.map((box) => box.right)) + 8]
+    const ys = [(a.y + b.y) / 2, Math.min(...obstacles.map((box) => box.top)) - 8, Math.max(...obstacles.map((box) => box.bottom)) + 8]
     for (const x of xs) {
       if (x >= 3 && x <= width - 3 && a.y !== b.y) {
         consider([a, { x, y: a.y }, { x, y: b.y }, b])
@@ -185,27 +210,41 @@ function previewPath(
 }
 
 function indexObstacles(boxes: Box[]) {
-  const rows = new Map<number, Box[]>(), columns = new Map<number, Box[]>()
-  const bucket = (value: number) => Math.floor(value / 48)
-  const insert = (index: Map<number, Box[]>, from: number, to: number, box: Box) => {
-    for (let i = bucket(from); i <= bucket(to); i++) {
-      const group = index.get(i)
-      if (group) {
-        group.push(box)
-      } else {
-        index.set(i, [box])
+  function axis(low: 'left' | 'top', high: 'right' | 'bottom') {
+    const groups = new Map<number, PreviewObstacle[]>()
+    const limit = 512
+    const extent = boxes.reduce((n, box) => Math.max(n, Math.abs(box[low]), Math.abs(box[high])), 0)
+    const size = Math.max(48, extent / limit)
+    // A settled detour may extend beyond all current parts. Its outer bucket still uses exact intersection tests.
+    const bucket = (value: number) => Math.max(-limit, Math.min(limit, Math.floor(value / size)))
+    return {
+      at: (value: number) => groups.get(bucket(value)) ?? [],
+      add(box: PreviewObstacle) {
+        const last = bucket(box[high])
+        for (let i = bucket(box[low]); i <= last; i++) {
+          const group = groups.get(i)
+          if (group) {
+            group.push(box)
+          } else {
+            groups.set(i, [box])
+          }
+        }
       }
     }
   }
-  for (const box of boxes) {
-    insert(rows, box.top, box.bottom, box)
-    insert(columns, box.left, box.right, box)
+  const rows = axis('top', 'bottom'), columns = axis('left', 'right')
+  function add(box: PreviewObstacle) {
+    rows.add(box)
+    columns.add(box)
   }
-  return ({ a, b }: Segment) =>
-    (a.y === b.y ? rows.get(bucket(a.y)) : columns.get(bucket(a.x))) ?? []
+  boxes.forEach(add)
+  const along = ({ a, b }: Segment) => a.y === b.y ? rows.at(a.y) : columns.at(a.x)
+  return { add, along }
 }
 
-function optionsFor(start: Point, end: Point, wire: Wire, boxes: Box[], height: number, width: number): Path[] {
+function optionsFor(
+  start: Point, end: Point, wire: Wire, boxes: Box[], height: number, width: number, tight: boolean
+): Path[] {
   const options: Path[] = []
   const seen = new Set<string>()
   const obstacles = boxes.filter((box) => !box.pin || !wire.includes(box.pin))
@@ -271,13 +310,24 @@ function optionsFor(start: Point, end: Point, wire: Wire, boxes: Box[], height: 
     end.y,
     (start.y + end.y) / 2,
   ])
+  if (tight) {
+    yTracks.add(3)
+    yTracks.add(12)
+  }
   for (const b of obstacles) {
     if (b.pin) {
       continue
     }
+    // A narrow channel between two padded symbol or caption boxes can still be open.
+    if (tight) {
+      xTracks.add(Math.max(3, Math.min(width - 3, b.left)))
+      xTracks.add(Math.max(3, Math.min(width - 3, b.right)))
+      yTracks.add(Math.max(3, Math.min(height - 3, b.top)))
+      yTracks.add(Math.max(3, Math.min(height - 3, b.bottom)))
+    }
     xTracks.add(Math.max(3, b.left - 7))
     xTracks.add(Math.min(width - 3, b.right + 7))
-    yTracks.add(Math.max(30, b.top - 6))
+    yTracks.add(Math.max(tight ? 3 : 30, b.top - 6))
     yTracks.add(Math.min(height - 3, b.bottom + 6))
   }
   // Keep the perimeter, endpoint tracks and nearest obstacle corridors on a densely populated board.
@@ -314,7 +364,8 @@ function optionsFor(start: Point, end: Point, wire: Wire, boxes: Box[], height: 
   }
   // Separate conductors that leave collinear terminals or parallel rows on different tracks.
   const levels = (p: Point) => [
-    ...new Set([p.y, Math.max(30, p.y - 12), Math.min(height - 3, p.y + 12)]),
+    ...new Set([p.y, ...(tight ? [Math.max(3, p.y - 30), Math.min(height - 3, p.y + 24)] : []),
+      Math.max(tight ? 3 : 30, p.y - 12), Math.min(height - 3, p.y + 12)]),
   ]
   for (const y of levels(start)) {
     for (const z of levels(end)) {
@@ -329,21 +380,25 @@ function optionsFor(start: Point, end: Point, wire: Wire, boxes: Box[], height: 
   return options.sort((a, b) => a.cost - b.cost)
 }
 
+function contactPenalty(s: Segment, t: Segment, hit: Point | number) {
+  if (typeof hit === 'number') {
+    return 1e6 + hit
+  }
+  const corner = length(s.a, hit) < 7 || length(s.b, hit) < 7 ||
+    length(t.a, hit) < 7 || length(t.b, hit) < 7
+  return corner ? 2e5 : 5e4
+}
+
 // A shared coordinate is a junction only if both wire records identify that exact terminal.
 function contactCost(path: Path, other: Path, shared: Point[]) {
   let cost = 0
   for (const s of path.segments) {
     for (const t of other.segments) {
       const hit = intersection(s, t)
-      if (hit === undefined) {
+      if (hit === undefined || (typeof hit !== 'number' && shared.some((p) => same(p, hit)))) {
         continue
       }
-      if (typeof hit === 'number') {
-        cost += 1e6 + hit
-      } else if (!shared.some((p) => same(p, hit))) {
-        const corner = [s.a, s.b, t.a, t.b].some((p) => length(p, hit) < 7)
-        cost += corner ? 2e5 : 5e4
-      }
+      cost += contactPenalty(s, t, hit)
     }
   }
   return cost
@@ -408,11 +463,11 @@ function detour(
   width: number
 ): Path | undefined {
   const xs = new Set([3, 11, 19, width - 19, width - 11, width - 3, start.x, end.x])
-  const ys = new Set([30, 38, height - 19, height - 11, height - 3, start.y, end.y])
+  const ys = new Set([3, 11, 30, 38, height - 19, height - 11, height - 3, start.y, end.y])
   function tracks(x: number, y: number, offsets: readonly number[]) {
     for (const offset of offsets) {
       xs.add(Math.max(3, Math.min(width - 3, x + offset)))
-      ys.add(Math.max(30, Math.min(height - 3, y + offset)))
+      ys.add(Math.max(3, Math.min(height - 3, y + offset)))
     }
   }
   for (const b of boxes) {
@@ -529,11 +584,20 @@ export function routeCircuit(
         x = p.x + port.x,
         y = p.y + port.y
       pins.set(pin, { x, y })
-      boxes.push({ left: x - 3, right: x + 3, top: y - 3, bottom: y + 3, pin })
+      // Include the short visible lead between the socket and the symbol body.
+      const leadX = p.rotation ? x : x - Math.sign(port.x) * 5
+      const leadY = p.rotation ? y - Math.sign(port.y) * 5 : y
+      boxes.push({
+        left: Math.min(x - 3, leadX), right: Math.max(x + 3, leadX),
+        top: Math.min(y - 3, leadY), bottom: Math.max(y + 3, leadY), pin,
+      })
     }
     if (p.kind !== 'junction') {
-      const top = p.kind === 'rheostat' ? p.y + RHEOSTAT_WIPER_Y : p.y - 30
-      boxes.push({ left: p.x - 34, right: p.x + 34, top, bottom: p.y + 24 })
+      const top = p.kind === 'rheostat' ? RHEOSTAT_WIPER_Y : -30
+      // The body rotates with its leads; captions remain upright on the sheet.
+      boxes.push(p.rotation
+        ? { left: p.x + top, right: p.x + 24, top: p.y - 34, bottom: p.y + 34 }
+        : { left: p.x - 34, right: p.x + 34, top: p.y + top, bottom: p.y + 24 })
       boxes.push(...Object.values(labels.get(p.id) ?? {}).map(captionBounds))
     }
   }
@@ -547,20 +611,41 @@ export function routeCircuit(
   const shared = (i: number, j: number) =>
     wires[i].filter((pin) => wires[j].includes(pin)).map(pinPoint)
   if (options?.fast) {
-    const boxesAlong = indexObstacles(boxes)
-    const paths = wires.map((wire, i) => {
+    const obstacles = indexObstacles(boxes)
+    const paths: Path[] = []
+    const straight: number[] = [], bent: number[] = []
+    const reserve = (path: Path, i: number) => {
+      for (const segment of path.segments) {
+        const { a, b } = segment
+        obstacles.add({
+          left: Math.min(a.x, b.x), right: Math.max(a.x, b.x),
+          top: Math.min(a.y, b.y), bottom: Math.max(a.y, b.y),
+          segment, wire: wires[i],
+        })
+      }
+    }
+    for (const [i, wire] of wires.entries()) {
       const [from, to] = wire
       const a = pinPoint(from), b = pinPoint(to)
       const points = options.settled?.[i]?.points
       if (points && same(points[0], a) && same(points[points.length - 1], b)) {
         const segments = points.slice(1).map((end, j) => ({ a: points[j], b: end }))
-        if (!segments.some((s) => boxesAlong(s).some((box) =>
+        if (!segments.some((s) => obstacles.along(s).some((box) =>
           (!box.pin || !wire.includes(box.pin)) && inBox(s, box)))) {
-          return { points, segments, cost: 0, blocked: false }
+          paths[i] = { points, segments, cost: 0, blocked: false }
+          continue
         }
       }
-      return previewPath(a, b, wire, boxesAlong, height, width)
-    })
+      const pending = a.x === b.x || a.y === b.y ? straight : bent
+      pending.push(i)
+    }
+    // Fixed leads reserve their corridors before any moving lead chooses a bend.
+    paths.forEach(reserve)
+    for (const i of [...straight, ...bent]) {
+      const wire = wires[i]
+      paths[i] = previewPath(pinPoint(wire[0]), pinPoint(wire[1]), wire, obstacles.along, height, width)
+      reserve(paths[i], i)
+    }
     return { pins, labels, measurement, ...renderRoutes(paths, shared, height, width) }
   }
   // Textbook bus layouts already have aligned stubs. Test the entire layout before searching detours.
@@ -600,9 +685,30 @@ export function routeCircuit(
       }),
     }
   }
+  const route = (tight: boolean) => renderRoutes(
+    settlePaths(wires, pinPoint, boxes, shared, height, width, tight), shared, height, width
+  )
+  const ordinary = route(false)
+  const defects = (result: typeof ordinary) => result.routes.reduce(
+    (count, wire) => count + wire.visible.split(' M').length - 1, result.crowded ? 1e6 : 0
+  )
+  const score = defects(ordinary)
+  if (score && wires.length <= 36) {
+    const refined = route(true)
+    if (defects(refined) < score) {
+      return { pins, labels, measurement, ...refined }
+    }
+  }
+  return { pins, labels, measurement, ...ordinary }
+}
+
+function settlePaths(
+  wires: Wire[], pinPoint: (pin: string) => Point, boxes: Box[],
+  shared: (i: number, j: number) => Point[], height: number, width: number, tight: boolean
+) {
   const tracks: Track[] = wires.map((wire) => ({
     wire,
-    options: optionsFor(pinPoint(wire[0]), pinPoint(wire[1]), wire, boxes, height, width),
+    options: optionsFor(pinPoint(wire[0]), pinPoint(wire[1]), wire, boxes, height, width, tight),
   }))
   function plan(order: number[]) {
     const chosen: Path[] = []
@@ -697,6 +803,53 @@ export function routeCircuit(
     }
     // Re-route conflicted wires and perform multi-round rip-up & reroute on residual crossings.
     if (best.total - lowerBound >= 1e4 && wires.length <= 36) {
+      // A clean branch entrance can require shifting a neighboring lead that was
+      // straight and had no crossing of its own in the first layout.
+      const chosen = best.chosen
+      for (const i of tight ? order : []) {
+        const other = order.filter((j) => j !== i)
+        const common = wires.map((_, j) => shared(i, j))
+        if (!other.some((j) => contactCost(chosen[i], chosen[j], common[j]))) {
+          continue
+        }
+        const alternatives = new Map<number, Path[]>()
+        for (const candidate of tracks[i].options) {
+          if (candidate.blocked) {
+            break
+          }
+          const blockers: number[] = []
+          for (const j of other) {
+            if (contactCost(candidate, chosen[j], common[j])) {
+              blockers.push(j)
+              if (blockers.length > 1) {
+                break
+              }
+            }
+          }
+          if (blockers.length > 1) {
+            continue
+          }
+          if (blockers.length) {
+            const [j] = blockers
+            let clear = alternatives.get(j)
+            if (!clear) {
+              const occupied = other.filter((k) => k !== j).map((k) => ({
+                path: chosen[k], common: shared(j, k),
+              }))
+              clear = tracks[j].options.filter((p) => !p.blocked &&
+                occupied.every((o) => !contactCost(p, o.path, o.common)))
+              alternatives.set(j, clear)
+            }
+            const replacement = clear.find((p) => !contactCost(candidate, p, common[j]))
+            if (!replacement) {
+              continue
+            }
+            chosen[j] = replacement
+          }
+          chosen[i] = candidate
+          break
+        }
+      }
       const conflicts = order
         .map((i) => ({
           i,
@@ -794,7 +947,7 @@ export function routeCircuit(
       }
     }
   }
-  return { pins, labels, measurement, ...renderRoutes(best.chosen, shared, height, width) }
+  return best.chosen
 }
 
 function renderRoutes(

@@ -1,3 +1,10 @@
+.circuit,
+.annotation {
+  --change-color: #7541ae;
+}
+.annotation {
+  flex: none;
+}
 .circuit {
   --wire: var(--dsw-alias-label-primary);
   --live: #087a66;
@@ -6,7 +13,13 @@
   --short-pulse: #fde047;
   --blocked-color: #d97706;
   --blocked-pulse: #fde68a;
-  --change-color: #7541ae;
+  --aux-color: #4f6bed;
+  --probe-positive: #c54032;
+  --probe-negative: #2165b5;
+  --probe-branch: #08796d;
+  --target-edge: #985500;
+  --target-fill: #fff0bd;
+  --target-ink: #553100;
   display: grid;
   align-content: start;
   gap: 10px;
@@ -26,14 +39,20 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 6px 12px;
   margin-bottom: 12px;
   padding: 6px 8px;
   background: var(--dsw-alias-bg-base);
   border: 1px solid var(--dsw-alias-border-l1);
   border-radius: 10px;
 }
-.multiBar button {
+.scopeButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.scopeButtons button {
   font: inherit;
   font-size: 12.5px;
   color: var(--dsw-alias-label-secondary);
@@ -43,14 +62,50 @@
   padding: 4px 10px;
   cursor: pointer;
 }
-.multiBar button:hover {
+.scopeButtons button:hover {
   color: var(--dsw-alias-brand-text);
   background: color-mix(in srgb, var(--dsw-alias-brand-primary) 6%, transparent);
 }
-.multiBar button[aria-pressed='true'] {
+.scopeButtons button[aria-pressed='true'] {
   color: var(--dsw-alias-bg-base);
   background: var(--dsw-alias-label-primary);
   font-weight: 600;
+}
+.panels {
+  display: contents;
+}
+.panels[data-option-grid] {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(100px, 1fr);
+  gap: 8px;
+}
+.panels[data-option-grid] > .circuit {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 0;
+  margin: 0;
+  padding: 5px clamp(4px, 1cqw, 12px);
+}
+.panels[data-option-grid] .heading {
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+.panels[data-option-grid] .heading h3 {
+  font-size: 14px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.panels[data-option-grid] .viewport {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: safe center;
+  overflow: auto;
 }
 .circuit[data-empty='true'] {
   min-height: 320px;
@@ -61,6 +116,9 @@
 .circuit[data-empty='true'] .viewport {
   overflow: hidden;
 }
+body[data-ds-dark-theme] :is(.circuit, .annotation) {
+  --change-color: #d0a1ff;
+}
 body[data-ds-dark-theme] .circuit {
   --live: #4cd4b8;
   --live-pulse: #b2f5ea;
@@ -68,7 +126,159 @@ body[data-ds-dark-theme] .circuit {
   --short-pulse: #ffe066;
   --blocked-color: #f59f00;
   --blocked-pulse: #ffe066;
-  --change-color: #d0a1ff;
+  --aux-color: #7b93ff;
+  --probe-positive: #ff907e;
+  --probe-negative: #81baff;
+  --probe-branch: #75d9bc;
+  --target-edge: #ffcc61;
+  --target-fill: #513c19;
+  --target-ink: #ffe29a;
+}
+.circuit [data-trace='positive'] { --trace-color: var(--probe-positive); }
+.circuit [data-trace='negative'] { --trace-color: var(--probe-negative); }
+.circuit :is([data-trace='branch'], [data-trace='common']) { --trace-color: var(--probe-branch); }
+.traceWire, .tracePin, .measuredPart {
+  pointer-events: none;
+}
+.traceWire {
+  fill: none;
+  stroke: var(--trace-color);
+  stroke-width: 9;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  opacity: .55;
+}
+.traceWire[data-trace='negative'] {
+  stroke-dasharray: 5 8;
+  stroke-linecap: butt;
+}
+.tracePin {
+  fill: var(--dsw-alias-bg-base);
+  stroke: var(--trace-color);
+  stroke-width: 2;
+}
+.tracePin[data-trace='negative'] {
+  stroke-dasharray: 5 2;
+}
+.measuredPart {
+  fill: color-mix(in srgb, var(--probe-branch) 7%, transparent);
+  stroke: var(--probe-branch);
+  stroke-width: 1.5;
+}
+.measuredPart[data-meter] {
+  fill: none;
+  stroke-width: 2.4;
+}
+.measuredPart[data-voltmeter] {
+  stroke: var(--dsw-alias-label-secondary);
+  stroke-width: 1.6;
+  stroke-dasharray: 4 3;
+}
+[data-voltage-target] > .measuredPart {
+  fill: var(--target-fill);
+  fill-opacity: .85;
+  stroke: var(--target-edge);
+  stroke-width: 2.6;
+}
+[data-voltage-target] .partLabel {
+  font-weight: 750;
+}
+.voltageTag {
+  pointer-events: none;
+}
+.voltageTag rect {
+  fill: var(--target-edge);
+  stroke: var(--dsw-alias-bg-base);
+  stroke-width: 1;
+}
+.voltageTag text {
+  text-anchor: middle;
+  fill: white;
+  stroke: none;
+  font: 700 12px var(--dsw-font-family, sans-serif);
+}
+body[data-ds-dark-theme] .voltageTag text {
+  fill: #362100;
+}
+.meterCard {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  padding: 8px 12px;
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-inline-start: 3px solid var(--probe-branch);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.meterStatus {
+  flex: 1 1 250px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.meterCard[data-has-targets] {
+  border-inline-start-color: var(--target-edge);
+}
+.meterTargets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-block-end: 5px;
+}
+.meterTargets strong {
+  margin-inline-end: 3px;
+  font-size: 14px;
+}
+.meterTargets span {
+  background: var(--target-fill);
+  color: var(--target-ink);
+  border: 1px solid var(--target-edge);
+  border-radius: 5px;
+  padding: 1px 7px;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+.meterHeading, .meterKey, .meterActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.meterValue {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--probe-branch);
+}
+.meterStatus p {
+  margin: 2px 0 0;
+  line-height: 1.45;
+}
+.meterKey, .meterActions {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+.meterKey span::before {
+  content: '';
+  display: inline-block;
+  width: 16px;
+  margin-inline-end: 4px;
+  vertical-align: middle;
+  border-top: 3px solid var(--trace-color);
+}
+.meterKey [data-trace='negative']::before {
+  border-top-style: dashed;
+}
+.meterActions button {
+  padding: 4px 6px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 5px;
+  font: inherit;
+  cursor: pointer;
 }
 .heading {
   display: flex;
@@ -104,9 +314,16 @@ body[data-ds-dark-theme] .circuit {
   font-family: inherit;
 }
 .viewBar {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 92%, transparent);
+  backdrop-filter: blur(6px);
+  padding-block: 4px;
+  margin-block-start: -4px;
   width: 100%;
   min-width: 0;
-  padding: 0;
+  padding-inline: 0;
   border: 0;
   display: flex;
   flex-wrap: wrap;
@@ -128,7 +345,8 @@ body[data-ds-dark-theme] .circuit {
   border: 1px solid var(--dsw-alias-border-l1);
   border-radius: 9px;
 }
-.viewBar button {
+.viewBar button,
+.multiBar .viewSwitch button {
   border: 0;
   color: var(--dsw-alias-label-secondary);
   background: transparent;
@@ -517,4 +735,34 @@ body[data-ds-dark-theme] .circuit {
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
   line-height: 1.6;
+}
+.auxBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 6px 11px;
+  border-radius: 9px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+  background: color-mix(in srgb, var(--aux-color) 7%, var(--dsw-alias-bg-base));
+  border: 1px dashed color-mix(in srgb, var(--aux-color) 42%, transparent);
+}
+.auxBannerItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.auxBannerNote {
+  color: var(--aux-color);
+  font-weight: 500;
+}
+.nodeTag {
+  text-anchor: middle;
+  font: italic 700 13px Georgia, serif;
+  fill: var(--dsw-alias-label-primary);
+  stroke: var(--dsw-alias-bg-base);
+  stroke-width: 3px;
+  paint-order: stroke;
+  pointer-events: none;
 }

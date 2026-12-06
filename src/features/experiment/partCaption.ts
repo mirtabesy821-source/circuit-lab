@@ -1,6 +1,6 @@
-import { isSupply, type Piece } from './editorGraph.js'
+import { isSupply, partDisplayAliases, type Piece } from './editorGraph.js'
 import { applianceNames } from './contract.js'
-import { displayPartName } from './partParams.js'
+import { displayPartName, usesBenchSupply } from './partParams.js'
 
 export type Caption = {
   title: string
@@ -60,6 +60,7 @@ export function captionBounds(c: Caption) {
 }
 
 export function planPartCaptions(parts: Piece[], width: number) {
+  const aliases = partDisplayAliases(parts)
   const counts = new Map<Piece['kind'], number>()
   for (const p of parts) {
     counts.set(p.kind, (counts.get(p.kind) ?? 0) + 1)
@@ -72,24 +73,31 @@ export function planPartCaptions(parts: Piece[], width: number) {
     for (const p of parts) {
       if (
         p.kind === 'junction' ||
-        (!physical &&
+        (!p.auxiliary &&
+          !physical &&
           measurement &&
           counts.get(p.kind) === 1 &&
           ['ammeter', 'voltmeter'].includes(p.kind))
       ) {
         continue
       }
-      const symbol = p.id.replace(/\d/g, (n) => '₀₁₂₃₄₅₆₇₈₉'[Number(n)])
-      const title =
-        isSupply(p) || (physical && Object.hasOwn(applianceNames, p.kind)) ? displayPartName(p, parts) : symbol
-      const description =
-        !physical || isSupply(p) || title === p.name
+      const symbol = (aliases.get(p.id) ?? p.id).replace(/\d/g, (n) => '₀₁₂₃₄₅₆₇₈₉'[Number(n)])
+      const title = p.auxiliary
+        ? p.name
+        : !physical && p.kind === 'cell' && p.name === '电池' && !usesBenchSupply(p, parts)
+          ? symbol
+          : isSupply(p) || (physical && Object.hasOwn(applianceNames, p.kind))
+            ? displayPartName(p, parts)
+            : symbol
+      const description = p.auxiliary
+        ? p.name
+        : !physical || isSupply(p) || title === p.name
           ? title
           : p.name.includes(p.id)
             ? p.name.replace(p.id, symbol)
             : p.name + ' ' + symbol
       const fontSize = physical ? 13 : 14
-      const withState = physical && !isSupply(p) && p.kind !== 'earth'
+      const withState = !p.auxiliary && physical && !isSupply(p) && p.kind !== 'earth'
       const reserve = !withState
         ? ''
         : p.kind === 'capacitor'

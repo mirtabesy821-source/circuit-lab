@@ -17,7 +17,40 @@ const resolver = registerHooks({
 const { newPiece } = await import('../src/features/experiment/editorGraph.ts')
 const { captionBounds, captionText } = await import('../src/features/experiment/partCaption.ts')
 const { routeCircuit } = await import('../src/features/experiment/wireRoute.ts')
+const { formatPinShort, formatPinFriendly, resolveWireEndpointLabels } = await import('../src/features/experiment/pinLabels.ts')
 resolver.deregister()
+
+test('model-generated part IDs have consistent classroom labels without changing terminal IDs', () => {
+  const parts = [
+    newPiece('cell', 'cell1', { x: 100, y: 80 }),
+    newPiece('switch', 'switch1', { x: 300, y: 80 }),
+    ...['lamp1', 'lamp2', 'lamp3'].map((id, i) => newPiece('lamp', id, { x: 100 + 140 * i, y: 210 })),
+  ]
+  const wire = ['lamp1.b', 'lamp2.a']
+  const { labels, pins } = routeCircuit(parts, [wire], 320)
+  assert.equal(labels.get('cell1').schematic.title, 'E₁')
+  assert.equal(labels.get('cell1').physical.title, '电池')
+  assert.deepEqual(parts.slice(2).map(p => labels.get(p.id).schematic.title), ['L₁', 'L₂', 'L₃'])
+  assert.equal(labels.get('switch1').schematic.title, 'S₁')
+  assert.equal(formatPinShort('cell1.a', parts), 'E1+')
+  assert.equal(formatPinShort('switch1.a', parts), 'S1左')
+  assert.deepEqual(resolveWireEndpointLabels(...wire, parts, [wire]), ['L1右', 'L2左'])
+  assert.match(formatPinFriendly('lamp3.b', parts), /L3/)
+  assert.doesNotMatch(formatPinFriendly('lamp3.b', parts), /lamp3/)
+  assert.ok(pins.has('lamp1.a') && !pins.has('L1.a'))
+})
+
+test('explicit drawing symbols take priority when a generic model ID would duplicate a label', () => {
+  const parts = ['lamp1', 'lamp2', 'L1', 'K'].map((id, i) => newPiece(i === 3 ? 'switch' : 'lamp', id, { x: 80 + i * 120, y: 100 }))
+  for (const order of [parts, [...parts].reverse()]) {
+    const { labels } = routeCircuit(order, [], 260)
+    assert.equal(labels.get('L1').schematic.title, 'L₁')
+    assert.equal(labels.get('K').schematic.title, 'K')
+    assert.equal(labels.get('lamp2').schematic.title, 'L₂')
+    assert.equal(labels.get('lamp1').schematic.title, 'L₃')
+    assert.equal(formatPinShort('lamp1.a', order), 'L3左')
+  }
+})
 
 test('adjacent lamp and ammeter captions keep their states and a clear gap in both views', () => {
   const parts = [

@@ -17,7 +17,8 @@ const resolver = registerHooks({
 const { applyEdits, emptyGraph, newPiece, pairKey, templateWorkspace } =
   await import('../src/features/experiment/editorGraph.ts')
 const { inspectCircuit } = await import('../src/features/experiment/inspectCircuit.ts')
-const { routeCircuit } = await import('../src/features/experiment/wireRoute.ts')
+const { routeCircuit, routingSheet } = await import('../src/features/experiment/wireRoute.ts')
+const { composeTerminals } = await import('../src/features/experiment/terminalCircuit.ts')
 const { describeWireStatus } = await import('../src/features/experiment/wireStatus.ts')
 resolver.deregister()
 
@@ -30,6 +31,25 @@ test('drag preview bends a wire around a component moved into its path', () => {
   assert.deepEqual(detour.points[0], { x: 40, y: 100 })
   assert.deepEqual(detour.points.at(-1), { x: 360, y: 100 })
   assert.ok(detour.points.some((p) => p.y < 70 || p.y > 124))
+})
+
+test('an unrelated wire clears the visible leads of horizontal and rotated lamps', () => {
+  const lamp = newPiece('lamp', 'L', { x: 200, y: 150 })
+  for (const [part, start, end, axis] of [
+    [lamp, { x: 165, y: 55 }, { x: 165, y: 245 }, 'x'],
+    [{ ...lamp, rotation: 270 }, { x: 65, y: 180 }, { x: 335, y: 180 }, 'y'],
+  ]) {
+    const parts = [part, newPiece('junction', 'A', start), newPiece('junction', 'B', end)]
+    const across = axis === 'x' ? 'y' : 'x'
+    for (const fast of [true, false]) {
+      const [wire] = routeCircuit(parts, [['A.a', 'B.a']], 300, 460, { fast }).routes
+      assert.ok(wire.points.slice(1).every((b, i) => {
+        const a = wire.points[i]
+        return a[axis] !== b[axis] || Math.abs(a[axis] - part[axis]) > 38 ||
+          Math.min(a[across], b[across]) > part[across] || Math.max(a[across], b[across]) < part[across]
+      }))
+    }
+  }
 })
 
 test('moving a part carries the adjoining elbow along its rail without moving the branch tap', () => {
@@ -60,6 +80,56 @@ test('an unrelated move preserves settled wire detours in the preview', () => {
     fast: true, settled: settled.routes,
   })
   assert.deepEqual(preview.routes.map((r) => r.visible), settled.routes.map((r) => r.visible))
+})
+
+test('sparse preview routes retain their endpoints with bounded obstacle buckets', (t) => {
+  const set = t.mock.method(Map.prototype, 'set')
+  for (const [start, end] of [[100, 240100], [-240100, -100], [-120000, 120000]]) {
+    const parts = [newPiece('junction', 'A', { x: start, y: 80 }), newPiece('junction', 'B', { x: end, y: 80 })]
+    const before = set.mock.callCount()
+    const preview = routeCircuit(parts, [['A.a', 'B.a']], 200, 460, { fast: true })
+    assert.ok(set.mock.callCount() - before < 1500, 'a single lead must not allocate one bucket per 48 units')
+    assert.deepEqual(preview.routes[0].points, [{ x: start, y: 80 }, { x: end, y: 80 }])
+  }
+})
+
+test('drag preview routes changed wires around settled wires regardless of their array order', () => {
+  const parts = [[40, 140], [180, 70], [100, 100], [100, 180]].map(([x, y], i) =>
+    newPiece('junction', 'J' + i, { x, y }))
+  const moved = parts.map((p, i) => i === 1 ? { ...p, y: 140 } : p)
+  const horizontal = ['J0.a', 'J1.a'], vertical = ['J2.a', 'J3.a']
+  for (const wires of [[horizontal, vertical], [vertical, horizontal]]) {
+    const settled = routeCircuit(parts, wires, 280)
+    const preview = routeCircuit(moved, wires, 280, 460, { fast: true, settled: settled.routes })
+    const fixed = wires.indexOf(vertical)
+    assert.deepEqual(preview.routes[fixed].points, settled.routes[fixed].points)
+    assert.equal(preview.crowded, false)
+    assert.ok(preview.routes.every((r) => r.full === r.visible))
+    assert.ok(preview.routes[wires.indexOf(horizontal)].points.some((p) => p.y < 100 || p.y > 180))
+  }
+})
+
+test('photo option A fits its content sheet with the voltmeter and lamp sharing a short outer return', () => {
+  const graph = composeTerminals({
+    components: [
+      { id: 'L1', kind: 'lamp', row: 0, col: 0 },
+      { id: 'V', kind: 'voltmeter', row: 0, col: 2 },
+      { id: 'L2', kind: 'lamp', row: 1, col: 2, rotation: 270, flipped: true },
+      { id: 'E', kind: 'cell', row: 2, col: 0 },
+      { id: 'S', kind: 'switch', row: 2, col: 2 },
+    ],
+    nets: [['E.a', 'L1.a'], ['L1.b', 'V.a', 'L2.a'], ['V.b', 'L2.b', 'S.b'], ['E.b', 'S.a']],
+  }, 'A')
+  const { width, height } = routingSheet(graph.parts)
+  const { routes } = routeCircuit(graph.parts, graph.wires, height, width)
+  let bends = 0
+  for (const wire of routes) {
+    assert.equal(wire.full, wire.visible, 'the two branches can be drawn without a crossing')
+    assert.ok(wire.points.every(p => p.x >= 0 && p.x <= width && p.y >= 0 && p.y <= height))
+    bends += wire.points.length - 2
+  }
+  // Two turns for the outer return, one for each of the vertical lamp's leads.
+  assert.ok(bends <= 4, 'unexpected detour around the voltmeter branch: ' + bends + ' bends')
 })
 
 test('photo-2 rheostat tap to L2.a routes cleanly in <= 3 orthogonal segments with zero crossings', () => {

@@ -6,6 +6,8 @@
  * 注释行（如服务端保活的 `: keep-alive`）直接忽略；`retry` 只对 EventSource 重连有意义，这里不处理。
  */
 
+import { throwIfAborted } from '../../utils/abort.js'
+
 export type ServerSentEvent = {
   /** `event` 字段，缺省为 `message` */
   event: string
@@ -106,6 +108,7 @@ export async function* readServerSentEvents(
   stream: ReadableStream<Uint8Array>,
   signal?: AbortSignal
 ): AsyncGenerator<ServerSentEvent> {
+  throwIfAborted(signal)
   const reader = stream.getReader()
   const onAbort = () => {
     reader.cancel(signal?.reason).catch(() => {})
@@ -118,6 +121,7 @@ export async function* readServerSentEvents(
   try {
     for (;;) {
       const { done, value } = await reader.read()
+      throwIfAborted(signal)
       if (done) {
         finished = true
         yield* decoder.push(textDecoder.decode())

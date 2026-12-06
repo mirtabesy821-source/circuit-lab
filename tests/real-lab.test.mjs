@@ -12,7 +12,7 @@ const resolver = registerHooks({
   },
 })
 
-const { applyEdits, templateWorkspace } =
+const { applyEdits, emptyGraph, templateWorkspace } =
   await import('../src/features/experiment/editorGraph.ts')
 const { inspectCircuit } = await import('../src/features/experiment/inspectCircuit.ts')
 const { executeCircuitTool, getCircuitClientTools } =
@@ -54,6 +54,33 @@ test('detectVirtualRealConflict flags virtual-lit/real-off hardware issues and s
   )
   assert.equal(meterConflict.hasConflict, true)
   assert.equal(meterConflict.kind, 'virtual_ok_meter_issue')
+})
+
+test('a healthy virtual voltmeter flags a zero or reversed bench reading', () => {
+  const circuit = applyEdits(emptyGraph(), [
+    { op: 'add', kind: 'cell', id: 'E', x: 120, y: 220 },
+    { op: 'add', kind: 'resistor', id: 'R', x: 120, y: 125 },
+    { op: 'add', kind: 'voltmeter', id: 'V', x: 120, y: 30 },
+    { op: 'connect', from: 'E.a', to: 'R.a' },
+    { op: 'connect', from: 'R.b', to: 'E.b' },
+  ])
+  for (const [plus, minus, voltage, expected] of [
+    ['R.a', 'R.b', 3, true],
+    ['R.b', 'R.a', 3, false],
+    ['R.a', 'R.a', 3, false],
+    ['R.a', 'R.b', 6, false],
+  ]) {
+    const graph = applyEdits(circuit, [
+      { op: 'configure', id: 'E', params: { voltage } },
+      { op: 'configure', id: 'V', params: { range: '3' } },
+      { op: 'connect', from: 'V.a', to: plus },
+      { op: 'connect', from: 'V.b', to: minus },
+    ])
+    const inspection = inspectCircuit(graph)
+    for (const symptom of ['meter_zero', 'meter_reverse']) {
+      assert.equal(detectVirtualRealConflict(graph, inspection, symptom).hasConflict, expected)
+    }
+  }
 })
 
 test('generateRemediationChecklist produces safety-first desktop wire changes with friendly terminal names', () => {

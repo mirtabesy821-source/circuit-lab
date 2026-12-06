@@ -1,10 +1,12 @@
 import { translate, type TranslationKey } from '../../i18n/index.js'
-import { monthKey } from '../../utils/format.js'
+import type { Locale } from '../settings.js'
 import type { SessionActivityKind, SessionSummary } from './types.js'
 
 const DAY = 86_400_000
 
-const startOfDay = (time: number) => new Date(time).setHours(0, 0, 0, 0)
+// Local calendar days can be 23 or 25 hours apart when the clock changes.
+const calendarDay = (date: Date) =>
+  Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY
 
 export type HistoryGrouping = 'time' | 'type' | 'topic'
 export type GroupTone = 'blue' | 'teal' | 'purple' | 'amber' | 'green' | 'rose' | 'slate'
@@ -101,19 +103,13 @@ const topicRules: TopicRule[] = [
   },
 ]
 
-const TIME_TONES: Record<string, GroupTone> = {
-  sessionHistoryTimelineLabelToday: 'blue',
-  sessionHistoryTimelineLabelYesterday: 'teal',
-  sessionHistoryTimelineLabel7days: 'purple',
-  sessionHistoryTimelineLabel30days: 'amber',
-}
-
 /** 分组：按时间 / 按知识点 / 按类型 */
 export const groupSessions = (
   sessions: SessionSummary[],
   now: number,
   t = translate,
-  mode: HistoryGrouping = 'time'
+  mode: HistoryGrouping = 'time',
+  locale: Locale = 'zh-CN'
 ): SessionGroup[] => {
   if (mode === 'type') {
     const order: { key: TranslationKey; tone: GroupTone }[] = [
@@ -164,26 +160,22 @@ export const groupSessions = (
   }
 
   const groups: SessionGroup[] = []
+  const today = calendarDay(new Date(now))
+  const dates = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' })
   for (const session of sessions) {
-    const diff = Math.floor((now - startOfDay(session.updatedAt)) / DAY)
-    const key =
-      diff <= 0
-        ? 'sessionHistoryTimelineLabelToday'
-        : diff <= 1
-          ? 'sessionHistoryTimelineLabelYesterday'
-          : diff < 7
-            ? 'sessionHistoryTimelineLabel7days'
-            : diff < 30
-              ? 'sessionHistoryTimelineLabel30days'
-              : null
-    const groupKey = key ?? monthKey(session.updatedAt) ?? ''
-    const tone: GroupTone = (key && TIME_TONES[key]) || 'slate'
+    const updated = new Date(session.updatedAt)
+    const day = calendarDay(updated)
+    const groupKey = String(day)
     const last = groups.at(-1)
     if (last?.key === groupKey) {
       last.sessions.push(session)
-    } else {
-      groups.push({ key: groupKey, label: key ? t(key) : groupKey, tone, sessions: [session] })
+      continue
     }
+    const age = today - day
+    const date = dates.format(updated)
+    const relative = age === 0 ? t('sessionHistoryTimelineLabelToday') : age === 1 ? t('sessionHistoryTimelineLabelYesterday') : ''
+    const tone = age === 0 ? 'blue' : age === 1 ? 'teal' : age < 7 ? 'purple' : age < 30 ? 'amber' : 'slate'
+    groups.push({ key: groupKey, label: relative ? `${relative} ${date}` : date, tone, sessions: [session] })
   }
   return groups
 }

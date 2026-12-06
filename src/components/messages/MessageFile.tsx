@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { useUploads } from '../../services/attachments.js'
 import type { FileAttachment } from '../../services/chat/types.js'
+import { useSettings } from '../../services/settings.js'
 import { IconPhotoErrorFill20, IconRefreshOutline16 } from '../base/icons.js'
 import { Tooltip } from '../base/Tooltip.js'
 import { FileCard } from '../files/FileCard.js'
@@ -10,14 +11,16 @@ import { useFileView } from '../files/useFileView.js'
 import styles from './MessageFile.module.css'
 
 /** 历史或失效附件的补传状态：只在还没有 serverId 时显示 */
-const useUploadState = (file: FileAttachment) =>
-  useUploads((state) => {
-    if (file.serverId) {
+const useUploadState = (file: FileAttachment) => {
+  const provider = useSettings((state) => state.provider)
+  return useUploads((state) => {
+    if (provider === 'custom' || file.serverId) {
       return null
     }
     const task = state.tasks[file.id]
     return task?.status === 'uploading' || task?.status === 'error' ? task : null
   })
+}
 
 /**
  * 消息里的附件：

@@ -6,6 +6,7 @@ import {
   evaluatePredictionObservation,
 } from './inquiryMode.js'
 import ui from './TeachingPanels.module.css'
+import { GuidedInquiryCard } from './GuidedInquiryCard.js'
 
 type InquiryPanelProps = {
   activePrompt: InquiryPrompt
@@ -13,6 +14,8 @@ type InquiryPanelProps = {
   inspection: ReturnType<typeof inspectCircuit>
   inquiryMode: boolean
   selectedWireText?: string
+  selectedEvidence?: string
+  onReviewAnswer?: (text: string) => boolean
   hasVariants: boolean
   isBlindTest: boolean
   pulseLocked?: boolean
@@ -29,6 +32,8 @@ export function InquiryPanel({
   inspection,
   inquiryMode,
   selectedWireText,
+  selectedEvidence,
+  onReviewAnswer,
   hasVariants,
   isBlindTest,
   pulseLocked,
@@ -50,7 +55,7 @@ export function InquiryPanel({
     : undefined
 
   const submitPrediction = () => {
-    const choice = selectedChoice || activePrompt.options[0]
+    const choice = selectedChoice
     if (!choice) {
       return
     }
@@ -60,6 +65,7 @@ export function InquiryPanel({
         ...graph,
         inquiry: {
           ...activePrompt,
+          checkedAfterPrediction: false,
           prediction: {
             choice,
             ...(reason.trim() ? { reason: reason.trim() } : {}),
@@ -70,6 +76,8 @@ export function InquiryPanel({
       },
       false
     )
+    setSelectedChoice('')
+    setReason('')
   }
 
   const unlockWithoutPrediction = () => {
@@ -87,7 +95,7 @@ export function InquiryPanel({
 
   const submitExplain = () => {
     const text = explanationInput.trim()
-    if (!text) {
+    if (!text || !observation || observation.status === 'waiting') {
       return
     }
     onCommitGraph(
@@ -107,6 +115,13 @@ export function InquiryPanel({
     setExplanationInput('')
   }
 
+  const steps = activePrompt.steps
+  const answered = activePrompt.answers?.length ?? 0
+  if (steps?.length && (!activePrompt.thenPredict || answered < steps.length)) {
+    return <GuidedInquiryCard key={answered + ':' + (activePrompt.coachNote ?? '')} prompt={activePrompt} steps={steps} selectedEvidence={selectedEvidence} onReviewAnswer={onReviewAnswer}
+      blindTest={isBlindTest} onBlindTest={() => onToggleBlindTest(!isBlindTest)} onClose={onClose}
+      onUpdate={inquiry => onCommitGraph({ ...graph, inquiry }, false)} />
+  }
   return (
     <section
       className={ui.inquiryCard}
@@ -187,7 +202,7 @@ export function InquiryPanel({
                 key={opt}
                 type="button"
                 className={ui.optionChip}
-                aria-pressed={(selectedChoice || activePrompt.options[0]) === opt}
+                aria-pressed={selectedChoice === opt}
                 onClick={() => setSelectedChoice(opt)}
               >
                 {opt}
@@ -209,7 +224,7 @@ export function InquiryPanel({
                 }
               }}
             />
-            <button type="button" className={ui.btnPrimary} onClick={submitPrediction}>
+            <button type="button" className={ui.btnPrimary} disabled={!selectedChoice} onClick={submitPrediction}>
               提交预测并解锁开关
             </button>
             {locked && (
@@ -227,7 +242,7 @@ export function InquiryPanel({
               <p>{observation.detail}</p>
             </div>
           )}
-          <div className={ui.inputRow}>
+          {observation?.status !== 'waiting' && <div className={ui.inputRow}>
             <input
               type="text"
               className={ui.textInput}
@@ -283,7 +298,7 @@ export function InquiryPanel({
             >
               重新预测
             </button>
-          </div>
+          </div>}
         </>
       )}
     </section>

@@ -1,12 +1,14 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { saveCanvasEdit, sendInquiryMessage } from '../../services/chat/store.js'
 import { getDraft, setDraftText } from '../../services/chat/drafts.js'
-import { setInquiryMode, useSettings } from '../../services/settings.js'
+import { isProviderReady, setInquiryMode, useSettings } from '../../services/settings.js'
 import { showToast } from '../../components/base/toastState.js'
 import { useDismiss } from '../../components/base/anchored.js'
 import { CircuitSymbol } from './CircuitSymbols.js'
 import { VIEW_WIDTH, VIEW_GAP, type Point } from './board.js'
 import { PartInspector } from './PartInspector.js'
+import { measureOnCanvas, MeterTraceCard } from './MeterTrace.js'
 import { displayPartName, hasCustomParams, partSummaryTag, resolvedParams, usesBenchSupply } from './partParams.js'
 import {
   applyEdits,
@@ -14,9 +16,9 @@ import {
   emptyWorkspace,
   editablePosition,
   insertOnWire,
-  partInsets,
+  isAuxiliaryWire,
+  partDisplayAliases,
   markChanges,
-  moveWiredPart,
   terminals,
   pairKey,
   type CircuitGraph,
@@ -26,8 +28,10 @@ import {
   type Workspace,
 } from './editorGraph.js'
 import { inspectCircuit } from './inspectCircuit.js'
+import { nearestWirePoint, physicalWirePoints, routeCircuit, routingSheet } from './wireRoute.js'
 import { centeredFrame, drawingBounds } from './canvasFrame.js'
-import { nearestWirePoint, physicalWirePoints, routeCircuit } from './wireRoute.js'
+import { schematicWiperJoins } from './wiperDisplay.js'
+import { layoutWireDrag } from './dragLayout.js'
 import { captionText } from './partCaption.js'
 import { positionFaultNote } from './faultNoteLayout.js'
 import { compactCircuitLayout, layoutTextbookCircuit } from './textbookLayout.js'
@@ -37,7 +41,9 @@ import { describeWireStatus } from './wireStatus.js'
 import { formatPinShort, pinBadge, resolveWireEndpointLabels } from './pinLabels.js'
 import { buildDefaultInquiryPrompt, buildHintDraftText } from './inquiryMode.js'
 import { InquiryPanel } from './InquiryPanel.js'
+import { guideForCircuit } from './guidedInquiry.js'
 import { RealLabPanel } from './RealLabPanel.js'
+import { CanvasAnnotations, useGraphNotes, type GraphNotes, type SetGraphNotes } from './CanvasAnnotations.js'
 import styles from './CircuitCanvas.module.css'
 import ui from './Editor.module.css'
 
@@ -48,10 +54,14 @@ type ViewMode = (typeof viewModes)[number]
 type Drawing = Exclude<ViewMode, 'compare'>
 type Presentation = { view?: ViewMode; zoom: number; markerView: Drawing }
 type CircuitProps = {
+  overview: boolean
+  centerDrawing: boolean
+  openOption?: () => void
   sessionId: string | null
+  annotationFooter: HTMLElement | null
+  setGraphNotes: SetGraphNotes
   workspace: Workspace
   initialDrawing: boolean
-  centerDrawing: boolean
   index: number
   onAsk: () => void
   onOpenRealLab?: () => void
@@ -60,6 +70,10 @@ type Selection =
   | { type: 'part'; id: string }
   | { type: 'wire'; from: string; to: string; drawing: Drawing; hit: WireHit }
 type WireHit = NonNullable<ReturnType<typeof nearestWirePoint>>
+function dragPart(graph: CircuitGraph, moved: Piece, previous: ReturnType<typeof routeCircuit>, preview = false) {
+  const { width, height } = routingSheet([...graph.parts, moved])
+  return layoutWireDrag(graph.parts, graph.wires, moved, height, width, { previous, preview })
+}
 function coords(svg: SVGSVGElement, x: number, y: number): Point {
   const matrix = svg.getScreenCTM()
   if (!matrix) {
@@ -129,8 +143,25 @@ function partState(p: Piece, result: ReturnType<typeof inspectCircuit>) {
       return os === 'burned' ? '过压损坏' : os === 'undervoltage' ? '电压不足' : active ? '通电' : '未通电'
   }
 }
+function ViewSwitch({ view, onChange }: { view: ViewMode; onChange: (mode: ViewMode) => void }) {
+  return (
+    <div className={styles.viewSwitch} role="group" aria-label="画布视图">
+      {viewModes.map(mode => (
+        <button key={mode} type="button" aria-pressed={view === mode} onClick={() => onChange(mode)}>
+          {viewNames[mode]}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 function Circuit({
+  overview,
+  centerDrawing,
+  openOption,
   sessionId,
+  annotationFooter,
+  setGraphNotes,
   workspace,
   index,
   presentation,
@@ -138,12 +169,12 @@ function Circuit({
   onAsk,
   onOpenRealLab,
   initialDrawing,
-  centerDrawing,
 }: CircuitProps & {
   presentation: Presentation
   updatePresentation: (changes: Partial<Presentation>) => void
 }) {
   const graph = workspace.graphs[index]
+  const displayAliases = useMemo(() => partDisplayAliases(graph.parts), [graph.parts])
   const inquiryMode = useSettings((state) => state.inquiryMode)
   const schoolStage = useSettings((state) => state.schoolStage)
   const inquiryEpoch = useSettings((state) => state.inquiryEpoch)
@@ -158,12 +189,15 @@ function Circuit({
   const removedItems = graph.changes && [
     ...graph.changes.removedParts,
     ...graph.changes.removedWires.map((wire) =>
-      resolveWireEndpointLabels(wire[0], wire[1], graph.parts, lookupWires).join(' ↔ ')
+      resolveWireEndpointLabels(wire[0], wire[1], graph.parts, lookupWires, displayAliases).join(' ↔ ')
     ),
   ]
   const inspection = useMemo(() => inspectCircuit(graph), [graph])
-  const effectiveInquiry =
-    graph.inquiry ?? (inquiryMode ? buildDefaultInquiryPrompt(graph, inspection, schoolStage) : undefined)
+  const effectiveInquiry = useMemo(() => {
+    if (graph.inquiry || !inquiryMode) {return graph.inquiry}
+    const prediction = buildDefaultInquiryPrompt(graph, inspection, schoolStage)
+    return prediction && guideForCircuit(graph, inspection, prediction)
+  }, [graph, inspection, inquiryMode, schoolStage])
   const clueSet = useMemo(() => new Set(effectiveInquiry?.clueIds ?? []), [effectiveInquiry?.clueIds])
   const [pulseLocked, setPulseLocked] = useState(false)
   const [dismissedInquiryKey, setDismissedInquiryKey] = useState<string>()
@@ -172,15 +206,13 @@ function Circuit({
   const view = presentation.view ?? (schematicStudy ? 'schematic' : 'physical')
   const [stageWidth, setStageWidth] = useState(VIEW_WIDTH)
   const [stageHeight, setStageHeight] = useState(560)
+  const [editBounds, setEditBounds] = useState({ width: 0, height: 0 })
   const [manualFrame, setManualFrame] = useState<{
-    view: Drawing
-    variant: number
-    width: number
-    height: number
-    bounds: NonNullable<ReturnType<typeof drawingBounds>>
+    view: Drawing; variant: number; width: number; height: number; bounds: NonNullable<ReturnType<typeof drawingBounds>>
   }>()
   const initial = useRef(graph)
   const [selected, select] = useState<Selection>()
+  const [meterId, setMeterId] = useState<string>()
   const [startPin, setStartPin] = useState<string>()
   const [preview, setPreview] = useState<{ id: string; point: Point; canInsert: boolean; target?: Wire }>()
   const [undo, setUndo] = useState<CircuitGraph[]>([])
@@ -209,12 +241,15 @@ function Circuit({
     key: topologyKey,
     index: 0,
   })
-  const inquiryCardKey = `${inquiryEpoch}:${schoolStage}:${topologyKey}:${graph.inquiry?.question ?? ''}`
+  const inquiryCardKey = `${inquiryEpoch}:${schoolStage}:${topologyKey}:${effectiveInquiry?.question ?? ''}`
   const showInquiry =
     inquiryMode && dismissedInquiryKey !== inquiryCardKey && Boolean(effectiveInquiry)
+  const hasAuxiliary =
+    graph.parts.some((p) => p.auxiliary) || Boolean(graph.auxiliaryWires?.length)
   const predictionLocked = Boolean(
     showInquiry && effectiveInquiry?.lockControls && !effectiveInquiry.prediction
   )
+  const guidedStep = showInquiry && effectiveInquiry?.steps?.[effectiveInquiry.answers?.length ?? 0]
   const blindTest = Boolean(inquiryMode && graph.inquiry?.blindTest)
   const variantIndex = variantState.key === topologyKey ? variantState.index : 0
   const variants = useMemo(() => generateSchematicVariants(graph), [graph])
@@ -225,6 +260,14 @@ function Circuit({
     () => (isVariantActive ? inspectCircuit(schematicGraph) : inspection),
     [isVariantActive, schematicGraph, inspection]
   )
+  const observedMeter = blindTest || overview || guidedStep ? undefined : meterId
+  const trace = useMemo(() => measureOnCanvas(graph, inspection, observedMeter, displayAliases),
+    [graph, inspection, observedMeter, displayAliases])
+  const schematicTrace = useMemo(() => isVariantActive
+    ? measureOnCanvas(schematicGraph, schematicInspection, observedMeter, displayAliases) : trace,
+    [isVariantActive, schematicGraph, schematicInspection, observedMeter, displayAliases, trace])
+  const visibleTrace = view === 'schematic' ? schematicTrace : trace
+  const hasMeterTrace = Boolean(visibleTrace)
   const noteId = useId()
   const activeMarker = useRef<SVGGElement>(null)
   const sceneRef = useRef<SVGSVGElement>(null)
@@ -232,6 +275,8 @@ function Circuit({
   const leaderRef = useRef<SVGLineElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
   const stageMetaRef = useRef<HTMLDivElement>(null)
+  const dockRef = useRef<HTMLDivElement>(null)
+  const meterCardRef = useRef<HTMLDivElement>(null)
   const pendingCenter = useRef<{ point: Point; drawing: Drawing }>()
   const drag = useRef<{
     id: string
@@ -253,41 +298,46 @@ function Circuit({
           ),
     [inspection, graph.checked]
   )
-  const physicalParts = useMemo(() => {
-    if (!preview) {
-      return graph.parts
+  // The viewport can grow for editing. Wire routes and captions belong to the drawing itself.
+  const physicalSheet = useMemo(() => routingSheet(graph.parts), [graph.parts])
+  const schematicSheet = useMemo(() => isVariantActive ? routingSheet(schematicGraph.parts) : physicalSheet,
+    [isVariantActive, schematicGraph.parts, physicalSheet])
+  const settledRoutes = useMemo(
+    () => routeCircuit(graph.parts, graph.wires, physicalSheet.height, physicalSheet.width),
+    [graph.parts, graph.wires, physicalSheet]
+  )
+  const variantRoutes = useMemo(() => isVariantActive
+    ? routeCircuit(schematicGraph.parts, schematicGraph.wires, schematicSheet.height, schematicSheet.width)
+    : undefined, [isVariantActive, schematicGraph, schematicSheet])
+  const physicalPaths = useMemo(
+    () => settledRoutes.routes.map(route => physicalWirePoints(route.points, physicalSheet.height, physicalSheet.width)),
+    [settledRoutes, physicalSheet]
+  )
+  const contentBounds = useMemo(() => {
+    if (!centerDrawing || view === 'compare' || overview) {
+      return
     }
-    const part = graph.parts.find((p) => p.id === preview.id)
-    return part ? moveWiredPart(graph.parts, graph.wires, { ...part, ...preview.point }) : graph.parts
-  }, [graph.parts, graph.wires, preview])
-  const schematicParts = isVariantActive ? schematicGraph.parts : physicalParts
-  // Keep the coordinate system still while a part is under the pointer.
-  const BASE_SINGLE_HEIGHT = 280
-  const BASE_STACKED_HEIGHT = 235
-  const naturalSheetWidth = Math.max(
-    VIEW_WIDTH,
-    ...graph.parts.map((p) => p.x + partInsets(p.kind, p.rotation).right),
-    ...schematicGraph.parts.map((p) => p.x + partInsets(p.kind, p.rotation).right)
-  )
-  const physicalContentHeight = Math.max(
-    215,
-    ...graph.parts.map((p) => p.y + partInsets(p.kind, p.rotation).bottom)
-  )
-  const schematicContentHeight = Math.max(
-    215,
-    ...schematicGraph.parts.map((p) => p.y + partInsets(p.kind, p.rotation).bottom)
-  )
-  const physicalHeight = Math.max(
-    view === 'compare' ? BASE_STACKED_HEIGHT : BASE_SINGLE_HEIGHT,
-    physicalContentHeight + 16
-  )
-  const schematicHeight = Math.max(
-    view === 'compare' ? BASE_STACKED_HEIGHT : BASE_SINGLE_HEIGHT,
-    schematicContentHeight + 16
-  )
-  const singleScale = Math.min(1.4, stageWidth / naturalSheetWidth)
-  const singleTargetWidth = Math.round(stageWidth / singleScale)
-  const availableCompareHeight = Math.max(260, stageHeight - 116)
+    const schematic = view === 'schematic', routed = (schematic && variantRoutes) || settledRoutes
+    return drawingBounds(schematic ? schematicGraph.parts : graph.parts, routed.labels,
+      schematic ? routed.routes.map(r => r.points) : physicalPaths, view)
+  }, [centerDrawing, view, overview, variantRoutes, settledRoutes, schematicGraph.parts, graph.parts, physicalPaths])
+  const activeBounds = contentBounds && manualFrame?.view === view && manualFrame.variant === variantIndex &&
+    manualFrame.width === stageWidth && manualFrame.height === stageHeight ? manualFrame.bounds : contentBounds
+  const frame = activeBounds && centeredFrame(activeBounds, { width: stageWidth, height: stageHeight })
+  function retainFrame() {
+    if (activeBounds && view !== 'compare') {
+      setManualFrame({ view, variant: variantIndex, width: stageWidth, height: stageHeight, bounds: activeBounds })
+    }
+  }
+  const naturalSheetWidth = Math.max(editBounds.width, physicalSheet.width, schematicSheet.width)
+  const minViewHeight = view === 'compare' ? 0 : 280
+  const physicalHeight = Math.max(minViewHeight, editBounds.height, physicalSheet.height)
+  const schematicHeight = isVariantActive ? Math.max(minViewHeight, schematicSheet.height) : physicalHeight
+  const widthScale = Math.min(1.4, stageWidth / naturalSheetWidth)
+  const singleHeight = view === 'schematic' ? schematicHeight : physicalHeight
+  const singleScale = view === 'compare' ? widthScale : Math.min(widthScale, stageHeight / singleHeight)
+  const singleTargetWidth = Math.round(stageWidth / widthScale)
+  const availableCompareHeight = stageHeight
   const sideW = naturalSheetWidth * 2 + VIEW_GAP
   const sideH = Math.max(physicalHeight, schematicHeight)
   const sideScale = Math.min(1.4, stageWidth / sideW, availableCompareHeight / sideH)
@@ -299,9 +349,28 @@ function Circuit({
   const stacked = view === 'compare' && !sideBySide
   // Stacked drawings on a narrow canvas share the full width and scroll vertically together.
   const compareScale = sideBySide ? sideScale : Math.min(singleScale, Math.max(0.55, stackScale))
+  const scale = frame?.scale ?? (view === 'compare' && stageWidth >= 680 ? compareScale : singleScale)
+  const tagScale = Math.min(1.75, Math.max(1, 0.92 / (scale * zoom)))
   const sheetWidth =
     view === 'compare' ? naturalSheetWidth : Math.max(singleTargetWidth, naturalSheetWidth)
   const height = view === 'schematic' ? schematicHeight : physicalHeight
+  const fitZoom = Math.min(1, zoom)
+  const width = frame ? frame.width / fitZoom : sideBySide ? sheetWidth * 2 + VIEW_GAP : sheetWidth
+  const sceneHeight = frame ? frame.height / fitZoom : stacked
+    ? physicalHeight + VIEW_GAP + schematicHeight
+    : view === 'compare'
+      ? Math.max(physicalHeight, schematicHeight)
+      : height
+  const viewLeft = frame ? frame.x + (frame.width - width) / 2 : 0
+  const viewTop = frame ? frame.y + (frame.height - sceneHeight) / 2 : 0
+  const editWidth = Math.max(sheetWidth, frame ? viewLeft + width : 0)
+  const editHeight = (drawing: Drawing) => Math.max(drawing === 'schematic' ? schematicHeight : physicalHeight,
+    frame ? viewTop + sceneHeight : 0)
+  const surfaceWidth = Math.round(width * scale * zoom)
+  const surfaceHeight = Math.round(sceneHeight * scale * zoom)
+  const zoomed = zoom > 1
+  const fitsWidth = !sideBySide && zoom === 1 && Math.abs(surfaceWidth - stageWidth) <= 1
+  const viewportMode = zoomed ? 'zoomed' : surfaceWidth > stageWidth + 1 ? 'scroll-x' : 'natural'
   const drawings = useMemo<{ name: Drawing; x: number; y: number }[]>(() => {
     if (view !== 'compare') {
       return [{ name: view, x: 0, y: 0 }]
@@ -318,84 +387,64 @@ function Circuit({
     ]
   }, [view, sideBySide, sheetWidth, physicalHeight])
   const noteDrawing = view === 'compare' ? markerView : view
-  const settledRoutes = useMemo(
-    () => routeCircuit(graph.parts, graph.wires, physicalHeight, sheetWidth),
-    [graph.parts, graph.wires, physicalHeight, sheetWidth]
-  )
-  const physicalPaths = useMemo(
-    () => settledRoutes.routes.map(route => physicalWirePoints(route.points, physicalHeight, sheetWidth)),
-    [settledRoutes, physicalHeight, sheetWidth]
-  )
+  const physicalParts = useMemo(() => {
+    const part = preview && graph.parts.find(p => p.id === preview.id)
+    return part && preview
+      ? dragPart(graph, { ...part, ...preview.point }, settledRoutes, true)
+      : graph.parts
+  }, [graph, preview, settledRoutes])
+  const schematicParts = isVariantActive ? schematicGraph.parts : physicalParts
   const physicalRouted = useMemo(() => {
     if (physicalParts === graph.parts) {
       return settledRoutes
     }
+    const { width, height } = routingSheet(physicalParts)
     if (preview?.canInsert) {
       // Move the loose part's pins and captions without pushing its drop targets away.
-      const { pins, labels } = routeCircuit(physicalParts, [], physicalHeight, sheetWidth)
+      const { pins, labels } = routeCircuit(physicalParts, [], height, width)
       return { ...settledRoutes, pins, labels }
     }
-    return routeCircuit(physicalParts, graph.wires, physicalHeight, sheetWidth, {
+    return routeCircuit(physicalParts, graph.wires, height, width, {
       fast: true, settled: settledRoutes.routes,
     })
-  }, [physicalParts, graph.parts, graph.wires, physicalHeight, sheetWidth, settledRoutes, preview?.canInsert])
-  const schematicRouted = useMemo(
-    () => isVariantActive
-      ? routeCircuit(schematicGraph.parts, schematicGraph.wires, schematicHeight, sheetWidth)
-      : physicalRouted,
-    [isVariantActive, schematicGraph.parts, schematicGraph.wires, schematicHeight, sheetWidth, physicalRouted]
-  )
-  const contentBounds = useMemo(() => {
-    if (!centerDrawing || view === 'compare') {
-      return
-    }
-    const schematic = view === 'schematic'
-    const routed = schematic && isVariantActive ? schematicRouted : settledRoutes
-    return drawingBounds(
-      schematic ? schematicGraph.parts : graph.parts,
-      routed.labels,
-      schematic ? routed.routes.map(route => route.points) : physicalPaths,
-      view
-    )
-  }, [centerDrawing, view, isVariantActive, schematicRouted, settledRoutes, schematicGraph.parts, graph.parts, physicalPaths])
-  const activeBounds = contentBounds && manualFrame?.view === view &&
-    manualFrame.variant === variantIndex && manualFrame.width === stageWidth &&
-    manualFrame.height === stageHeight ? manualFrame.bounds : contentBounds
-  const frame = activeBounds && centeredFrame(activeBounds, { width: stageWidth, height: stageHeight })
-  const fitZoom = Math.min(1, zoom)
-  const scale = frame?.scale ?? (view === 'compare' && stageWidth >= 680 ? compareScale : singleScale)
-  const width = frame ? frame.width / fitZoom : sideBySide ? sheetWidth * 2 + VIEW_GAP : sheetWidth
-  const sceneHeight = frame ? frame.height / fitZoom : stacked
-    ? physicalHeight + VIEW_GAP + schematicHeight
-    : view === 'compare'
-      ? Math.max(physicalHeight, schematicHeight)
-      : height
-  const viewLeft = frame ? frame.x + (frame.width - width) / 2 : 0
-  const viewTop = frame ? frame.y + (frame.height - sceneHeight) / 2 : 0
-  const surfaceWidth = Math.round(width * scale * zoom)
-  const surfaceHeight = Math.round(sceneHeight * scale * zoom)
-  const zoomed = zoom > 1
-  const fitsWidth = !sideBySide && zoom === 1 && Math.abs(surfaceWidth - stageWidth) <= 1
-  const viewportMode = zoomed ? 'zoomed' : surfaceWidth > stageWidth + 1 ? 'scroll-x' : 'natural'
+  }, [physicalParts, graph.parts, graph.wires, settledRoutes, preview?.canInsert])
+  const schematicRouted = variantRoutes ?? physicalRouted
   const noteRoutes = noteDrawing === 'schematic' ? schematicRouted.routes : physicalRouted.routes
+  const wiperJoins = useMemo(() => schematicWiperJoins(schematicParts, schematicGraph.wires, schematicRouted.routes,
+    schematicGraph.currentLabels), [schematicParts, schematicGraph.wires, schematicRouted.routes, schematicGraph.currentLabels])
   const pins = physicalRouted.pins
   const focus = findings.find((f) => f.id === graph.focus) ?? findings[0]
   const noteOpen = !blindTest && graph.checked && focus && hiddenFault !== focus.id
   const explanation = graph.explanation?.fault === focus?.id ? graph.explanation : undefined
   useLayoutEffect(() => {
-    const probe = stageMetaRef.current
-    if (!probe) {
+    const viewport = viewportRef.current
+    const probe = overview ? viewport : stageMetaRef.current
+    if (!probe || !viewport) {
       return
     }
-    const sheet = viewportRef.current?.closest('[data-canvas-sheet]')
+    const sheet = viewport.closest('[data-canvas-sheet]')
+    const dock = dockRef.current
     const measure = () => {
-      const w = Math.floor(probe.getBoundingClientRect().width)
+      const w = Math.floor(viewport.getBoundingClientRect().width)
       if (w > 0) {
         setStageWidth((previous) => (previous === w ? previous : w))
       }
+      if (overview) {
+        setStageHeight(Math.max(1, probe.clientHeight))
+        return
+      }
       if (sheet) {
-        const h = Math.floor(sheet.getBoundingClientRect().height)
-        if (h > 0) {
+        const rect = sheet.getBoundingClientRect()
+        if (rect.height > 0) {
+          // Fit a single diagram below its toolbar at 100%, even when a saved sheet is scrolled.
+          const panel = probe.closest('section')
+          const start = panel && workspace.graphs.length > 1 ? panel.getBoundingClientRect().top : rect.top - sheet.scrollTop
+          const dockHeight = dock?.getBoundingClientRect().height ?? 0
+          const dockReserve = dockHeight ? Math.min(68, Math.ceil(dockHeight) + 10) : 0
+          const h = Math.max(
+            120,
+            Math.floor(sheet.clientHeight - (viewport.getBoundingClientRect().top - start) - dockReserve - 24)
+          )
           setStageHeight((previous) => (previous === h ? previous : h))
         }
       }
@@ -406,8 +455,14 @@ function Circuit({
     if (sheet) {
       observer.observe(sheet)
     }
+    if (dock) {
+      observer.observe(dock)
+    }
+    if (meterCardRef.current) {
+      observer.observe(meterCardRef.current)
+    }
     return () => observer.disconnect()
-  }, [])
+  }, [overview, workspace.graphs.length, hasMeterTrace])
   function drawingAt(point: Point) {
     const second = drawings[1]
     return second &&
@@ -508,9 +563,6 @@ function Circuit({
     }
   }, [noteOpen, focus, explanation, noteRoutes, drawings, noteDrawing, zoom, preview])
   function commit(next: CircuitGraph, record = true) {
-    if (activeBounds && view !== 'compare') {
-      setManualFrame({ view, variant: variantIndex, width: stageWidth, height: stageHeight, bounds: activeBounds })
-    }
     saveCanvasEdit(
       sessionId,
       editGraph(workspace, index, next),
@@ -528,7 +580,27 @@ function Circuit({
       setFeedback(e instanceof Error ? e.message : String(e))
     }
   }
+  function placePart(id: string, point: Point) {
+    const part = graph.parts.find(p => p.id === id)
+    if (!part) {
+      setFeedback('画布已更新，找不到元件 ' + id)
+      return
+    }
+    const parts = dragPart(graph, { ...part, ...point }, settledRoutes)
+    if (parts === graph.parts) {
+      return
+    }
+    // Folding wire runs inward must leave the same space available for the next drag.
+    setEditBounds({ width: naturalSheetWidth, height: Math.max(editBounds.height, physicalSheet.height) })
+    retainFrame()
+    commit(markChanges(graph, { ...graph, parts }))
+  }
   function connect(pin: string, drawing: Drawing) {
+    if (guidedStep) {
+      select({ type: 'part', id: pin.split('.')[0] })
+      setStartPin(undefined)
+      return
+    }
     if (drawing === 'schematic' && isVariantActive) {
       setFeedback('当前处于电路图不同画法练习模式，点击“恢复原画法”后可自由改线。')
       return
@@ -549,6 +621,7 @@ function Circuit({
   function insert(wire: Wire, hit: WireHit, partId?: string) {
     try {
       const next = insertOnWire(graph, wire, hit, partId)
+      retainFrame()
       commit(next)
       select({ type: 'part', id: partId ?? next.parts[next.parts.length - 1].id })
       setStartPin(undefined)
@@ -611,8 +684,8 @@ function Circuit({
       center,
       gesture.origin.kind,
       gesture.origin.rotation,
-      sheetWidth,
-      physicalHeight
+      editWidth,
+      editHeight(gesture.drawing)
     )
     let target: { wire: Wire; hit: WireHit } | undefined
     const sheet = drawingAt(now)
@@ -636,7 +709,7 @@ function Circuit({
           insert(target.wire, target.hit, gesture.id)
         } else {
           select({ type: 'part', id: gesture.id })
-          change([{ op: 'move', id: gesture.id, ...point }])
+          placePart(gesture.id, point)
         }
       }
     } else if (gesture.moved) {
@@ -646,7 +719,20 @@ function Circuit({
   function activate(p: Piece) {
     const realPart = graph.parts.find((item) => item.id === p.id) ?? p
     select({ type: 'part', id: realPart.id })
-    if (['switch', 'lamp', 'changeover', 'fuse'].includes(realPart.kind)) {
+    if (guidedStep) {return}
+    if (['voltmeter', 'ammeter', 'galvanometer'].includes(realPart.kind)) {
+      if (blindTest) {
+        setInspectorOpen(false)
+        setFeedback('盲测中，退出盲测后可查看电表测量状态。')
+        return
+      }
+      if (overview) {
+        openOption?.()
+      }
+      setMeterId(realPart.id)
+      setInspectorOpen(false)
+      setStartPin(undefined)
+    } else if (['switch', 'lamp', 'changeover', 'fuse'].includes(realPart.kind)) {
       if (predictionLocked) {
         setFeedback('探究模式：请先在上方预测卡选择你的预测，再操作开关或灯泡验证！')
         setPulseLocked(false)
@@ -655,8 +741,14 @@ function Circuit({
       }
       change([{ op: 'set', id: realPart.id, closed: !realPart.closed }])
     } else if (realPart.kind !== 'junction') {
-      setInspectorOpen(true)
+      openInspector()
     }
+  }
+  function openInspector() {
+    if (overview) {
+      openOption?.()
+    }
+    setInspectorOpen(true)
   }
   const physicalDegree = useMemo(() => {
     const map = new Map<string, number>()
@@ -705,8 +797,9 @@ function Circuit({
   const dispatchInquiryText = (text: string) => {
     const sent = sendInquiryMessage(sessionId, text)
     if (!sent) {
-      setDraftText(sessionId, text)
-      showToast('请先填写 DeepSeek API Key，问题已填入右侧输入框')
+      showToast(isProviderReady()
+        ? '问题已填入右侧输入框，可稍后发送'
+        : '请先在设置中配置模型服务，问题已填入右侧输入框')
     }
     onAsk()
   }
@@ -728,7 +821,8 @@ function Circuit({
     commit(
       {
         ...graph,
-        inquiry: { ...baseInquiry, blindTest: enable },
+        inquiry: { ...baseInquiry, blindTest: enable, ...(enable && baseInquiry.steps?.length
+          ? { answers: [], hintLevel: 0, clueIds: [], coachNote: undefined, explained: false } : {}) },
       },
       false
     )
@@ -738,11 +832,25 @@ function Circuit({
         : '已退出盲测，恢复电流方向与实时状态显示。'
     )
   }
+  const annotationFeedback = feedback || (startPin
+    ? '已选 ' + formatPinShort(startPin, graph.parts, graph.wires) + '，请点另一个接线柱完成连线。'
+    : '')
+  useGraphNotes(setGraphNotes, index, !initialDrawing, {
+    changed: Boolean(graph.changes),
+    removed: removedItems?.join('、') ?? '',
+    arrows: directions.size > 0,
+    crossed: view !== 'physical' && schematicRouted.routes.some(r => r.full !== r.visible),
+    schematic: [...inspection.schematic].join('、'),
+    steady: graph.parts.some(p => !inspection.schematic.has(p.id) && ['capacitor', 'inductor'].includes(p.kind)),
+    crowded,
+    feedback: annotationFeedback,
+  })
   return (
     <section
       className={styles.circuit}
       aria-label={graph.title}
       data-empty={initialDrawing}
+      data-graph-index={index}
       data-multi={workspace.graphs.length > 1 || undefined}
       data-editing={workspace.active === index}
       onKeyDown={(e) => {
@@ -756,6 +864,7 @@ function Circuit({
         if (e.key === 'Escape') {
           setStartPin(undefined)
           select(undefined)
+          setMeterId(undefined)
         }
         if ((e.key === 'Delete' || e.key === 'Backspace') && selected) {
           e.preventDefault()
@@ -767,35 +876,26 @@ function Circuit({
         <header className={styles.heading}>
           <h3>{graph.title}</h3>
           <div className={ui.toolbar}>
-            <button aria-pressed={workspace.active === index} onClick={() => commit(graph, false)}>
-              {workspace.active === index ? '当前编辑' : '编辑此图'}
-            </button>
+            {overview ? (
+              <button type="button" onClick={openOption}>单独查看</button>
+            ) : (
+              <button aria-pressed={workspace.active === index} onClick={() => commit(graph, false)}>
+                {workspace.active === index ? '当前编辑' : '编辑此图'}
+              </button>
+            )}
           </div>
         </header>
       )}
-      <div className={styles.viewBar} ref={stageMetaRef}>
+      {!overview && <div className={styles.viewBar} ref={stageMetaRef} data-canvas-tools="">
         <div className={styles.viewControls}>
-          <div className={styles.viewSwitch} role="group" aria-label="画布视图">
-            {viewModes.map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={view === mode}
-                onClick={() => {
-                  if (mode === view) {
-                    return
-                  }
-                  rememberCenter(mode)
-                  updatePresentation({
-                    view: mode,
-                    markerView: mode === 'compare' ? markerView : mode,
-                  })
-                }}
-              >
-                {viewNames[mode]}
-              </button>
-            ))}
-          </div>
+          {!openOption && (
+            <ViewSwitch view={view} onChange={(mode) => {
+              if (mode !== view) {
+                rememberCenter(mode)
+                updatePresentation({ view: mode, markerView: mode === 'compare' ? markerView : mode })
+              }
+            }} />
+          )}
           {variants.length > 1 && (
             <div className={styles.variantGroup}>
               <button
@@ -876,7 +976,8 @@ function Circuit({
             disabled={!graph.parts.length}
             onClick={() => {
               setHiddenFault(undefined)
-              commit({ ...graph, checked: true }, false)
+              commit({ ...graph, checked: true, ...(graph.inquiry?.prediction
+                ? { inquiry: { ...graph.inquiry, checkedAfterPrediction: true } } : {}) }, false)
               if (!inspection.findings.length) {
                 setFeedback(
                   schematicStudy
@@ -966,6 +1067,7 @@ function Circuit({
                       }
                       return
                     }
+                    setManualFrame(undefined)
                     commit(arranged)
                     select(undefined)
                     setStartPin(undefined)
@@ -984,6 +1086,11 @@ function Circuit({
                       ? {
                           ...graph.inquiry,
                           prediction: undefined,
+                          answers: undefined,
+                          hintLevel: 0,
+                          clueIds: [],
+                          checkedAfterPrediction: false,
+                          coachNote: undefined,
                           blindTest: false,
                           explained: false,
                           explanationNote: undefined,
@@ -1019,6 +1126,8 @@ function Circuit({
                               flipped: orig ? orig.flipped : p.flipped,
                               closed: orig?.closed ?? p.kind !== 'switch',
                               setting: orig?.setting,
+                              ...(orig?.auxiliary ?? p.auxiliary ? { auxiliary: orig?.auxiliary ?? p.auxiliary } : {}),
+                              ...(orig?.nodeLabel ?? p.nodeLabel ? { nodeLabel: orig?.nodeLabel ?? p.nodeLabel } : {}),
                             }
                             if (orig?.params) {
                               next.params = orig.params
@@ -1117,11 +1226,44 @@ function Circuit({
             </button>
           </div>
         </div>
-      </div>
-      {(legendOpen || Boolean(graph.realLab) || showInquiry) && (
+      </div>}
+      {!overview && (legendOpen || Boolean(graph.realLab) || showInquiry || hasAuxiliary) && (
         <div className={styles.stageMeta}>
+          {hasAuxiliary && (
+            <div className={styles.auxBanner} role="note" aria-label="补齐演示回路说明">
+              <span className={styles.auxBannerItem}>
+                <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
+                  <line
+                    x1="1"
+                    y1="5"
+                    x2="24"
+                    y2="5"
+                    stroke="var(--wire)"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                实线：原题电路
+              </span>
+              <span className={`${styles.auxBannerItem} ${styles.auxBannerNote}`}>
+                <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
+                  <line
+                    x1="1"
+                    y1="5"
+                    x2="24"
+                    y2="5"
+                    stroke="var(--aux-color)"
+                    strokeWidth="2"
+                    strokeDasharray="5 3"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                虚线蓝：程序自动补齐（非原题，可点击补齐开关/电源通电演示）
+              </span>
+            </div>
+          )}
           {legendOpen && (
-            <div className={styles.legendBar} role="note" aria-label="电流状态颜色图例">
+            <div className={styles.legendBar} role="note" aria-label="电流状态颜色图例" data-canvas-tools="">
               <div className={styles.legendItems}>
                 <span className={styles.legendItem}>
                   <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
@@ -1219,6 +1361,23 @@ function Circuit({
                     本次修改
                   </span>
                 )}
+                {hasAuxiliary && (
+                  <span className={styles.legendItem}>
+                    <svg className={styles.legendSwatch} viewBox="0 0 26 10" aria-hidden="true">
+                      <line
+                        x1="1"
+                        y1="5"
+                        x2="24"
+                        y2="5"
+                        stroke="var(--aux-color)"
+                        strokeWidth="2"
+                        strokeDasharray="5 3"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                    自动补齐（非原题）
+                  </span>
+                )}
               </div>
               <span className={styles.legendHint}>
                 {blindTest ? '盲测中：已隐藏电流流向与诊断提示' : '点击任意导线可查看当前状态'}
@@ -1251,11 +1410,16 @@ function Circuit({
           )}
           {showInquiry && effectiveInquiry && (
             <InquiryPanel
-              key={effectiveInquiry.question}
+              key={inquiryCardKey}
               activePrompt={effectiveInquiry}
               graph={graph}
               inspection={inspection}
               inquiryMode={inquiryMode}
+              selectedEvidence={selected?.type === 'part' ? selected.id : selected?.type === 'wire' ? pairKey(selected.from, selected.to) : undefined}
+              onReviewAnswer={isProviderReady() ? text => {
+                if (!graph.inquiry) {commit({ ...graph, inquiry: effectiveInquiry }, false)}
+                return sendInquiryMessage(sessionId, '【探究作答】' + text)
+              } : undefined}
               selectedWireText={
                 selectedWireContext
                   ? `${selectedWireContext.status.endpointsText}（${selectedWireContext.status.badgeText}）`
@@ -1278,10 +1442,22 @@ function Circuit({
           )}
         </div>
       )}
+      {visibleTrace && (
+        <div ref={meterCardRef}>
+          <MeterTraceCard trace={visibleTrace}
+            onClose={() => setMeterId(undefined)}
+            onSettings={() => {
+              select({ type: 'part', id: visibleTrace.id })
+              openInspector()
+            }}
+          />
+        </div>
+      )}
       <div
         className={styles.viewport}
         ref={viewportRef}
         data-mode={viewportMode}
+        style={frame && zoomed ? { maxHeight: stageHeight } : undefined}
       >
         <div
           className={ui.surface}
@@ -1312,6 +1488,7 @@ function Circuit({
               if (e.target === e.currentTarget) {
                 select(undefined)
                 setStartPin(undefined)
+                setMeterId(undefined)
               }
             }}
             onDragOver={(e) => {
@@ -1331,7 +1508,6 @@ function Circuit({
               e.stopPropagation()
               const pt = coords(e.currentTarget, e.clientX, e.clientY)
               const origin = drawingAt(pt)
-              const dropHeight = origin.name === 'schematic' ? schematicHeight : physicalHeight
               try {
                 addToCanvas(
                   sessionId,
@@ -1341,11 +1517,12 @@ function Circuit({
                     { x: pt.x - origin.x, y: pt.y - origin.y },
                     kind,
                     undefined,
-                    sheetWidth,
-                    dropHeight
+                    editWidth,
+                    editHeight(origin.name)
                   ),
                   index
                 )
+                retainFrame()
               } catch (err) {
                 showToast(String(err))
               }
@@ -1366,8 +1543,9 @@ function Circuit({
               const activeGraph = variantView ? schematicGraph : graph
               const activeParts = physical ? physicalParts : schematicParts
               const activeInspection = variantView ? schematicInspection : inspection
+              const activeTrace = variantView ? schematicTrace : trace
               const activeRouted = physical ? physicalRouted : schematicRouted
-              const activeHeight = physical ? physicalHeight : schematicHeight
+              const activeSheet = variantView ? schematicSheet : physicalSheet
               const activeDegree = physical ? physicalDegree : schematicDegree
               const activePins = activeRouted.pins
               const activeRoutes = activeRouted.routes
@@ -1405,11 +1583,16 @@ function Circuit({
                   const key = pairKey(a, b)
                   const route = activeRoutes[i]
                   const path = physical ? route.lead.d : route.full
-                  const arrow = physical ? route.lead.arrow : route.arrow
+                  const folded = !physical && wiperJoins.folded.has(i)
+                  const visiblePath = folded ? undefined : physical ? path : route.visible
+                  const arrow = folded ? undefined : physical ? route.lead.arrow : route.arrow
                   const points = physical ? physicalPaths[i] : route.points
                   function selectWire(at: Point) {
                     const hit = nearestWirePoint(points, at)
                     if (hit) {
+                      if (overview) {
+                        openOption?.()
+                      }
                       select({ type: 'wire', from: a, to: b, drawing, hit })
                       setStartPin(undefined)
                     }
@@ -1429,7 +1612,7 @@ function Circuit({
                           : undefined
                   const currentLabel = activeGraph.currentLabels?.[key]
                   const currentMark = !physical && arrow && currentLabel
-                    ? currentLabelPoint(arrow, sheetWidth, activeHeight)
+                    ? currentLabelPoint(arrow, activeSheet.width, activeSheet.height)
                     : undefined
                   const chosen =
                     selected?.type === 'wire' &&
@@ -1440,7 +1623,8 @@ function Circuit({
                     a,
                     b,
                     activeParts,
-                    activeGraph.wires
+                    activeGraph.wires,
+                    displayAliases
                   )
                   const flowText =
                     flowKind === 'short'
@@ -1448,12 +1632,14 @@ function Circuit({
                       : flowKind === 'blocked'
                         ? '，探路电流到达断点方向从 '
                         : '，电流从 '
+                  const auxWire = isAuxiliaryWire([a, b], activeParts, activeGraph.auxiliaryWires)
                   return (
                     <g
                       key={key}
                       tabIndex={0}
                       role="button"
                       aria-label={
+                        (auxWire ? '程序自动补齐导线（非原题） · ' : '') +
                         '导线 ' +
                         fromLabel +
                         ' 到 ' +
@@ -1466,6 +1652,7 @@ function Circuit({
                       }
                       aria-pressed={chosen}
                       className={ui.wire}
+                      data-auxiliary={auxWire || undefined}
                       data-live={!blindTest && activeLive.has(key)}
                       data-flow={flowKind}
                       data-clue={clueSet.has(key) || undefined}
@@ -1490,15 +1677,19 @@ function Circuit({
                       }}
                     >
                       <path d={path} stroke="transparent" strokeWidth="13" />
-                      <path d={physical ? path : route.visible} className={ui.wireHalo} />
+                      {activeTrace?.wires.has(key) && (
+                        <path d={visiblePath} data-trace={activeTrace.wires.get(key)}
+                          className={styles.traceWire} aria-hidden="true" />
+                      )}
+                      <path d={folded ? path : visiblePath} className={ui.wireHalo} />
                       {changedWire && flowKind && (
-                        <path d={physical ? path : route.visible} className={ui.changeHalo} />
+                        <path d={visiblePath} className={ui.changeHalo} />
                       )}
                       {physical && <path d={path} className={ui.insulation} />}
-                      <path d={physical ? path : route.visible} className={ui.line} />
+                      <path d={visiblePath} className={ui.line} />
                       {flowKind && direction && (
                         <path
-                          d={physical ? path : route.visible}
+                          d={visiblePath}
                           className={ui.flowStream}
                           data-reverse={direction < 0 || undefined}
                           style={(() => {
@@ -1547,7 +1738,11 @@ function Circuit({
                       partMetric?.operatingState !== 'blown'
                   const chosen = selected?.type === 'part' && selected.id === p.id
                   const partName = displayPartName(p, activeParts)
-                  const name = [partName.includes(p.id) ? partName : partName + ' ' + p.id, state]
+                  const displayId = displayAliases.get(p.id) ?? p.id
+                  const measuredAs = activeTrace?.measured.get(p.id)
+                  const voltageTag = measuredAs === 'direct' ? '被测' : measuredAs === 'series' ? '串联段' : undefined
+                  const tagWidth = voltageTag ? voltageTag.length * 12 + 8 : 0
+                  const name = [partName.includes(p.id) ? partName.replace(p.id, displayId) : partName + ' ' + displayId, state]
                     .filter(Boolean)
                     .join(' · ')
                   const caption = activeLabels.get(p.id)?.[drawing]
@@ -1561,6 +1756,11 @@ function Circuit({
                     drawing === 'schematic' &&
                     p.kind === 'rheostat' &&
                     connectedPins[0] !== connectedPins[1] &&
+                    connectedPins[2] !== connectedPins[3]
+                  const hideUnusedRheostatWiper =
+                    drawing === 'schematic' &&
+                    p.kind === 'rheostat' &&
+                    (connectedPins[0] || connectedPins[1]) &&
                     connectedPins[2] !== connectedPins[3]
                   const isMeter = ['voltmeter', 'ammeter', 'galvanometer'].includes(p.kind)
                   const badgeText = !physical && state === '被短接' ? state :
@@ -1599,14 +1799,43 @@ function Circuit({
                     }
                     return { x: 0, y: -19 }
                   })()
+                  // On vertical symbols the probes sit above and below; on horizontal symbols they sit at the sides.
+                  const scaledTagWidth = tagWidth * tagScale
+                  const tagOnRight = p.x < scaledTagWidth + 10 || (badgeText && badgeOffset.x < 0)
+                  const tagX = p.rotation ? (tagOnRight ? 8 : -scaledTagWidth - 8) : -scaledTagWidth / 2
+                  const tagTop = p.kind === 'rheostat' ? -72 : badgeText ? -48 : -35
+                  const tagY = Math.max(2 - p.y, (p.rotation ? -32 : tagTop) - 17 * (tagScale - 1))
                   return (
                     <g
                       key={p.id}
                       transform={`translate(${p.x} ${p.y})`}
                       className={ui.component}
+                      data-auxiliary={p.auxiliary || undefined}
                       data-chosen={chosen}
                       data-joining={Boolean(startPin)}
+                      data-voltage-target={voltageTag && measuredAs}
                     >
+                      {(activeTrace?.id === p.id || measuredAs) && (
+                        <rect className={styles.measuredPart}
+                          data-measured-part={p.id}
+                          data-meter={activeTrace?.id === p.id || undefined}
+                          data-voltmeter={activeTrace?.voltage && activeTrace.id === p.id || undefined}
+                          x={p.rotation ? -22 : -31} y={p.rotation ? -31 : -22}
+                          width={p.rotation ? 44 : 62} height={p.rotation ? 62 : 44}
+                          rx="9" aria-hidden="true" />
+                      )}
+                      {p.auxiliary && !junction && (
+                        <rect
+                          className={ui.auxRing}
+                          x={p.rotation === 270 ? -24 : -34}
+                          y={p.rotation === 270 ? -36 : -24}
+                          width={p.rotation === 270 ? 48 : 68}
+                          height={p.rotation === 270 ? 72 : 48}
+                          rx="8"
+                        >
+                          <title>程序自动补齐（非原题） · {displayId}</title>
+                        </rect>
+                      )}
                       {clueSet.has(p.id) && (
                         <rect
                           className={ui.clueRing}
@@ -1616,10 +1845,10 @@ function Circuit({
                           height={junction ? 18 : hitBottom - Math.min(-28, hitTop) + 4}
                           rx={junction ? 9 : 10}
                         >
-                          <title>探究线索 · {p.id}</title>
+                          <title>探究线索 · {displayId}</title>
                         </rect>
                       )}
-                      {graph.changes?.parts.includes(p.id) && (
+                      {!p.auxiliary && graph.changes?.parts.includes(p.id) && (
                         <rect
                           className={ui.changeRing}
                           x={junction ? -7 : -34}
@@ -1636,6 +1865,8 @@ function Circuit({
                           role="button"
                           tabIndex={0}
                           aria-label={name}
+                          aria-description={voltageTag ? (measuredAs === 'series' ? '电压表测量的串联段中的元件' : '电压表正在测量此元件两端的电压') :
+                            isMeter && !blindTest ? '查看测量对象和读数' : undefined}
                           aria-pressed={
                             p.kind === 'switch' || p.kind === 'lamp' || p.kind === 'changeover'
                               ? p.closed
@@ -1668,35 +1899,17 @@ function Circuit({
                                 return
                               }
                               e.preventDefault()
-                              change([
-                                {
-                                  op: 'move',
-                                  id: p.id,
-                                  ...editablePosition(
-                                    {
-                                      x:
-                                        p.x +
-                                        (e.key === 'ArrowLeft'
-                                          ? -5
-                                          : e.key === 'ArrowRight'
-                                            ? 5
-                                            : 0),
-                                      y:
-                                        p.y +
-                                        (e.key === 'ArrowUp' ? -5 : e.key === 'ArrowDown' ? 5 : 0),
-                                    },
-                                    p.kind,
-                                    p.rotation,
-                                    sheetWidth,
-                                    activeHeight
-                                  ),
-                                },
-                              ])
+                              placePart(p.id, editablePosition({
+                                x: p.x + (e.key === 'ArrowLeft' ? -5 : e.key === 'ArrowRight' ? 5 : 0),
+                                y: p.y + (e.key === 'ArrowUp' ? -5 : e.key === 'ArrowDown' ? 5 : 0),
+                              }, p.kind, p.rotation, editWidth, editHeight(drawing)))
                             }
                           }}
                         >
                           <title>
                             {p.id} · {name}
+                            {isMeter && !blindTest ? ' · 点击查看测量对象和读数' : ''}
+                            {p.auxiliary ? ' · 程序自动补齐（非原题）' : ''}
                           </title>
                           <rect
                             className={styles.hitbox}
@@ -1723,6 +1936,7 @@ function Circuit({
                               meterState={activeInspection.meters.get(p.id)}
                               meterFraction={partMetric?.meterFraction}
                               connectedPins={connectedPins}
+                              wiperAnchor={physical ? undefined : wiperJoins.anchors.get(p.id)}
                               maxResistance={
                                 p.kind === 'rheostat' ? resolvedParams(p).maxResistance : undefined
                               }
@@ -1741,6 +1955,7 @@ function Circuit({
                           {caption && label && (
                             <text
                               className={styles.partLabel}
+                              data-auxiliary={p.auxiliary || undefined}
                               x={caption.x - p.x}
                               y={caption.y - p.y}
                               style={{fontSize: caption.fontSize}}
@@ -1753,6 +1968,13 @@ function Circuit({
                           )}
                         </g>
                       )}
+                      {voltageTag && (
+                        <g className={styles.voltageTag} aria-hidden="true"
+                          transform={`translate(${Math.min(tagX, activeSheet.width - p.x - scaledTagWidth - 2)} ${tagY}) scale(${tagScale})`}>
+                          <rect width={tagWidth} height="17" rx="4" />
+                          <text x={tagWidth / 2} y="12.5">{voltageTag}</text>
+                        </g>
+                      )}
                       {partPins.map((pin, i) => {
                         const point = activePins.get(pin)
                         if (!point) {
@@ -1760,7 +1982,7 @@ function Circuit({
                         }
                         const x = point.x - p.x,
                           y = point.y - p.y
-                        const badge = pinBadge(pin, p, { x, y })
+                        const badge = pinBadge(pin, p, { x, y }, displayId)
                         return (
                           <g
                             key={pin}
@@ -1772,9 +1994,12 @@ function Circuit({
                             className={ui.pin}
                             data-joining={Boolean(startPin)}
                             data-joined={connectedPins[i]}
-                            data-spare={limitedRheostat && !connectedPins[i]}
+                            data-spare={!connectedPins[i] && (i < 2 ? limitedRheostat : hideUnusedRheostatWiper)}
                             data-junction={junction}
-                            data-dot={(activeDegree.get(pin) ?? 0) >= (junction ? 3 : 2)}
+                            data-dot={
+                              Boolean(p.nodeLabel) ||
+                              (activeDegree.get(pin) ?? 0) >= (junction ? 3 : 2)
+                            }
                             onClick={() => connect(pin, drawing)}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' || e.key === ' ') {
@@ -1791,12 +2016,24 @@ function Circuit({
                               fill="transparent"
                             />
                             <circle className={ui.socket} cx={x} r={junction ? 3.4 : 3.6} />
+                            {activeTrace?.pins.has(pin) && (
+                              <circle className={styles.tracePin} data-trace={activeTrace.pins.get(pin)}
+                                cx={x} r={junction ? 4 : 5} aria-hidden="true" />
+                            )}
                             {!variantView && disconnectedPins.has(pin) && (
                               <circle className={ui.changeRing} cx={x} r="6" />
                             )}
                             {!junction && Boolean(badge.text) && (
-                              <text
+                                <text
                                 className={ui.pinLabel}
+                                data-edit-detail={
+                                  (!physical &&
+                                    (p.auxiliary ||
+                                      (!variantView && p.meterPolarity === 'unmarked' && activeInspection.meters.get(p.id) !== '反向偏转') ||
+                                      (connectedPins[i] &&
+                                        ['cell', 'switch', 'lamp', 'resistor', 'rheostat', 'changeover'].includes(p.kind)))) ||
+                                  undefined
+                                }
                                 data-polarity={badge.polarity}
                                 textAnchor={p.rotation === 270 ? 'start' : 'middle'}
                                 x={p.rotation === 270 ? x + 6 : x}
@@ -1811,6 +2048,49 @@ function Circuit({
                                 {badge.text}
                               </text>
                             )}
+                            {junction && p.nodeLabel && (() => {
+                              let hasLeft = false
+                              let hasRight = false
+                              let hasUp = false
+                              let hasDown = false
+                              for (const [wa, wb] of activeGraph.wires) {
+                                if (wa !== pin && wb !== pin) {
+                                  continue
+                                }
+                                const otherPos = activePins.get(wa === pin ? wb : wa)
+                                if (!otherPos) {
+                                  continue
+                                }
+                                if (otherPos.x < point.x - 2) {
+                                  hasLeft = true
+                                } else if (otherPos.x > point.x + 2) {
+                                  hasRight = true
+                                }
+                                if (otherPos.y < point.y - 2) {
+                                  hasUp = true
+                                } else if (otherPos.y > point.y + 2) {
+                                  hasDown = true
+                                }
+                              }
+                              const tagOffset = !hasDown
+                                ? { dx: 0, dy: 16 }
+                                : !hasUp
+                                  ? { dx: 0, dy: -10 }
+                                  : !hasRight
+                                    ? { dx: 12, dy: 4 }
+                                    : !hasLeft
+                                      ? { dx: -12, dy: 4 }
+                                      : { dx: -11, dy: 15 }
+                              return (
+                                <text
+                                  className={styles.nodeTag}
+                                  x={x + tagOffset.dx}
+                                  y={tagOffset.dy}
+                                >
+                                  {p.nodeLabel}
+                                </text>
+                              )
+                            })()}
                           </g>
                         )
                       })}
@@ -1967,8 +2247,8 @@ function Circuit({
           )}
         </div>
       </div>
-      <div className={ui.dock}>
-        {selectedWireContext && (
+      <div className={ui.dock} ref={dockRef}>
+        {!overview && !guidedStep && selectedWireContext && (
           <section className={ui.wireCard} aria-label="导线状态">
             <div className={ui.wireCardHeader}>
               <span
@@ -2027,7 +2307,7 @@ function Circuit({
             )}
           </section>
         )}
-        {inspectorOpen && selectedPart && selectedPart.kind !== 'junction' && (
+        {!overview && inspectorOpen && selectedPart && selectedPart.kind !== 'junction' && (
           <PartInspector
             parts={graph.parts}
             selectedId={selectedPart.id}
@@ -2038,47 +2318,28 @@ function Circuit({
             onClose={() => setInspectorOpen(false)}
           />
         )}
-        <div className={ui.hint} role="status">
-          {graph.changes && (
-            <span className={ui.changeKey}>
-              紫色标出本次修改。
-              {removedItems &&
-                removedItems.length > 0 &&
-                '已移除 ' + removedItems.join('、') + '。'}{' '}
-            </span>
+      </div>
+      {!initialDrawing && annotationFooter && (startPin || (!inspectorOpen && selectedPart)) && createPortal(
+        <div className={`${ui.hint} ${styles.annotation}`} role="group" aria-label={graph.title} style={{ order: index + 1 }}>
+          {workspace.graphs.length > 1 && <strong>{graph.title}　</strong>}
+          {startPin && (
+            <button type="button" aria-description={annotationFeedback} onClick={() => setStartPin(undefined)}>
+              取消接线
+            </button>
           )}
-          {directions.size > 0 && <span>箭头表示电流方向。 </span>}
-          {view !== 'physical' && schematicRouted.routes.some((r) => r.full !== r.visible) && (
-            <span>电路图跨线处留隙，两条导线各自通过。 </span>
-          )}
-          {schematicStudy && (
-            <span>
-              {[...inspection.schematic].join('、')} 所在回路仅检查接线，动态现象按题设分析。{' '}
-            </span>
-          )}
-          {graph.parts.some(
-            (p) => !inspection.schematic.has(p.id) && ['capacitor', 'inductor'].includes(p.kind)
-          ) && <span>按直流稳态判断：电容充电完毕，理想线圈忽略绕组电阻。 </span>}
-          {crowded && <span>此处接线空间不足，请拉开元件或接线点以看清走线。 </span>}
-          {feedback ||
-            (startPin
-              ? '已选 ' +
-                formatPinShort(startPin, graph.parts, graph.wires) +
-                '，请点另一个接线柱完成连线。'
-              : '点两个端子连线，点元件切换开关或设置参数。点导线可查看状态、加节点或删除导线。将未接线元件拖到高亮导线上，松手即可接入。')}
-          {startPin && <button onClick={() => setStartPin(undefined)}>取消接线</button>}
           {!inspectorOpen && selectedPart && selectedPart.kind !== 'junction' && (
-            <button type="button" onClick={() => setInspectorOpen(true)}>
-              设置 {selectedPart.id} 参数
+            <button type="button" onClick={openInspector}>
+              设置 {displayAliases.get(selectedPart.id) ?? selectedPart.id} 参数
             </button>
           )}
           {!inspectorOpen && selectedPart && (
             <button type="button" onClick={remove}>
-              {selectedPart.kind === 'junction' ? '删除接线点' : '删除 ' + selectedPart.id}
+              {selectedPart.kind === 'junction' ? '删除接线点' : '删除 ' + (displayAliases.get(selectedPart.id) ?? selectedPart.id)}
             </button>
           )}
-        </div>
-      </div>
+        </div>,
+        annotationFooter
+      )}
     </section>
   )
 }
@@ -2086,44 +2347,54 @@ function Circuit({
 // A new AI reply starts its own undo history, while the student's chosen view stays open.
 function CircuitPanel({
   replyId,
-  schematic,
+  view,
+  onViewChange,
   ...props
-}: CircuitProps & { replyId: string; schematic: boolean }) {
-  const [presentation, setPresentation] = useState<Presentation>({
+}: CircuitProps & { replyId: string; view?: ViewMode; onViewChange: (mode: ViewMode) => void }) {
+  const [presentation, setPresentation] = useState<Omit<Presentation, 'view'>>({
     zoom: 1,
-    view: schematic ? 'schematic' : undefined,
-    markerView: schematic ? 'schematic' : 'physical',
+    markerView: view === 'schematic' ? 'schematic' : 'physical',
   })
   return (
     <Circuit
       key={replyId}
       {...props}
-      presentation={presentation}
-      updatePresentation={(changes) => setPresentation((current) => ({ ...current, ...changes }))}
+      presentation={{ ...presentation, view, zoom: props.overview ? 1 : presentation.zoom }}
+      updatePresentation={({ view: nextView, ...changes }) => {
+        if (nextView) {
+          onViewChange(nextView)
+        }
+        setPresentation(current => ({ ...current, ...changes }))
+      }}
     />
   )
 }
 
 export function CircuitCanvas({
   sessionId,
+  annotationFooter,
   workspace,
   replyId,
+  centerDrawing,
   schematic = false,
-  centerDrawing = false,
   onAsk,
   onOpenRealLab,
 }: {
   sessionId: string | null
+  annotationFooter: HTMLElement | null
   workspace?: Workspace
   replyId: string
+  centerDrawing: boolean
   schematic?: boolean
-  centerDrawing?: boolean
   onAsk: () => void
   onOpenRealLab?: () => void
 }) {
   const blank = useMemo(emptyWorkspace, [])
+  const [notesByGraph, setGraphNotes] = useState<GraphNotes>(() => new Map())
   const displayed = workspace ?? blank
   const multi = displayed.graphs.length > 1
+  const [chosenView, setChosenView] = useState<ViewMode>()
+  const view = chosenView ?? (schematic ? 'schematic' : multi ? 'physical' : undefined)
   const [scopeState, setScopeState] = useState<{
     key: string
     scope: 'all' | number
@@ -2134,43 +2405,55 @@ export function CircuitCanvas({
     multi && typeof scope === 'number' && scope >= 0 && scope < displayed.graphs.length
       ? [scope]
       : displayed.graphs.map((_, index) => index)
+  const overview = indices.length > 1 && view !== 'compare'
+  function selectScope(next: 'all' | number) {
+    if (typeof next === 'number' && workspace && workspace.active !== next) {
+      saveCanvasEdit(sessionId, editGraph(workspace, next, workspace.graphs[next]), workspace)
+    }
+    setScopeState({ key: scopeKey, scope: next })
+  }
   return (
     <>
       {multi && (
-        <nav className={styles.multiBar} aria-label="多电路切换">
-          <button
-            type="button"
-            aria-pressed={scope === 'all'}
-            onClick={() => setScopeState({ key: scopeKey, scope: 'all' })}
-          >
-            全部显示 ({displayed.graphs.length})
-          </button>
-          {displayed.graphs.map((g, i) => (
-            <button
-              key={i}
-              type="button"
-              aria-pressed={scope === i}
-              onClick={() => setScopeState({ key: scopeKey, scope: i })}
-            >
-              {i + 1}. {g.title}
+        <div className={styles.multiBar} data-canvas-tools="">
+          <nav className={styles.scopeButtons} aria-label="多电路切换">
+            <button type="button" aria-pressed={scope === 'all'} onClick={() => selectScope('all')}>
+              全部显示 ({displayed.graphs.length})
             </button>
-          ))}
-        </nav>
+            {displayed.graphs.map((g, i) => (
+              <button key={i} type="button" aria-pressed={scope === i} onClick={() => selectScope(i)}>
+                {i + 1}. {g.title}
+              </button>
+            ))}
+          </nav>
+          {scope === 'all' && view && <ViewSwitch view={view} onChange={setChosenView} />}
+        </div>
       )}
-      {indices.map((index) => (
-        <CircuitPanel
-          key={index}
-          replyId={replyId}
-          schematic={schematic}
-          onAsk={onAsk}
-          onOpenRealLab={onOpenRealLab}
-          sessionId={sessionId}
-          workspace={displayed}
-          initialDrawing={!workspace}
-          centerDrawing={centerDrawing}
-          index={index}
-        />
-      ))}
+      <div className={styles.panels} data-option-grid={overview || undefined}>
+        {indices.map((index) => (
+          <CircuitPanel
+            key={index}
+            replyId={replyId}
+            centerDrawing={centerDrawing}
+            view={view}
+            onViewChange={setChosenView}
+            overview={overview}
+            openOption={multi && scope === 'all' ? () => selectScope(index) : undefined}
+            onAsk={onAsk}
+            onOpenRealLab={onOpenRealLab}
+            sessionId={sessionId}
+            annotationFooter={annotationFooter}
+            setGraphNotes={setGraphNotes}
+            workspace={displayed}
+            initialDrawing={!workspace}
+            index={index}
+          />
+        ))}
+      </div>
+      {workspace && annotationFooter && createPortal(
+        <CanvasAnnotations notesByGraph={notesByGraph} indices={indices} graphs={displayed.graphs} />,
+        annotationFooter
+      )}
     </>
   )
 }

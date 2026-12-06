@@ -253,6 +253,27 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.sectionHeader[data-calendar] {
+  padding-inline: 6px;
+  gap: 4px;
+
+  .groupLabel,
+  .groupMeta {
+    gap: 4px;
+  }
+  .groupCount {
+    box-sizing: border-box;
+    padding-inline: 3px;
+  }
+  .groupTitle {
+    text-align: start;
+    white-space: normal;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+    overflow: visible;
+    text-overflow: clip;
+  }
+}
 .groupDot {
   flex: 0 0 7px;
   width: 7px;
