@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { useIsMobile } from '../../app/viewport.js'
+import { useIsMobile, useSmallPanel } from '../../app/viewport.js'
 import { CircuitCanvas } from '../../features/experiment/CircuitCanvas.js'
 import { VoiceConversation } from '../../features/voiceConversation/VoiceConversation.js'
 import type { getSessionCanvas } from '../../features/experiment/sessionCanvas.js'
@@ -39,6 +39,7 @@ export const CanvasWorkspace = ({
   const t = useTranslate()
   const inquiry = useSettings(state => state.inquiryMode)
   const isMobile = useIsMobile()
+  const smallPanel = useSmallPanel()
   const frame = useRef<HTMLDivElement>(null)
   const [voiceHost, setVoiceHost] = useState<HTMLDivElement | null>(null)
   const [annotationFooter, setAnnotationFooter] = useState<HTMLElement | null>(null)
@@ -59,7 +60,7 @@ export const CanvasWorkspace = ({
   const toolsCollapsed = isMobile && !toolsExpanded
   const toolsId = useId()
   const toolsToggleRef = useRef<HTMLButtonElement>(null)
-  const chatOpen = showChat ?? (isMobile ? !building && !inquiry : !compact)
+  const chatOpen = showChat ?? (!smallPanel && (isMobile ? !building && !inquiry : !compact))
   const chatId = useId()
   const chatRef = useRef<HTMLElement>(null)
   const toggleRef = useRef<HTMLButtonElement>(null)
@@ -77,7 +78,7 @@ export const CanvasWorkspace = ({
   const title =
     (singleGraph?.title && singleGraph.title !== '自建电路'
       ? singleGraph.title
-      : session?.title || singleGraph?.title) || t('untitledCanvas')
+      : session?.title || singleGraph?.title) || t(smallPanel ? 'appName' : 'untitledCanvas')
   const retryId = canvas?.retryId
   return (
     <div
@@ -86,6 +87,7 @@ export const CanvasWorkspace = ({
       data-chat={chatOpen}
       data-compact={compact}
       data-mobile={isMobile}
+      data-small-panel={smallPanel || undefined}
       data-tools-collapsed={toolsCollapsed}
     >
       <header className={styles.canvasBar} data-collapsed={siderCollapsed}>
@@ -94,6 +96,25 @@ export const CanvasWorkspace = ({
         ) : (
           <span>{title}</span>
         )}
+        {smallPanel && (
+          <button
+            type="button"
+            className={styles.chatToggle}
+            aria-expanded={chatOpen}
+            aria-controls={chatId}
+            ref={toggleRef}
+            onClick={() => {
+              setToolsExpanded(false)
+              if (chatOpen) {
+                setShowChat(false)
+              } else {
+                openChat()
+              }
+            }}
+          >
+            {t(chatOpen ? 'canvasName' : 'circuitConversation')}
+          </button>
+        )}
         {isMobile && (
           <button
             type="button"
@@ -101,7 +122,12 @@ export const CanvasWorkspace = ({
             ref={toolsToggleRef}
             aria-expanded={toolsExpanded}
             aria-controls={toolsId}
-            onClick={() => setToolsExpanded((open) => !open)}
+            onClick={() => {
+              if (smallPanel) {
+                setShowChat(false)
+              }
+              setToolsExpanded((open) => !open)
+            }}
           >
             {t('canvasTools')}
             <svg width={12} height={12} viewBox="0 0 12 12" fill="none" aria-hidden="true">
@@ -113,7 +139,7 @@ export const CanvasWorkspace = ({
           {modes}
           {tools}
           <VoiceConversation disabled={voiceDisabled} host={voiceHost} workspace={canvas?.drawing?.workspace} />
-          <button
+          {!smallPanel && <button
             type="button"
             className={styles.chatToggle}
             ref={toggleRef}
@@ -130,14 +156,14 @@ export const CanvasWorkspace = ({
               />
             </svg>
             <span>{t('circuitConversation')}</span>
-          </button>
+          </button>}
         </div>
       </header>
       <section className={styles.sheet} data-canvas-sheet="" data-photo-reading={Boolean(!building && canvas?.drawing?.uploadId)} aria-label={t('canvasName')}>
         <div className={styles.board}>
           <CircuitCanvas
             key={(session?.id ?? 'new') + '/' + (canvas?.drawing?.uploadId ?? '')}
-            centerDrawing={!building && Boolean(canvas?.drawing && canvas.drawing.replyId !== 'manual')}
+            centerDrawing={smallPanel || (!building && Boolean(canvas?.drawing && canvas.drawing.replyId !== 'manual'))}
             schematic={Boolean(canvas?.drawing?.uploadId)}
             replyId={canvas?.drawing?.replyId ?? 'empty'}
             sessionId={session?.id ?? null}
@@ -157,7 +183,7 @@ export const CanvasWorkspace = ({
               </div>
             </div>
             <h1>{t('canvasName')}</h1>
-            <p>{t(inquiry ? 'inquiryStartHint' : building ? 'buildModeHint' : 'emptyCanvasHint')}</p>
+            <p>{t(inquiry ? 'inquiryStartHint' : building ? 'buildModeHint' : smallPanel ? 'panelCanvasHint' : 'emptyCanvasHint')}</p>
           </div>
         )}
       </section>
@@ -171,7 +197,7 @@ export const CanvasWorkspace = ({
         onKeyDown={(e) => {
           if (e.key === 'Escape' && !e.defaultPrevented) {
             setShowChat(false)
-            const trigger = toolsCollapsed ? toolsToggleRef : toggleRef
+            const trigger = toolsCollapsed && !smallPanel ? toolsToggleRef : toggleRef
             trigger.current?.focus()
           }
         }}

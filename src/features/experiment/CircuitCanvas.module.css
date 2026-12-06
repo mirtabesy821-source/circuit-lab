@@ -477,6 +477,39 @@ body[data-ds-dark-theme] .voltageTag text {
   opacity: 0.4;
   cursor: default;
 }
+[data-small-panel] .circuit {
+  gap: 4px;
+}
+[data-small-panel] .viewBar {
+  position: static;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  .viewSwitch {
+    height: auto;
+    padding: 0;
+  }
+  button {
+    min-height: 38px;
+    font-size: 14px;
+  }
+  .viewSwitch button { padding-inline: 6px; }
+  .zoom button { min-width: 38px; }
+  .toolsPopover {
+    position: fixed;
+    inset: auto 6px 6px auto;
+    max-height: calc(100dvh - 56px);
+    overflow-y: auto;
+    z-index: 12;
+  }
+}
+[data-small-panel][data-tools-collapsed='true'] .circuit .viewBar {
+  display: flex;
+  .canvasTools > :not(.zoom),
+  .variantGroup {
+    display: none;
+  }
+}
 .viewBar button:hover:not(:disabled):not([aria-pressed='true']) {
   color: var(--dsw-alias-brand-text);
   background: var(--dsw-alias-bg-base);

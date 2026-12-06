@@ -3,12 +3,18 @@ import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 /** 窄屏和横置手机使用移动端布局。 */
 const query = window.matchMedia('(max-width: 767px), (max-height: 480px) and (pointer: coarse)')
 
-const subscribe = (onChange: () => void) => {
-  query.addEventListener('change', onChange)
-  return () => query.removeEventListener('change', onChange)
-}
+const smallPanel = window.matchMedia('(max-width: 500px) and (max-height: 520px)')
 
+function mediaSubscription(media: MediaQueryList) {
+  return (onChange: () => void) => {
+    media.addEventListener('change', onChange)
+    return () => media.removeEventListener('change', onChange)
+  }
+}
+const subscribe = mediaSubscription(query)
+const subscribePanel = mediaSubscription(smallPanel)
 export const useIsMobile = () => useSyncExternalStore(subscribe, () => query.matches)
+export const useSmallPanel = () => useSyncExternalStore(subscribePanel, () => smallPanel.matches)
 
 const preventPageScroll = (event: TouchEvent) => {
   if (event.touches.length !== 1) {

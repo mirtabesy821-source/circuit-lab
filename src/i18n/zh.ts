@@ -75,6 +75,7 @@ export const zh = {
   canvasTools: '画布工具',
   untitledCanvas: '未命名画布',
   emptyCanvasHint: '输入你的电路想法，或上传一张图片。',
+  panelCanvasHint: '点「画布工具」添加元件，或点「AI 对话」描述电路。',
   drawingInProgress: 'AI 正在回复…',
   photoLocalWiring: '本机已识别接线，未录入的参数使用仿真默认值',
   circuitConversation: 'AI 对话',

@@ -1,0 +1,15 @@
+dependencies:
+  lvgl/lvgl:
+    override_path: "${WAVESHARE_FACTORY}/managed_components/lvgl__lvgl"
+  espressif/esp_codec_dev:
+    override_path: "${WAVESHARE_FACTORY}/managed_components/espressif__esp_codec_dev"
+  espressif/esp_lcd_axs15231b:
+    override_path: "${WAVESHARE_FACTORY}/managed_components/espressif__esp_lcd_axs15231b"
+  espressif/esp_lcd_touch:
+    override_path: "${WAVESHARE_FACTORY}/managed_components/espressif__esp_lcd_touch"
+  espressif/esp_io_expander_tca9554:
+    override_path: "${WAVESHARE_FACTORY}/managed_components/espressif__esp_io_expander_tca9554"
+  espressif/esp_io_expander:
+    override_path: "${WAVESHARE_FACTORY}/managed_components/espressif__esp_io_expander"
+  espressif/cmake_utilities:
+    override_path: "${WAVESHARE_FACTORY}/managed_components/espressif__cmake_utilities"
