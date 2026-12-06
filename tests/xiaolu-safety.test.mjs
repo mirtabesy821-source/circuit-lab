@@ -44,14 +44,44 @@ test('关闭趣味时先断开总开关，无总开关时切断电源并保留�
   assert.deepEqual(plan(old, [move]), edits)
 })
 
-test('开路时趣味演示不会触发；默认模式仍会隔离电源侧导线', () => {
+test('电池串联开关装在回线侧时也先分断，已分断则直接操作', () => {
+  const off = graph({E:'cell',L:'lamp',S:'switch'}, [['E.a','L.a'],['L.b','S.a'],['S.b','E.b']])
+  const work = set('L',false), on = w.ct(off,[set('S',true)])
+  for (const edit of [work,removeWire('E.a','L.a'),{op:'move',id:'L',x:300,y:150}]) {
+    assert.deepEqual(plan(off,[edit]), [edit])
+    assert.deepEqual(plan(on,[edit]), [set('S',false),edit])
+  }
+  const bypass = wire('L.b','E.b')
+  assert.deepEqual(plan(off,[bypass]),[set('E',false),bypass])
+})
+
+test('改并联灯只断开控制该支路的开关', () => {
+  const g = graph({E:'cell',S:'switch',L1:'lamp',B:'switch',L2:'lamp'}, [
+    ['E.a','S.a'],['S.b','L1.a'],['L1.b','B.a'],['B.b','E.b'],['S.b','L2.a'],['L2.b','E.b'],
+  ])
+  const work=set('L1',false), openBranch=w.ct(g,[set('S',true)])
+  assert.deepEqual(plan(openBranch,[work]),[work])
+  const on=w.ct(openBranch,[set('B',true)])
+  assert.deepEqual(plan(on,[work]),[set('B',false),work])
+  assert(scope.N(w.ct(on,plan(on,[work]))).live.has('L2'))
+  const dualReturn=graph({E:'cell',L1:'lamp',S1:'switch',S2:'switch'}, [
+    ['E.a','L1.a'],['L1.b','S1.a'],['S1.b','E.b'],['L1.b','S2.a'],['S2.b','E.b'],
+  ])
+  assert.deepEqual(plan(w.ct(dualReturn,[set('S1',true),set('S2',true)]),[work]),
+    [set('S1',false),set('S2',false),work])
+})
+
+test('开路时趣味演示不会触发，交流电源侧作业仍先隔离', () => {
   const unwired = graph({ E:'cell', L:'lamp' }, [])
   const firstLead = wire('E.a','L.a')
   assert.deepEqual(plan(unwired, [firstLead]), [set('E', false), firstLead])
   assert.equal(hit(unwired, firstLead), undefined)
   const off = basic(), upstream = removeWire('E.a','S.a')
   assert.equal(hit(off, upstream), undefined)
-  assert.deepEqual(plan(off, [upstream]), [set('E', false), upstream])
+  assert.deepEqual(plan(off, [upstream]), [upstream])
+  assert.deepEqual(plan(basic('ac'), [upstream]), [set('E',false),upstream])
+  const highDC={...off,parts:off.parts.map(p=>p.id==='E'?{...p,params:{voltage:220}}:p)}
+  assert.deepEqual(plan(highDC,[upstream]),[set('E',false),upstream])
   assert.deepEqual(plan(off, [set('S', true)]), [set('S', true)])
   assert(hit(w.ct(off,[set('S',true)]), upstream))
 })
@@ -87,7 +117,7 @@ test('连续语音改灯通过真实改图入口，在触碰灯泡前只演示�
   const actions = [], entries = [], events = []
   const canvas = {dataset:{},getScreenCTM:()=>({a:1}),ownerSVGElement:{getBoundingClientRect:()=>({width:100,right:100,left:0,bottom:100,top:0})}}
   const app = vm.createContext({
-    w, N:scope.N, A:scope.A, C:scope.C, I:scope.I, R:scope.R, innerWidth:200, innerHeight:200,
+    w, _:scope._, N:scope.N, A:scope.A, C:scope.C, I:scope.I, R:scope.R, innerWidth:200, innerHeight:200,
     document:{querySelectorAll:()=>[canvas], getElementById:()=>({hidden:false})},
     CustomEvent, matchMedia:()=>({matches:false}), requestAnimationFrame:cb=>queueMicrotask(cb),
     iL:()=>({activeId:'lesson',ready:true}), i7:()=>({workspace}), iD:()=>false,

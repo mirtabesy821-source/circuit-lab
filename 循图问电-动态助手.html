@@ -2298,28 +2298,110 @@ const xiaoluRoutes = (function routing() {
     return wire && {wire,pin:wire.find(pin=>pins.includes(pin))};
   }
 
-  function safetyConductors(graph) {
+  function safetyConductors(graph,includeOpenSwitches=false) {
     const edges=graph.wires.map(([a,b])=>({a,b}));
     const switches=[];
     for(const part of graph.parts) {
-      if((0,w.UQ)(part) || (part.closed===false && ['switch','lamp','fuse'].includes(part.kind))) continue;
+      if((0,w.UQ)(part) || (part.closed===false && (['lamp','fuse'].includes(part.kind) || part.kind==='switch' && !includeOpenSwitches))) continue;
       const terminals=(0,w.Qu)(part);
-      if(part.kind==='switch') {switches.push({id:part.id,a:terminals[0],b:terminals[1]});continue;}
+      if(part.kind==='switch') {switches.push({id:part.id,a:terminals[0],b:terminals[1],closed:part.closed!==false});continue;}
       if(part.kind==='changeover') {edges.push({a:terminals[0],b:terminals[part.closed?1:2]});continue;}
       for(const b of terminals.slice(1)) edges.push({a:terminals[0],b});
     }
     return {edges,switches};
   }
-  // Check what a hand could reach from the supply side, even with zero load current.
-  // A switch on the return lead cannot isolate work on the supply lead.
-  function isolationEdits(graph,pins) {
+  // Adding the source edge closes every simple path between its terminals into a cycle.
+  // Only edges in that edge's biconnected block can lie on a source-to-return path.
+  function workOnSupplyPath(poles,edges,isWork) {
+    const source={a:poles[0],b:poles[1]}, incident=new Map();
+    for(const edge of [source,...edges]) for(const pin of [edge.a,edge.b]) {
+      if(!incident.has(pin)) incident.set(pin,[]);
+      incident.get(pin).push(edge);
+    }
+    const order=new Map(),stack=[];
+    let found=false;
+    function visit(pin,parent) {
+      const start=order.size+1;
+      order.set(pin,start);
+      let low=start;
+      for(const edge of incident.get(pin)) {
+        if(edge===parent) continue;
+        const next=edge.a===pin?edge.b:edge.a;
+        if(!order.has(next)) {
+          stack.push(edge);
+          const child=visit(next,edge);
+          low=Math.min(low,child);
+          if(child<start) continue;
+          let item,hasSource=false,hasWork=false;
+          do {
+            item=stack.pop();
+            if(item===source) hasSource=true;
+            else if(isWork(item)) hasWork=true;
+          } while(item!==edge);
+          if(hasSource && hasWork) found=true;
+        } else if(order.get(next)<start) {
+          stack.push(edge);
+          low=Math.min(low,order.get(next));
+        }
+      }
+      return low;
+    }
+    visit(poles[0],null);
+    return found;
+  }
+  function batteryControls(source,edit,pins,edges,switches,supplies) {
+    if(!switches.length || source.kind!=='cell' || edit.id===source.id) return;
+    // The classroom battery slider defines this simulation mode; custom higher voltages retain supply-side isolation.
+    const benchRange=(0,_.yX)('cell').find(f=>f.key==='voltage').sliderMax;
+    if((source.params?.voltage??3)>benchRange) return;
+    const workPins=new Set(pins);
+    const specificWire=edit.op==='connect' || edit.op==='disconnect';
+    const isWork=specificWire || pins.length>1
+      ? edge=>workPins.has(edge.a) && workPins.has(edge.b)
+      : edge=>workPins.has(edge.a) || workPins.has(edge.b);
+    // Include the prospective connection or repaired contact before choosing the switch.
+    const fixed=edges.slice();
+    if(pins.length>1 && !fixed.some(isWork) && !switches.some(isWork))
+      for(const b of pins.slice(1)) fixed.push({a:pins[0],b});
+    const poles=(0,w.Qu)(source);
+    const network=C([...fixed,...switches]),reached=A(poles[0],network);
+    if(supplies.some(p=>p!==source && (0,w.Qu)(p).some(pin=>reached.has(pin)))) return;
+    const candidates=switches.filter(sw=>reached.has(sw.a));
+    if(!candidates.length) return;
+    const powered=controls=>workOnSupplyPath(poles,[...fixed,...controls],isWork);
+    if(!powered(candidates) || powered([])) return;
+    const closed=candidates.filter(sw=>sw.closed);
+    if(!powered(closed)) return [];
+    // Prefer a single isolating switch. Only combine controls when parallel feeds require it.
+    let common;
+    for(const sw of closed) {
+      const remaining=closed.filter(other=>other!==sw);
+      if(powered(remaining)) continue;
+      if(A(poles[0],C([...fixed,...remaining])).has(poles[1])) return [sw.id];
+      common??=sw.id;
+    }
+    if(common!==undefined) return [common];
+    const retained=[],open=[];
+    for(const sw of closed) {
+      if(powered([...retained,sw])) open.push(sw.id);
+      else retained.push(sw);
+    }
+    return open;
+  }
+  function isolationEdits(graph,pins,edit) {
     const supplies=graph.parts.filter(p=>(0,w.UQ)(p) && p.closed!==false);
     if(!supplies.length) return [];
-    const {edges,switches}=safetyConductors(graph);
+    const {edges,switches:installed}=safetyConductors(graph,true);
+    const switches=installed.filter(s=>s.closed);
     const openSwitches=new Set(),isolated=[];
     const neighbors=closed=>C([...edges,...closed]);
     const connected=neighbors(switches), onlyWires=neighbors([]);
     for(const source of supplies) {
+      const controls=batteryControls(source,edit,pins,edges,installed,supplies);
+      if(controls!==undefined) {
+        for(const id of controls) openSwitches.add(id);
+        continue;
+      }
       const [hot,ret]=(0,w.Qu)(source);
       const exposed=network=>{const path=A(hot,network);return pins.some(p=>path.has(p)||p===ret);};
       if(!exposed(connected)) continue;
@@ -2343,7 +2425,7 @@ const xiaoluRoutes = (function routing() {
     let staged=graph;
     for (const [index,edit] of edits.entries()) {
       const pins=handledTerminals(staged,edit);
-      if(pins.length) planned.push(...isolationEdits(staged,pins));
+      if(pins.length) planned.push(...isolationEdits(staged,pins,edit));
       planned.push(edit);
       if(index+1<edits.length) staged=(0,w.ct)(graph,planned);
     }
@@ -4118,7 +4200,7 @@ function createSpeechGate(rate) {
   const dialog = document.createElement('section');
   dialog.id = 'xiaolu-settings';
   dialog.setAttribute('aria-labelledby','xiaolu-settings-title');
-  dialog.innerHTML = '<form><header><h2 id="xiaolu-settings-title">小路</h2></header><label><span>启用小路</span><input type="checkbox" name="enabled"></label><label><span>朗读回答</span><input type="checkbox" name="readAloud"></label><label><span>移动到电路上操作</span><input type="checkbox" name="movement"></label><label><span>连续对话（可语音打断）</span><input type="checkbox" name="continuous" aria-describedby="xiaolu-continuous-help"></label><p id="xiaolu-continuous-help">首问结束后锁定本次开麦的音色。后续仅接受音色近似的发言，可打断朗读。关麦后可换人。</p><label><span>趣味性</span><input type="checkbox" name="playful" aria-describedby="xiaolu-playful-help"></label><p id="xiaolu-playful-help">关闭时，小路先断电再操作。开启后，碰到有电流经过的导线或元件会暂停，并演示触电风险。</p><p class="xl-permission" role="status"></p><p class="xl-pref-error" role="alert" hidden></p></form>';
+  dialog.innerHTML = '<form><header><h2 id="xiaolu-settings-title">小路</h2></header><label><span>启用小路</span><input type="checkbox" name="enabled"></label><label><span>朗读回答</span><input type="checkbox" name="readAloud"></label><label><span>移动到电路上操作</span><input type="checkbox" name="movement"></label><label><span>连续对话（可语音打断）</span><input type="checkbox" name="continuous" aria-describedby="xiaolu-continuous-help"></label><p id="xiaolu-continuous-help">首问结束后锁定本次开麦的音色。后续仅接受音色近似的发言，可打断朗读。关麦后可换人。</p><label><span>趣味性</span><input type="checkbox" name="playful" aria-describedby="xiaolu-playful-help"></label><p id="xiaolu-playful-help">关闭时，小路优先断开控制操作位置的开关，必要时关闭电源。开启后，碰到有电流经过的导线或元件会暂停，并演示触电风险。</p><p class="xl-permission" role="status"></p><p class="xl-pref-error" role="alert" hidden></p></form>';
   const inputs = dialog.querySelector('form').elements;
   const hint = dialog.querySelector('.xl-permission');
   const warning = dialog.querySelector('.xl-pref-error');
