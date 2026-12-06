@@ -78,6 +78,7 @@ export const en = {
   canvasTools: 'Canvas tools',
   untitledCanvas: 'Untitled canvas',
   emptyCanvasHint: 'Describe a circuit or upload an image.',
+  panelCanvasHint: 'Open Canvas tools to add a part, or AI chat to describe a circuit.',
   drawingInProgress: 'The assistant is replying…',
   photoLocalWiring: 'Wiring traced on this device. Unspecified component values use simulation defaults',
   circuitConversation: 'AI chat',

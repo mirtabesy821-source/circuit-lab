@@ -503,3 +503,37 @@
     display: none;
   }
 }
+.container[data-small-panel] {
+  .canvasBar {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 4px;
+    padding-inline: 4px;
+    z-index: 10;
+  }
+  .chatToggle {
+    font-size: 15px;
+    padding-inline: 9px;
+  }
+  .board {
+    padding: 5px 4px 8px;
+  }
+  .sheet {
+    scrollbar-gutter: auto;
+  }
+  &[data-chat='true'] {
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  }
+  &[data-chat='true'] .sheet,
+  &[data-chat='true'] .annotationFooter {
+    display: none;
+  }
+  .chatPanel,
+  .chatPanel:focus-within {
+    max-height: none;
+    overflow: hidden;
+  }
+  .composer {
+    width: calc(100% - 12px);
+    padding-bottom: max(4px, env(safe-area-inset-bottom));
+  }
+}
