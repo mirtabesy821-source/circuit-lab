@@ -97,14 +97,16 @@ test('barge-in cancels both a running model and a queued question; muting drains
   let options, resume, finishText = '', released = 0
   const sent = [], stopped = [], cleared = []
   const context = {
-    window: { xiaoluSettings: { stopSpeaking() {}, detectInterruption() {}, onRecognized: () => true },
+    window: { xiaoluSettings: { enabled: true, continuous: true, stopSpeaking() {}, detectInterruption() {}, onRecognized: () => true },
       xiaoluAudioAccess: { reusable: () => false, status: () => 'granted' },
       createXiaoluRecognizer(callbacks) { options = callbacks; return {
-        start() {}, async finish() { return finishText }, close() { released++ } } } },
+        start() {}, async finish() { return finishText }, lockSpeaker: () => true, clearSpeaker() {}, close() { released++ } } } },
     bridge: { openVoiceChat() {}, stop: id => stopped.push(id), setVoiceDraft: text => text,
       clearVoiceDraft: text => cleared.push(text), streaming: () => false, dispatchVoiceDraft() {} },
     recording: undefined, modelSession: 'old-reply', voiceTurn: 1, pendingRound: 'old-round',
     conversationEpoch: 0, handling: Promise.resolve(), traveling: false, pose: 'idle', silenceMs: 4000,
+    document: { getElementById: () => ({ hidden: true }) }, clearSafety() {}, updateBubbleVisibility() {},
+    lookupController: undefined, modelDrawing: undefined,
     performance, clearTimeout, setTimeout: () => 1, dock: { dataset: {} }, micStatus() {}, show() {}, thought() {},
     delay: () => new Promise(resolve => { resume = resolve }), asksAboutAttachment: () => false,
     classify: () => undefined, submitVoice: text => { sent.push(text) } }
@@ -139,8 +141,8 @@ test('speaker echo resumes playback, while voice continuing after the speaker pa
   const synth = { paused: false, getVoices: () => [], speak() {}, pause() { this.paused = true },
     resume() { this.paused = false }, cancel() { cancelled++ } }
   const SpeechSynthesisUtterance = class { constructor(text) { this.text = text } }
-  const player = vm.runInNewContext('const preferences={readAloud:true};\n' +
-    section('  const synth = window.speechSynthesis;', '  const gear = document.createElement(') +
+  const player = vm.runInNewContext('const preferences={enabled:true,readAloud:true};\n' +
+    section('  const synth = window.speechSynthesis;', '  const disableButton=document.createElement(') +
     '({speak,onRecognized,detectInterruption})', {
     window: { speechSynthesis: synth, SpeechSynthesisUtterance }, SpeechSynthesisUtterance,
     performance: { now: () => now }, setTimeout: cb => (timeout = cb, 1), clearTimeout: () => { timeout = undefined } })
@@ -157,4 +159,30 @@ test('speaker echo resumes playback, while voice continuing after the speaker pa
   assert.equal(cancelled, 1)
   assert.equal(synth.paused, false)
   assert.equal(player.onRecognized('合上开关'), true)
+})
+
+test('only matching microphone frames interrupt an answer before transcription', () => {
+  const signals = []
+  const audio = { currentTime: 0, sampleRate: 16000 }
+  const speaker = vm.runInNewContext(section('function createSpeakerFilter()', 'function createSpeechGate(') + 'createSpeakerFilter()')
+  const student = [50, 0.2, 0.4], visitor = [67, 1.8, 2.1]
+  speaker.remember([student, student, student])
+  assert.equal(speaker.lock(), true)
+  const receive = vm.runInNewContext(section('    function receive(event)', '    async function openDevice()') + 'receive', {
+    context: audio, gate: { inspect: frame => ({ opens: !!frame[0], voiced: !!frame[0], continues: !!frame[0], level: 1 }), learn() {} },
+    utterance: undefined, recent: [], options: { speaker, onSpeech: signal => signals.push(signal), onMeterVoice() {} },
+    voiceFeatures: frame => Array.from(frame), monitoring: true, meterFeatures: [], retained: [], pending() {},
+    detected: false, lastActivity: 0, quietTimer: undefined, clearTimeout })
+  function feed(count, features) {
+    for (let i = 0; i < count; i++) {
+      audio.currentTime += .064
+      receive({ inputBuffer: { getChannelData: () => features } })
+    }
+  }
+  feed(12, visitor)
+  feed(3, student)
+  feed(9, [0, 0, 0])
+  assert.deepEqual(signals, [])
+  feed(6, student)
+  assert.deepEqual(signals, [true, false, false, false])
 })
