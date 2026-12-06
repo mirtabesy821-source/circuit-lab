@@ -1,0 +1,9 @@
+#pragma once
+static const char portal_page[] =
+"<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>循图问电 · 设备设置</title>\n"
+"<style>*{box-sizing:border-box}body{margin:24px auto;padding:0 18px 40px;max-width:480px;font:16px/1.5 system-ui,sans-serif;color:#182e39}h1{font-size:25px}h2{font-size:19px;margin:0 0 5px}form{padding:18px 0;border-top:1px solid #cbd6db}label{display:block;margin:10px 0}input,textarea,button{font:inherit;width:100%;padding:11px;border:1px solid #9badb4;border-radius:7px}button{background:#0a6572;color:white;border:0}p{color:#45616c}output{display:block;font-weight:600}</style>\n"
+"<h1>循图问电 · 设备设置</h1>\n"
+"<form id=\"wifi\"><h2>连接互联网</h2><p>输入 2.4 GHz 无线网络或手机热点的信息。保存后可断开设备热点，开手机热点供开发板连接。</p><label>热点名称<input name=\"ssid\" required maxlength=\"32\" autocomplete=\"off\"></label><label>热点密码<input name=\"password\" type=\"password\" maxlength=\"63\" autocomplete=\"off\" placeholder=\"开放网络留空\"></label><button>保存网络</button><output></output></form>\n"
+"<form id=\"key\"><h2>DeepSeek</h2><p>问答和语音识别共用此密钥。密钥保存在这块板上。</p><label>API Key<input name=\"key\" type=\"password\" minlength=\"1\" maxlength=\"160\" required autocomplete=\"off\"></label><button>保存密钥</button><output></output></form>\n"
+"<form id=\"question\"><h2>输入问题</h2><label>电路问题<textarea name=\"question\" required maxlength=\"160\" rows=\"3\"></textarea></label><button>发到板上</button><output></output></form>\n"
+"<script>for(const f of document.forms)f.onsubmit=async e=>{e.preventDefault();const o=f.querySelector('output'),b=f.querySelector('button');b.disabled=true;o.textContent='正在发送…';try{const r=await fetch('/'+f.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(f)))});o.textContent=await r.text();if(r.ok)f.reset()}catch(e){o.textContent='连接中断，请检查设备热点。'}finally{b.disabled=false}}</script></html>\n";
