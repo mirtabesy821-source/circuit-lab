@@ -5277,12 +5277,12 @@ window.xiaoluVoice = (() => {
     return location[0]+size*.5 < point[0];
   }
   async function travel(readDest,valid,carrying) {
-    if (!location || actor.hidden || reduced.matches) return;
+    if (!location || actor.hidden || reduced.matches) return false;
     const [x,y] = location;
     const to = readDest();
     const size = actor.offsetWidth;
     const distance = Math.hypot(to[0]-x,to[1]-y);
-    if (distance < 2) return;
+    if (distance < 2) return false;
     const far = !carrying && distance > 1.65*size;
     const ms = clamp(1000*distance/(size*(far?2.6:1.03)),260,far?1900:1300);
     let last = performance.now();
@@ -5306,6 +5306,7 @@ window.xiaoluVoice = (() => {
       delete dock.dataset.moving;
       window.xiaoluBubbles.place(...location,actor.offsetWidth,folded);
     }
+    return true;
   }
   const cancelled = Symbol('小路操作已取消');
 (function installActions() {
@@ -5463,9 +5464,10 @@ window.xiaoluVoice = (() => {
       const dest=target(read);
       mirror=mirrorSide(dest);
       actor.dataset.action=carrying?'carry':'travel';
-      await travel(()=>lockPoint(target(read),mirror),live,carrying?(p=>prop.draw(p)):step.type==='switch');
+      const moved=await travel(()=>lockPoint(target(read),mirror),live,carrying?(p=>prop.draw(p)):step.type==='switch');
       check();
       pose='operate';actor.dataset.pose='operate';
+      return moved;
     }
     async function handMove(start,readEnd,ms,action,update) {
       actor.dataset.action=action;
@@ -5477,23 +5479,39 @@ window.xiaoluVoice = (() => {
       });
     }
     async function turnToWork(read,carrying=false) {
-      const previous=document.createElement('canvas');
-      previous.width=canvas.width;previous.height=canvas.height;
-      previous.getContext('2d').drawImage(canvas,0,0);
-      const from=(carrying || step.type==='switch') && lastCarryPoint ? lastCarryPoint : readyHand(mirror);
+      const hasPrevious = actor.dataset.puppet === 'true' && canvas.width > 0 && canvas.height > 0;
+      const alreadyRear = hasPrevious && actor.dataset.orientation === 'rear' && actor.dataset.gripSide === (mirror ? 'right' : 'left');
+      const crossfade = hasPrevious && !alreadyRear;
+      let previous, next;
+      if (crossfade) {
+        previous=document.createElement('canvas');
+        previous.width=canvas.width;previous.height=canvas.height;
+        previous.getContext('2d').drawImage(canvas,0,0);
+        next=document.createElement('canvas');
+        next.width=canvas.width;next.height=canvas.height;
+      }
+      const from=(carrying || step.type==='switch') && actor.dataset.orientation==='side' && lastCarryPoint ? lastCarryPoint : readyHand(mirror);
       actor.dataset.action='turn';
-      await timed(245,t=>{
+      await timed(220,t=>{
         check();
         const phase=smooth(t),grip=mix(from,target(read),phase);
-        rearFrame(grip,mirror,phase,.25*phase);
-        if (t<.72) {
+        rearFrame(grip,mirror,crossfade?phase:1,.25*phase);
+        if (crossfade && t<.72) {
           const turn=smooth(t/.72);
+          if (next.width!==canvas.width || next.height!==canvas.height) {
+            next.width=canvas.width;next.height=canvas.height;
+          }
+          const ng=next.getContext('2d');
+          ng.clearRect(0,0,next.width,next.height);
+          ng.drawImage(canvas,0,0);
           ctx.save();ctx.setTransform(1,0,0,1,0,0);
-          ctx.globalCompositeOperation='destination-in';ctx.globalAlpha=turn;
-          ctx.fillRect(0,0,canvas.width,canvas.height);
-          ctx.globalCompositeOperation='lighter';ctx.globalAlpha=1-turn;
-          const inset=previous.width*.052*phase;
-          ctx.drawImage(previous,inset,0,previous.width-2*inset,previous.height);ctx.restore();
+          ctx.clearRect(0,0,canvas.width,canvas.height);
+          ctx.globalCompositeOperation='source-over';
+          ctx.globalAlpha=Math.sqrt(1-turn);
+          ctx.drawImage(previous,0,0,canvas.width,canvas.height);
+          ctx.globalAlpha=Math.sqrt(turn);
+          ctx.drawImage(next,0,0);
+          ctx.restore();
         }
         if(carrying) prop.draw(grip);
       });
@@ -5578,7 +5596,6 @@ window.xiaoluVoice = (() => {
         await timed(210,t=>{check();gaitFrame(mirror,0,0,p=>prop.draw(p,smooth(t)));});
       } else {
         await handMove(target(start),()=>readyHand(mirror),170,'pickup',p=>prop.draw(p));
-        gaitFrame(mirror,0,0,p=>prop.draw(p));
       }
       await walkTo(end,true);
       const above=()=>{const [x,y]=target(end);return [x,y-actor.offsetWidth*.035];};
