@@ -5167,15 +5167,28 @@ window.xiaoluVoice = (() => {
     actor.dataset.orientation='rear';
     const scale=actor.offsetWidth/418;
     const px=(point[0]-location[0])/scale, x=mirror?418-px:px, y=(point[1]-location[1])/scale;
-    const [sx,sy]=rearShoulder, ax=rearGrip[0]-sx, ay=rearGrip[1]-sy;
-    const width=.88+.12*turn, reachX=(x-sx)/width,reachY=y-sy;
-    const angle=clamp(Math.atan2(ax*reachY-ay*reachX,ax*reachX+ay*reachY),-.62,.68);
-    const cosine=Math.cos(angle),sine=Math.sin(angle);
-    ctx.translate(x-width*(ax*cosine-ay*sine),y-(ax*sine+ay*cosine));
-    ctx.scale(width,1);ctx.translate(-sx,-sy);
-    rotate(sx,sy,angle,rear.arm);
-    rotate(sx,sy,-.024*lean,()=>ctx.drawImage(rear.body,0,0));
-    return point;
+    const pivot=[215,398], tilt=-.016*lean;
+    const ct=Math.cos(tilt), st=Math.sin(tilt);
+    const [sx,sy]=rearShoulder;
+    const wsx=pivot[0]+(sx-pivot[0])*ct-(sy-pivot[1])*st;
+    const wsy=pivot[1]+(sx-pivot[0])*st+(sy-pivot[1])*ct;
+    const ax=rearGrip[0]-sx, ay=rearGrip[1]-sy, rx=x-wsx, ry=y-wsy;
+    const angle=clamp(Math.atan2(ax*ry-ay*rx,ax*rx+ay*ry),-.68,.68);
+    const armScale=clamp(Math.hypot(rx,ry)/Math.hypot(ax,ay),.48,1.06), syScale=.7+.3*armScale;
+    const cos=Math.cos(angle), sin=Math.sin(angle);
+    const tipX=wsx+armScale*ax*cos-syScale*ay*sin;
+    const tipY=wsy+armScale*ax*sin+syScale*ay*cos;
+    const shiftX=clamp((x-tipX)*turn,-6,6), shiftY=clamp((y-tipY)*turn,-6,6);
+    ctx.save();
+    ctx.translate(wsx+shiftX,wsy+shiftY);ctx.rotate(angle);ctx.scale(armScale,syScale);ctx.translate(-sx,-sy);
+    rear.arm();
+    ctx.restore();
+    ctx.save();
+    ctx.translate(shiftX,shiftY);
+    rotate(pivot[0],pivot[1],tilt,()=>ctx.drawImage(rear.body,0,0));
+    ctx.restore();
+    const actualX=tipX+shiftX, actualY=tipY+shiftY;
+    return [location[0]+(mirror?418-actualX:actualX)*scale,location[1]+actualY*scale];
   }
   pointToward = (target,mirror) => {
     if (!pointing) {
@@ -5482,6 +5495,10 @@ window.xiaoluVoice = (() => {
       const hasPrevious = actor.dataset.puppet === 'true' && canvas.width > 0 && canvas.height > 0;
       const alreadyRear = hasPrevious && actor.dataset.orientation === 'rear' && actor.dataset.gripSide === (mirror ? 'right' : 'left');
       const crossfade = hasPrevious && !alreadyRear;
+      const prevCenter = !hasPrevious ? .5 : actor.dataset.orientation === 'rear'
+        ? (actor.dataset.gripSide === 'right' ? .536 : .464)
+        : (actor.dataset.facing === 'right' ? .477 : .523);
+      const nextCenter = mirror ? .536 : .464;
       let previous, next;
       if (crossfade) {
         previous=document.createElement('canvas');
@@ -5492,12 +5509,14 @@ window.xiaoluVoice = (() => {
       }
       const from=(carrying || step.type==='switch') && actor.dataset.orientation==='side' && lastCarryPoint ? lastCarryPoint : readyHand(mirror);
       actor.dataset.action='turn';
-      await timed(220,t=>{
+      await timed(160,t=>{
         check();
         const phase=smooth(t),grip=mix(from,target(read),phase);
-        rearFrame(grip,mirror,crossfade?phase:1,.25*phase);
-        if (crossfade && t<.72) {
-          const turn=smooth(t/.72);
+        const tip=rearFrame(grip,mirror,crossfade?phase:1,.25*phase);
+        let drawTip=tip;
+        if (crossfade && t<.78) {
+          const turn=smooth(t/.78);
+          const dx=(nextCenter-prevCenter)*canvas.width;
           if (next.width!==canvas.width || next.height!==canvas.height) {
             next.width=canvas.width;next.height=canvas.height;
           }
@@ -5508,12 +5527,13 @@ window.xiaoluVoice = (() => {
           ctx.clearRect(0,0,canvas.width,canvas.height);
           ctx.globalCompositeOperation='source-over';
           ctx.globalAlpha=Math.sqrt(1-turn);
-          ctx.drawImage(previous,0,0,canvas.width,canvas.height);
+          ctx.drawImage(previous,dx*turn,0,canvas.width,canvas.height);
           ctx.globalAlpha=Math.sqrt(turn);
-          ctx.drawImage(next,0,0);
+          ctx.drawImage(next,-dx*(1-turn),0);
           ctx.restore();
+          drawTip=[tip[0]-(nextCenter-prevCenter)*actor.offsetWidth*(1-turn),tip[1]];
         }
-        if(carrying) prop.draw(grip);
+        if(carrying) prop.draw(drawTip);
       });
     }
     held=true;traveling=true;aim=null;actor.dataset.blink='false';
