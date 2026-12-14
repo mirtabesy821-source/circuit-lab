@@ -1,7 +1,7 @@
 {
-  "name": "chat-demo",
+  "name": "circuit-lab",
   "version": "0.1.4",
-  "description": "基于 DeepSeek API 的静态聊天示例。",
+  "description": "循图问电 · A browser-based circuit lab for physics classes with linked wiring and schematic views, interactive experiments and optional AI guidance.",
   "license": "MIT",
   "private": true,
   "type": "module",
