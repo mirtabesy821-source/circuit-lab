@@ -725,13 +725,14 @@ function createCanvasSession(title: string) {
 export function saveCanvasEdit(
   sessionId: string | null,
   workspace: Workspace,
-  expected?: Workspace
+  expected?: Workspace,
+  initialTitle?: string
 ) {
   if (!get().ready || get().importingHistory || get().activeId !== sessionId) {
     throw new Error('画布正在切换，请重新操作')
   }
   const drawingGraph = workspace.graphs[workspace.active]
-  const id = sessionId ?? createCanvasSession(drawingGraph.inquiry?.steps ? drawingGraph.title : '自由搭建')
+  const id = sessionId ?? createCanvasSession(initialTitle ?? (drawingGraph.inquiry?.steps ? drawingGraph.title : '自由搭建'))
   const drawing = drawingFor(id)
   if (drawing?.workspace !== expected) {
     throw new Error('画布已更新，请重新操作')
@@ -748,6 +749,7 @@ export function saveCanvasEdit(
       : { manualWorkspace: workspace }),
   }))
   persist(id)
+  return id
 }
 
 /**
