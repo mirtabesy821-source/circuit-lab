@@ -3,7 +3,11 @@ import { useIsMobile } from '../../app/viewport.js'
 import { CircuitCanvas } from '../../features/experiment/CircuitCanvas.js'
 import { VoiceConversation } from '../../features/voiceConversation/VoiceConversation.js'
 import type { getSessionCanvas } from '../../features/experiment/sessionCanvas.js'
-import { regenerateReply } from '../../services/chat/store.js'
+import { newChat, regenerateReply, saveCanvasEdit } from '../../services/chat/store.js'
+import { quickExperiment, type QuickExperimentKind } from '../../features/experiment/quickExperiment.js'
+import { inspectCircuit } from '../../features/experiment/inspectCircuit.js'
+import { ExperimentGuide, QuickStart } from './QuickStart.js'
+import './quickStart.css'
 import { useSettings } from '../../services/settings.js'
 import type { Session } from '../../services/chat/types.js'
 import { ensureApiKey, openSettings } from '../settings/settingsDialogState.js'
@@ -41,6 +45,7 @@ export const CanvasWorkspace = ({
   const isMobile = useIsMobile()
   const frame = useRef<HTMLDivElement>(null)
   const [voiceHost, setVoiceHost] = useState<HTMLDivElement | null>(null)
+  const [companionHost, setCompanionHost] = useState<HTMLSpanElement | null>(null)
   const [annotationFooter, setAnnotationFooter] = useState<HTMLElement | null>(null)
   const [compact, setCompact] = useState(isMobile)
   useLayoutEffect(() => {
@@ -59,7 +64,20 @@ export const CanvasWorkspace = ({
   const toolsCollapsed = isMobile && !toolsExpanded
   const toolsId = useId()
   const toolsToggleRef = useRef<HTMLButtonElement>(null)
-  const chatOpen = showChat ?? (isMobile ? !building && !inquiry : !compact)
+  const [experiment, setExperiment] = useState<{ id: string; kind: QuickExperimentKind }>()
+  const welcome = !session && !building && !inquiry && !streaming
+  const guide = experiment && session?.id === experiment.id && !building && !inquiry && !streaming
+    && canvas?.drawing?.replyId === 'manual' ? experiment.kind : undefined
+  const chatOpen = showChat ?? (isMobile ? !building && !inquiry && !welcome && !guide : !compact)
+  const startExperiment = (kind: QuickExperimentKind) => {
+    const workspace = quickExperiment(kind)
+    const id = saveCanvasEdit(null, workspace, undefined, workspace.graphs[0].title)
+    setExperiment({ id, kind })
+    if (compact) {
+      setShowChat(false)
+    }
+    setToolsExpanded(false)
+  }
   const chatId = useId()
   const chatRef = useRef<HTMLElement>(null)
   const toggleRef = useRef<HTMLButtonElement>(null)
@@ -77,7 +95,7 @@ export const CanvasWorkspace = ({
   const title =
     (singleGraph?.title && singleGraph.title !== '自建电路'
       ? singleGraph.title
-      : session?.title || singleGraph?.title) || t('untitledCanvas')
+      : session?.title || singleGraph?.title) || (welcome ? '电路实验室' : t('untitledCanvas'))
   const retryId = canvas?.retryId
   return (
     <div
@@ -112,7 +130,7 @@ export const CanvasWorkspace = ({
         <div id={toolsId} data-canvas-tools="">
           {modes}
           {tools}
-          <VoiceConversation disabled={voiceDisabled} host={voiceHost} workspace={canvas?.drawing?.workspace} />
+          <VoiceConversation disabled={voiceDisabled} host={voiceHost} companionHost={companionHost} workspace={canvas?.drawing?.workspace} />
           <button
             type="button"
             className={styles.chatToggle}
@@ -135,9 +153,13 @@ export const CanvasWorkspace = ({
       </header>
       <section className={styles.sheet} data-canvas-sheet="" data-photo-reading={Boolean(!building && canvas?.drawing?.uploadId)} aria-label={t('canvasName')}>
         <div className={styles.board}>
+          {guide && singleGraph && (
+            <ExperimentGuide kind={guide} graph={singleGraph} inspect={inspectCircuit} companionRef={setCompanionHost}
+              back={newChat} dismiss={() => setExperiment(undefined)} />
+          )}
           <CircuitCanvas
             key={(session?.id ?? 'new') + '/' + (canvas?.drawing?.uploadId ?? '')}
-            centerDrawing={!building && Boolean(canvas?.drawing && canvas.drawing.replyId !== 'manual')}
+            centerDrawing={Boolean(guide) || (!building && Boolean(canvas?.drawing && canvas.drawing.replyId !== 'manual'))}
             schematic={Boolean(canvas?.drawing?.uploadId)}
             replyId={canvas?.drawing?.replyId ?? 'empty'}
             sessionId={session?.id ?? null}
@@ -147,7 +169,7 @@ export const CanvasWorkspace = ({
             onOpenRealLab={onOpenRealLab}
           />
         </div>
-        {!canvas?.drawing && (
+        {welcome ? <QuickStart start={startExperiment} companionRef={setCompanionHost} /> : !canvas?.drawing && (
           <div className={styles.empty}>
             <div className={styles.drawing} aria-hidden="true">
               <div className={styles.blueprint}>

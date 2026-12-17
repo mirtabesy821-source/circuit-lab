@@ -2,6 +2,8 @@
 
 [打开循图问电（花生壳）](https://5km5k6.gicp.fun/)。访客可以直接使用电路画布，开发分支每次成功发布后，刷新此网址即可看到新版。
 
+从新对话的「电路实验室」选择两灯并联、两灯串联、电路排障、滑动变阻器或伏安法测电阻，无需登录或 API Key。先点开关 S 合闸，再按画布上方的提示操作。点「换个实验」可回到选择页，原电路保留在历史记录里。切换到「搭建」可从空白画布开始。
+
 [下载单文件演示版](https://github.com/mirtabesy821-source/circuit-lab/raw/refs/heads/main/循图问电.html)。保存后双击 HTML 即可手动搭电路。AI 画图和追问需要联网，并在设置中填写自己的 DeepSeek API Key。
 
 一个为初中物理《串联和并联》设计的个人项目，基于 [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo)。学生用中文描述电路，在同一画布查看电路图和实物电路示意图，并操作开关观察两灯电路或家庭用电的闭合通路。
@@ -34,6 +36,8 @@ pnpm build
 本地预览、原站首页和下载文件使用同一份 `循图问电-动态助手.html`。修改小路时编辑这份原页。`pnpm build` 会将其原样写入 `dist/index.html` 和 `循图问电.html`。从 `src/` 构建的工作区继续通过 `/workspace.html` 访问。需要额外的本地副本时，在忽略提交的 `.env.standalone` 中设置 `HTML_COPY_PATH` 为目标 HTML 的绝对路径。
 
 `integrate/lesson-01` 是演示版的源码分支。推送更新后，GitHub Actions 从该分支构建，并把同一份 HTML 写入开发分支和 `main`。上方的下载链接始终指向 `main`。
+
+修改 `QuickStart.tsx`、`quickStart.css` 或 `quickExperiment.ts` 后，先运行 `node scripts/sync-quick-experiments.mjs` 同步首页的实验入口和初始电路，再执行 `pnpm build`。加 `--check` 可只检查同步状态。
 
 ## 网页语音对话
 

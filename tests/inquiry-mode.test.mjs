@@ -144,6 +144,30 @@ test('buildDefaultInquiryPrompt generates switch-closing and lamp-removal prompt
   assert.ok(removePrompt.options.some((o) => o.includes('继续亮')))
 })
 
+test('series lamp predictions distinguish current, visible light and normal brightness', () => {
+  const series = templateWorkspace({ action: 'open_experiment', circuit: 'two_lamps_series', switchPosition: 'main' }).graphs[0]
+  for (const [voltage, answer, reading, observation] of [
+    [1.5, '全部不亮', '0.075 A', '欠压'],
+    [3, '都亮，但有灯偏暗或过亮', '0.15 A', '偏暗'],
+    [6, '全部正常发光', '0.3 A', '正常发光'],
+  ]) {
+    const graph = applyEdits(series, [{ op: 'configure', id: 'E', params: { voltage } }])
+    const before = inspectCircuit(graph)
+    const prompt = guideForCircuit(graph, before, buildDefaultInquiryPrompt(graph, before))
+    const snapshot = capturePredictionSnapshot(graph)
+    const closed = applyEdits(graph, [{ op: 'set', id: 'S', closed: true }])
+    const inspection = inspectCircuit(closed)
+    const evaluate = choice => evaluatePredictionObservation(closed, inspection, {
+      ...prompt, prediction: { ...snapshot, choice, submittedAt: 1 },
+    })
+    assert.deepEqual(prompt.options.filter(choice => evaluate(choice).status === 'match'), [answer])
+    const { detail } = evaluate(answer)
+    assert.ok(detail.includes(reading) && detail.includes(observation), detail)
+    assert.doesNotMatch(detail, /无工作电流|断路/)
+    assert.deepEqual(capturePredictionSnapshot(closed).beforeLitLamps, voltage === 1.5 ? [] : ['L1', 'L2'])
+  }
+})
+
 test('evaluatePredictionObservation detects waiting, match, and cognitive conflict', () => {
   const parallel = templateWorkspace({
     action: 'open_experiment',
