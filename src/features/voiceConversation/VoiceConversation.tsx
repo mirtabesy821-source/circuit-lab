@@ -58,10 +58,12 @@ function describeError(error: unknown) {
 export function VoiceConversation({
   disabled,
   host,
+  companionHost,
   workspace,
 }: {
   disabled: boolean
   host: HTMLElement | null
+  companionHost: HTMLElement | null
   workspace?: Workspace
 }) {
   const t = useTranslate()
@@ -284,7 +286,6 @@ export function VoiceConversation({
       </button>
       {host &&
         createPortal(
-          <>
             <XiaoluCompanion
               host={host}
               action={visibleAction}
@@ -304,8 +305,11 @@ export function VoiceConversation({
                   panel.current?.focus({ preventScroll: true })
                 }
               }}
-            />
-            {opened && (
+            />,
+            companionHost ?? host
+        )}
+      {host && opened &&
+        createPortal(
               <section
                 className={styles.panel}
                 ref={panel}
@@ -385,9 +389,7 @@ export function VoiceConversation({
                     </Button>
                   )}
                 </div>
-              </section>
-            )}
-          </>,
+              </section>,
           host
         )}
     </>

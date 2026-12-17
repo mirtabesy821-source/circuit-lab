@@ -6,6 +6,7 @@ import {
   type Wire,
 } from './editorGraph.js'
 import { inspectCircuit } from './inspectCircuit.js'
+import { formatCurrent, formatVoltage } from './partParams.js'
 import type { SchoolStage } from '../../services/settings.js'
 
 export { formatPinFriendly } from './pinLabels.js'
@@ -63,7 +64,7 @@ export function buildDefaultInquiryPrompt(
         middle: `如果闭合开关 ${sw.id}，你预测电路中的灯泡和通路会出现什么现象？`,
         high: `闭合开关 ${sw.id} 后，哪些灯有电流通过？结合两端电压预测亮灭。`,
       }[stage],
-      options: ['全部正常发光', '只有部分发光', '全部不亮', '出现短路或异常'],
+      options: ['全部正常发光', '都亮，但有灯偏暗或过亮', '只有部分发光', '全部不亮', '出现短路或异常'],
       targetAction: `点击闭合开关 ${sw.id}`,
       lockControls: true,
     }
@@ -109,10 +110,15 @@ export function buildDefaultInquiryPrompt(
   }
 }
 
+function isLampLit(inspection: ReturnType<typeof inspectCircuit>, id: string) {
+  const state = inspection.metrics.get(id)?.operatingState
+  return state === 'dim' || state === 'normal' || state === 'bright'
+}
+
 export function capturePredictionSnapshot(graph: CircuitGraph): Omit<InquiryPrediction, 'choice' | 'reason' | 'submittedAt'> {
   const inspection = inspectCircuit(graph)
   const beforeLitLamps = graph.parts
-    .filter((p) => p.kind === 'lamp' && p.closed && inspection.live.has(p.id))
+    .filter((p) => p.kind === 'lamp' && p.closed && isLampLit(inspection, p.id))
     .map((p) => p.id)
   const beforeClosed: Record<string, boolean> = {}
   for (const p of graph.parts) {
@@ -178,10 +184,9 @@ export function evaluatePredictionObservation(
 
   const lamps = graph.parts.filter((p) => p.kind === 'lamp')
   const installedLamps = lamps.filter((p) => p.closed)
-  const litLamps = installedLamps.filter((p) => {
-    const os = inspection.metrics.get(p.id)?.operatingState
-    return inspection.live.has(p.id) && os !== 'undervoltage' && os !== 'burned'
-  })
+  const litLamps = installedLamps.filter((p) => isLampLit(inspection, p.id))
+  const allLit = installedLamps.length > 0 && litLamps.length === installedLamps.length
+  const allNormal = allLit && litLamps.every((p) => inspection.metrics.get(p.id)?.operatingState === 'normal')
   const hasCriticalFault = inspection.findings.some((f) =>
     CRITICAL_FINDING_PREFIXES.some((prefix) => f.id.startsWith(prefix))
   )
@@ -193,7 +198,7 @@ export function evaluatePredictionObservation(
   if (lamps.length > 0) {
     if (hasCriticalFault && litLamps.length === 0) {
       actualSummary = '电路存在短路、短接或仪表异常，灯泡未正常发光'
-    } else if (litLamps.length === installedLamps.length && installedLamps.length > 0) {
+    } else if (allLit) {
       actualSummary =
         installedLamps.length < lamps.length
           ? `已取下部分灯泡，其余灯泡（${litLamps.map((l) => l.id).join('、')}）继续亮`
@@ -201,7 +206,17 @@ export function evaluatePredictionObservation(
     } else if (litLamps.length > 0) {
       actualSummary = `仅 ${litLamps.map((l) => l.id).join('、')} 发光，其余未亮`
     } else {
-      actualSummary = '所有灯泡均不亮（当前无工作电流或存在断路）'
+      actualSummary = '所有灯泡均不亮'
+    }
+    const example = installedLamps.find((p) => inspection.metrics.get(p.id)?.statusNote) ?? litLamps[0]
+    if (example) {
+      const metric = inspection.metrics.get(example.id)
+      if (metric?.current !== undefined && metric.voltage !== undefined) {
+        const state = metric.operatingState
+        const effect = state === 'undervoltage' ? '欠压，虽有电流通过却无法点亮'
+          : state === 'dim' ? '发光偏暗' : state === 'bright' ? '过亮' : state === 'burned' ? '已烧毁' : '正常发光'
+        actualSummary += `。${example.id} 两端电压为 ${formatVoltage(metric.voltage)}，电流为 ${formatCurrent(metric.current)}，${effect}`
+      }
     }
   } else if (hasCriticalFault) {
     actualSummary = '电路存在短路或电表异常'
@@ -213,8 +228,12 @@ export function evaluatePredictionObservation(
 
   const choice = prediction.choice
   let matched: boolean | undefined
-  if (choice.includes('全部正常发光') || choice.includes('正常通电工作') || choice.includes('正常形成工作通路')) {
-    matched = !hasCriticalFault && (lamps.length > 0 ? litLamps.length === installedLamps.length && installedLamps.length > 0 : inspection.live.size > 0)
+  if (choice.includes('全部正常发光')) {
+    matched = !hasCriticalFault && allNormal
+  } else if (choice === '都亮，但有灯偏暗或过亮') {
+    matched = !hasCriticalFault && allLit && !allNormal
+  } else if (choice.includes('正常通电工作') || choice.includes('正常形成工作通路')) {
+    matched = !hasCriticalFault && (lamps.length > 0 ? allLit : inspection.live.size > 0)
   } else if (choice.includes('继续亮')) {
     matched = installedLamps.length < lamps.length && litLamps.length > 0
   } else if (choice.includes('一起熄灭') || choice.includes('全部不亮')) {
